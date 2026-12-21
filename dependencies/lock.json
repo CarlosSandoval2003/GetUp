@@ -11,8 +11,16 @@
     "usage": "runtime"
   },
   "toolchain": {
-    "visualStudio": { "product": "Visual Studio Build Tools 2026", "version": "18.13.12514.329", "generator": "Visual Studio 18 2026" },
-    "msvc": { "toolset": "v143", "version": "14.44.35207", "alsoInstalled": "14.52.37025" },
+    "visualStudio": {
+      "product": "Visual Studio Build Tools 2026",
+      "version": "18.13.12514.329",
+      "generator": "Visual Studio 18 2026"
+    },
+    "msvc": {
+      "toolset": "v143",
+      "version": "14.44.35207",
+      "alsoInstalled": "14.52.37025"
+    },
     "windowsSdk": "10.0.26100.0",
     "cmake": {
       "version": "4.4.6",
@@ -72,7 +80,28 @@
       "platform": "windows-x64",
       "license": "GPL (build configured with --enable-gpl --enable-version3)",
       "usage": "test-only, never redistributed"
+    },
+    {
+      "name": "Qt SDK (GetUp UI)",
+      "version": "6.10.3",
+      "arch": "win64_msvc2022_64",
+      "source": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/ via aqtinstall 3.3.0 (pip, MIT)",
+      "modules": [
+        "base (Core, Gui, Qml, Quick, QuickControls2, QuickTest, Test)",
+        "qtshadertools"
+      ],
+      "installPath": "%LOCALAPPDATA%/Qt/6.10.3/msvc2022_64",
+      "sha256": null,
+      "hashNote": "aqtinstall verified archives against the repository checksums; per-archive SHA-256 not recorded yet",
+      "license": null,
+      "usage": "runtime",
+      "platform": "windows-x64",
+      "note": "6.11.x not installable with aqtinstall 3.3.0 (repository layout changed: Updates.xml fetch fails)"
     }
   ],
-  "pending": ["MediaMTX (P04-03)", "font and icon licenses (P07-01)", "per-artifact license audit (P10-02)"]
+  "pending": [
+    "MediaMTX (P04-03)",
+    "font and icon licenses (P07-01)",
+    "per-artifact license audit (P10-02)"
+  ]
 }

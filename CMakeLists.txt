@@ -16,8 +16,11 @@ endif()
 
 include(CTest)
 include(cmake/ObsRuntime.cmake)
+include(cmake/QtRuntime.cmake)
 
 add_subdirectory(src/domain)
+add_subdirectory(src/ui)
+add_subdirectory(src/app)
 add_subdirectory(tests/unit)
 add_subdirectory(tools/engine_probe)
 # Other targets (getup_domain, getup_obs, GetUp, tests) are added by the first
