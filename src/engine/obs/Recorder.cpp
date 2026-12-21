@@ -1,0 +1,247 @@
+#include "Recorder.h"
+
+#include "Redact.h"
+
+#include <obs.h>
+#include <util/bmem.h>
+#include <util/platform.h>
+
+#include <algorithm>
+#include <chrono>
+#include <thread>
+
+namespace getup::obs {
+
+namespace {
+
+constexpr int kIdle = 0, kStarting = 1, kRecording = 2, kStopping = 3, kFinished = 4;
+constexpr uint64_t kMinFreeBytes = 512ull * 1024 * 1024; // OBS warns below this too
+
+int64_t nowMs()
+{
+	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+std::string describeStop(int code)
+{
+	switch (code) {
+	case OBS_OUTPUT_NO_SPACE: return "The disk is full.";
+	case OBS_OUTPUT_BAD_PATH: return "The recording path is not valid or not writable.";
+	case OBS_OUTPUT_UNSUPPORTED: return "The selected encoder or container is not supported on this computer.";
+	case OBS_OUTPUT_ENCODE_ERROR: return "The encoder failed while recording.";
+	default: return "The recording stopped with an error.";
+	}
+}
+
+} // namespace
+
+std::vector<EncoderOption> listEncoders(bool video)
+{
+	std::vector<EncoderOption> out;
+	const char *id = nullptr;
+	for (size_t i = 0; obs_enum_encoder_types(i, &id); ++i) {
+		if ((obs_get_encoder_type(id) == OBS_ENCODER_VIDEO) != video)
+			continue;
+		if (obs_get_encoder_caps(id) & (OBS_ENCODER_CAP_DEPRECATED | OBS_ENCODER_CAP_INTERNAL))
+			continue;
+		const char *name = obs_encoder_get_display_name(id);
+		out.push_back({id, name && *name ? name : id});
+	}
+	return out;
+}
+
+Status makeEncoders(const std::string &videoId, const std::string &audioId, int videoKbps, int audioKbps, const char *name,
+		    obs_service_t *service, EncoderRef &video, EncoderRef &audio)
+{
+	auto bad = [](const char *code, std::string msg) { return Status{Error{code, std::move(msg), {}}}; };
+	if (obs_get_encoder_type(videoId.c_str()) != OBS_ENCODER_VIDEO || !obs_get_encoder_codec(videoId.c_str()))
+		return bad("encoder_unsupported", "Video encoder '" + videoId + "' is not available.");
+	if (obs_get_encoder_type(audioId.c_str()) != OBS_ENCODER_AUDIO || !obs_get_encoder_codec(audioId.c_str()))
+		return bad("encoder_unsupported", "Audio encoder '" + audioId + "' is not available.");
+	DataRef vs(obs_encoder_defaults(videoId.c_str()));
+	if (!vs)
+		vs.reset(obs_data_create());
+	obs_data_set_string(vs.get(), "rate_control", "CBR");
+	obs_data_set_int(vs.get(), "bitrate", videoKbps);
+	obs_data_set_int(vs.get(), "keyint_sec", 2);
+	DataRef as(obs_encoder_defaults(audioId.c_str()));
+	if (!as)
+		as.reset(obs_data_create());
+	obs_data_set_int(as.get(), "bitrate", audioKbps);
+	if (service)
+		obs_service_apply_encoder_settings(service, vs.get(), as.get());
+	const std::string vname = std::string(name) + " video", aname = std::string(name) + " audio";
+	video.reset(obs_video_encoder_create(videoId.c_str(), vname.c_str(), vs.get(), nullptr));
+	audio.reset(obs_audio_encoder_create(audioId.c_str(), aname.c_str(), as.get(), 0, nullptr));
+	if (!video || !audio) {
+		video.reset();
+		audio.reset();
+		return bad("encoder_failed", "Could not create the encoders.");
+	}
+	obs_encoder_set_video(video.get(), obs_get_video());
+	obs_encoder_set_audio(audio.get(), obs_get_audio());
+	return {};
+}
+
+Recorder::Recorder(ObsRuntime &runtime) : rt_(runtime), shared_(std::make_unique<Shared>()) {}
+
+void Recorder::onStart(void *p, calldata_t *)
+{
+	int expect = kStarting; // a stop that already won the race must not be overwritten
+	static_cast<Shared *>(p)->phase.compare_exchange_strong(expect, kRecording);
+}
+
+void Recorder::onStop(void *p, calldata_t *cd)
+{
+	auto *s = static_cast<Shared *>(p);
+	s->stopCode = static_cast<int>(calldata_int(cd, "code"));
+	s->phase = kFinished;
+}
+
+Recorder::~Recorder()
+{
+	if (output_) {
+		int p = shared_->phase.load();
+		if (p == kStarting || p == kRecording) {
+			shared_->phase = kStopping;
+			obs_output_stop(output_.get());
+		}
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+		while (shared_->phase.load() != kFinished && std::chrono::steady_clock::now() < deadline)
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		if (shared_->phase.load() != kFinished)
+			obs_output_force_stop(output_.get());
+		reap();
+	}
+}
+
+Status Recorder::err(const char *code, std::string msg) const
+{
+	return Status{Error{code, getup::redactSecrets(msg), {}}};
+}
+
+void Recorder::reap()
+{
+	if (!output_)
+		return;
+	if (signal_handler_t *sh = obs_output_get_signal_handler(output_.get())) {
+		signal_handler_disconnect(sh, "start", onStart, shared_.get());
+		signal_handler_disconnect(sh, "stop", onStop, shared_.get());
+	}
+	output_.reset(); // output first: it references the encoders
+	venc_.reset();
+	aenc_.reset();
+	shared_->phase = kIdle;
+}
+
+Status Recorder::start(const RecorderConfig &cfg)
+{
+	namespace fs = std::filesystem;
+	if (!rt_.onOwnerThread())
+		return err("wrong_thread", "Engine calls must run on the thread that created the runtime.");
+	info(); // reaps a finished session so the state below is current
+	if (output_)
+		return err("already_recording", "A recording is already in progress.");
+	last_ = {};
+
+	std::error_code ec;
+	if (!fs::is_directory(cfg.directory, ec))
+		return err("invalid_output_path", "The recording folder does not exist. Choose an existing folder.");
+	if (fs::space(cfg.directory, ec).available < kMinFreeBytes && !ec)
+		return err("disk_space", "Less than 512 MB is free in the recording folder.");
+	if (cfg.container != "mkv" && cfg.container != "mp4" && cfg.container != "mov")
+		return err("config_invalid", "The container must be mkv, mp4 or mov.");
+	if (cfg.videoBitrateKbps < 100 || cfg.videoBitrateKbps > 100000 || cfg.audioBitrateKbps < 32 || cfg.audioBitrateKbps > 1024)
+		return err("config_invalid", "Video bitrate must be 100-100000 kbps and audio bitrate 32-1024 kbps.");
+	if (obs_source_t *prog = obs_get_output_source(0))
+		obs_source_release(prog);
+	else
+		return err("no_program", "There is no scene on air to record.");
+
+	// File name from OBS's own token expander; it must stay inside the folder (no separators or drive letters).
+	char *raw = os_generate_formatted_filename(cfg.container.c_str(), !cfg.spaceFreeNames, cfg.filenameFormat.c_str());
+	const std::string name = raw ? raw : "";
+	bfree(raw);
+	if (name.empty() || name.find_first_of("/\\:") != std::string::npos)
+		return err("config_invalid", "The file name format must not contain / \\ or : and must not be empty.");
+	fs::path path = cfg.directory / name;
+	for (int n = 1; fs::exists(path, ec); ++n) // never overwrite
+		path = cfg.directory / (path.stem().string().substr(0, path.stem().string().find(" (")) + " (" + std::to_string(n) + ")" + path.extension().string());
+
+	if (Status st = makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup rec", nullptr, venc_, aenc_); !st.ok())
+		return st;
+
+	DataRef os(obs_data_create());
+	obs_data_set_string(os.get(), "path", path.string().c_str());
+	output_.reset(obs_output_create("ffmpeg_muxer", "getup rec", os.get(), nullptr));
+	if (!output_) {
+		venc_.reset();
+		aenc_.reset();
+		return err("output_unsupported", "The ffmpeg_muxer output is not available.");
+	}
+	obs_output_set_video_encoder(output_.get(), venc_.get());
+	obs_output_set_audio_encoder(output_.get(), aenc_.get(), 0);
+
+	shared_->phase = kStarting;
+	shared_->stopCode = 0;
+	signal_handler_t *sh = obs_output_get_signal_handler(output_.get());
+	signal_handler_connect(sh, "start", onStart, shared_.get());
+	signal_handler_connect(sh, "stop", onStop, shared_.get());
+	if (!obs_output_start(output_.get())) {
+		const char *le = obs_output_get_last_error(output_.get());
+		std::string why = le && *le ? le : "The output failed to start.";
+		reap();
+		last_.lastError = getup::redactSecrets(why);
+		return err("output_start_failed", why);
+	}
+	last_.path = path;
+	startedMs_ = nowMs();
+	return {};
+}
+
+Status Recorder::stop()
+{
+	if (!rt_.onOwnerThread())
+		return err("wrong_thread", "Engine calls must run on the thread that created the runtime.");
+	if (!output_)
+		return err("not_recording", "No recording is in progress.");
+	for (int from : {kStarting, kRecording}) {
+		int expect = from;
+		if (shared_->phase.compare_exchange_strong(expect, kStopping)) {
+			obs_output_stop(output_.get());
+			break;
+		}
+	}
+	return {}; // already stopping or finished: info() reports the end
+}
+
+RecorderInfo Recorder::info()
+{
+	if (output_ && shared_->phase.load() == kFinished) {
+		last_.stopCode = shared_->stopCode.load();
+		last_.frames = obs_output_get_total_frames(output_.get());
+		last_.droppedFrames = obs_output_get_frames_dropped(output_.get());
+		last_.bytes = obs_output_get_total_bytes(output_.get());
+		last_.seconds = (nowMs() - startedMs_) / 1000.0;
+		if (last_.stopCode != OBS_OUTPUT_SUCCESS) {
+			const char *le = obs_output_get_last_error(output_.get());
+			last_.lastError = getup::redactSecrets(le && *le ? le : describeStop(last_.stopCode));
+		}
+		reap();
+	}
+	RecorderInfo r = last_;
+	if (output_) {
+		switch (shared_->phase.load()) {
+		case kStarting: r.state = RecorderState::Starting; break;
+		case kRecording: r.state = RecorderState::Recording; break;
+		default: r.state = RecorderState::Stopping;
+		}
+		r.seconds = (nowMs() - startedMs_) / 1000.0;
+		r.bytes = obs_output_get_total_bytes(output_.get());
+		r.frames = obs_output_get_total_frames(output_.get());
+		r.droppedFrames = obs_output_get_frames_dropped(output_.get());
+	}
+	return r;
+}
+
+} // namespace getup::obs

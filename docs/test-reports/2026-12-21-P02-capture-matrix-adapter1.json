@@ -1,0 +1,13 @@
+{
+  "engineVersion": "33.0.3",
+  "classes": [
+    {"class": "color", "upstreamId": "color_source_v3", "result": "PASS", "width": 640, "height": 360, "detail": "frames with a size after on-air"},
+    {"class": "image", "upstreamId": "image_source", "result": "PASS", "width": 64, "height": 48, "detail": "frames with a size after on-air"},
+    {"class": "text", "upstreamId": "text_gdiplus_v3", "result": "PASS", "width": 2186, "height": 264, "detail": "frames with a size after on-air"},
+    {"class": "media", "upstreamId": "ffmpeg_source", "result": "PASS", "width": 1920, "height": 1080, "detail": "frames with a size after on-air"},
+    {"class": "display", "upstreamId": "monitor_capture", "result": "PASS", "width": 1920, "height": 1080, "detail": "frames with a size after on-air (1 monitor(s) listed)"},
+    {"class": "window", "upstreamId": "window_capture", "result": "PASS", "width": 464, "height": 261, "detail": "frames with a size after on-air; 4 windows listed, own window not listed (excluded upstream)"},
+    {"class": "game", "upstreamId": "game_capture", "result": "FAIL", "width": 0, "height": 0, "detail": "no frame size within 30000 ms (health=NoFrames/Inactive)"},
+    {"class": "video_device", "upstreamId": "dshow_input", "result": "PASS", "width": 1280, "height": 720, "detail": "frames with a size after on-air"}
+  ]
+}

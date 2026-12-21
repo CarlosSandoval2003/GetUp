@@ -1,0 +1,7 @@
+{
+  "mode": "devices",
+  "desktopDeviceCount": 3,
+  "file": "dev-desktop.mkv",
+  "desktop": {"maxPeakDb": -12.04, "receivingSamples": 120, "samples": 120},
+  "failures": 0
+}

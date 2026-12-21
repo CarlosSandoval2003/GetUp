@@ -1,0 +1,101 @@
+#pragma once
+#include "ObsRefs.h"
+#include "ObsRuntime.h"
+#include "Studio.h" // Status
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace getup::obs {
+
+struct ServerOption {
+	std::string label, url;
+};
+
+// Service presets come from the staged rtmp-services data (the `common` ones, like OBS's default list).
+std::vector<std::string> listStreamServices();
+// Ingest servers of one preset ("Twitch", "YouTube - RTMPS", ...). Empty when the name is not a preset.
+std::vector<ServerOption> listStreamServers(const std::string &service);
+// "" when the destination is fine; otherwise a user-facing warning (plaintext RTMP to a non-loopback host).
+std::string streamServerWarning(const std::string &server);
+// Host part of an RTMP(S) URL, without credentials, path or query: safe to show.
+std::string streamServerHost(const std::string &server);
+
+struct StreamConfig {
+	std::string service;  // "" = custom server (rtmp_custom); otherwise a preset name (rtmp_common)
+	std::string server;   // rtmp:// or rtmps:// URL
+	std::string key;      // never logged, never put in an error; the caller decides if and where it is stored
+	std::string videoEncoderId = "obs_x264";
+	std::string audioEncoderId = "ffmpeg_aac";
+	int videoBitrateKbps = 6000; // CBR
+	int audioBitrateKbps = 160;
+	int delaySec = 0;            // 0-900; libobs holds the encoded packets back for this long
+	int reconnectRetries = 20;   // 0 = give up at the first drop
+	int reconnectSec = 2;        // first wait; libobs grows it up to its own cap
+};
+
+enum class StreamState { Idle, Connecting, Live, Reconnecting, Stopping };
+
+struct StreamInfo {
+	StreamState state = StreamState::Idle;
+	double seconds = 0;
+	uint64_t bytes = 0;
+	double kbps = 0;       // outgoing, averaged between two info() calls at least one second apart
+	int frames = 0, droppedFrames = 0;
+	float congestion = 0;  // 0-1, libobs' own measure
+	int connectMs = 0;
+	int reconnects = 0;    // times the connection dropped and libobs retried, this session
+	std::string lastError; // set when the last session ended badly or could not start; cleared by start()
+	int stopCode = 0;      // OBS_OUTPUT_* of the last finished session
+};
+
+// Sends the program channel to one RTMP(S) server through libobs' own rtmp_output. Same threading contract as
+// Recorder: start/stop never block, libobs signals only set atomics, the owner thread reaps in info().
+// shortcut: owns its encoders (a recording at the same time encodes twice); sharing them waits for the multi-destination work.
+class Streamer {
+public:
+	explicit Streamer(ObsRuntime &runtime);
+	~Streamer();
+	Streamer(const Streamer &) = delete;
+	Streamer &operator=(const Streamer &) = delete;
+
+	Status start(const StreamConfig &cfg);
+	// Never blocks. Also cancels pending reconnect attempts. While the first connection is still being made libobs
+	// can only give up when that attempt ends (immediately if refused, up to ~30 s if the server stays silent), so the
+	// state reads Stopping until then.
+	Status stop();
+	StreamInfo info();
+	bool active() { return info().state != StreamState::Idle; }
+
+private:
+	struct Shared {
+		std::atomic<int> phase{0};
+		std::atomic<int> stopCode{0};
+		std::atomic<int> reconnects{0};
+	};
+	static void onStart(void *shared, calldata_t *);
+	static void onStop(void *shared, calldata_t *);
+	static void onReconnect(void *shared, calldata_t *);
+	static void onReconnected(void *shared, calldata_t *);
+	void reap();
+	void requestStop(); // owner thread: moves to Stopping and asks libobs to stop from a helper thread
+	Status err(const char *code, std::string msg) const;
+
+	ObsRuntime &rt_;
+	std::unique_ptr<Shared> shared_;
+	EncoderRef venc_, aenc_;
+	ServiceRef service_;
+	OutputRef output_;
+	std::thread stopper_; // libobs' stop joins the connect thread, so it must not run on the UI thread
+	StreamInfo last_;
+	int64_t startedMs_ = 0, rateMs_ = 0;
+	uint64_t rateBytes_ = 0;
+	double kbps_ = 0;
+	std::string secret_; // the key of the running session, only to scrub it from messages
+};
+
+} // namespace getup::obs

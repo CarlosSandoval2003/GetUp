@@ -1,0 +1,28 @@
+{
+ "file": "dev-mic.mkv",
+ "mode": "devices",
+ "duration_s": 4.181,
+ "rms_dbfs": -34.34,
+ "results": [
+  {
+   "check": "one AAC audio stream",
+   "pass": true,
+   "detail": [
+    "aac"
+   ]
+  },
+  {
+   "check": "audio 48 kHz stereo",
+   "pass": true,
+   "detail": [
+    "48000",
+    2
+   ]
+  },
+  {
+   "check": "audio is not digital silence",
+   "pass": true,
+   "detail": "4.18s, RMS -34.3 dBFS"
+  }
+ ]
+}

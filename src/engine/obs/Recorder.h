@@ -1,0 +1,84 @@
+#pragma once
+#include "ObsRefs.h"
+#include "ObsRuntime.h"
+#include "Studio.h" // Status
+
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace getup::obs {
+
+struct EncoderOption {
+	std::string id, label;
+};
+// Registered, non-deprecated, non-internal encoders of the runtime (what the user may pick). Video or audio.
+std::vector<EncoderOption> listEncoders(bool video);
+
+struct RecorderConfig {
+	std::filesystem::path directory;                    // must exist
+	std::string filenameFormat = "%CCYY-%MM-%DD %hh-%mm-%ss"; // OBS filename tokens, expanded by libobs
+	bool spaceFreeNames = false;                        // OBS "Generate file name without space"
+	std::string container = "mkv";                      // mkv | mp4 | mov
+	std::string videoEncoderId = "obs_x264";
+	std::string audioEncoderId = "ffmpeg_aac";
+	int videoBitrateKbps = 6000;                        // CBR
+	int audioBitrateKbps = 160;
+};
+
+// Validates both encoder ids and creates a CBR video encoder (2 s keyframes) plus an audio encoder bound to the engine's
+// video/audio. `service` (optional) lets the streaming service adjust the settings first, as OBS does. Used by Recorder and Streamer.
+Status makeEncoders(const std::string &videoId, const std::string &audioId, int videoKbps, int audioKbps, const char *name,
+		    obs_service_t *service, EncoderRef &video, EncoderRef &audio);
+
+enum class RecorderState { Idle, Starting, Recording, Stopping };
+
+struct RecorderInfo {
+	RecorderState state = RecorderState::Idle;
+	std::filesystem::path path; // the file being written, or the last one written
+	double seconds = 0;
+	uint64_t bytes = 0;
+	int frames = 0, droppedFrames = 0;
+	std::string lastError; // set when the last session ended badly or could not start; cleared by start()
+	int stopCode = 0;      // OBS_OUTPUT_* of the last finished session
+};
+
+// Records the program channel (what is on air) to a local file through libobs' own muxer. Start/stop do not
+// block: libobs reports progress from its own threads through signals, which only set atomics here; the owner
+// thread observes them in info() and releases the libobs objects there. Owner-thread only, like Studio.
+// Create after ObsRuntime; destroy before it (the destructor finalizes an active recording, up to 20 s).
+class Recorder {
+public:
+	explicit Recorder(ObsRuntime &runtime);
+	~Recorder();
+	Recorder(const Recorder &) = delete;
+	Recorder &operator=(const Recorder &) = delete;
+
+	Status start(const RecorderConfig &cfg);
+	Status stop(); // asks the output to finish; Idle is reported by info() once the file is closed
+	RecorderInfo info();
+	bool active() { return info().state != RecorderState::Idle; }
+
+private:
+	struct Shared { // touched by libobs signal threads
+		std::atomic<int> phase{0}; // 0 idle, 1 starting, 2 recording, 3 stopping, 4 finished (owner must reap)
+		std::atomic<int> stopCode{0};
+	};
+	static void onStart(void *shared, calldata_t *); // libobs signal threads: atomics only
+	static void onStop(void *shared, calldata_t *);
+	void reap(); // owner thread: release output + encoders after a finished session
+	Status err(const char *code, std::string msg) const;
+
+	ObsRuntime &rt_;
+	std::unique_ptr<Shared> shared_;
+	EncoderRef venc_, aenc_;
+	OutputRef output_;
+	RecorderInfo last_;
+	int64_t startedMs_ = 0;
+};
+
+} // namespace getup::obs

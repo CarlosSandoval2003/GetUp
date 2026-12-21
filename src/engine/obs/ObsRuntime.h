@@ -31,7 +31,7 @@ struct RuntimeConfig {
 	uint32_t fpsDen = 1;
 	uint32_t adapter = 0; // DXGI index; hybrid laptops: see docs/progress.md
 	// Modules that must load for startup to succeed; the rest of the allowlist is optional.
-	std::vector<std::string> requiredModules = {"obs-ffmpeg", "obs-x264"};
+	std::vector<std::string> requiredModules = {"obs-ffmpeg", "obs-x264", "obs-transitions"}; // transitions: the program channel is a transition source
 	// Optional modules tried in addition to the built-in allowlist (a missing one is reported, not fatal).
 	std::vector<std::string> extraOptionalModules;
 };
@@ -56,6 +56,11 @@ public:
 
 	bool onOwnerThread() const { return std::this_thread::get_id() == owner_; }
 	const RuntimeConfig &config() const { return config_; }
+
+	// Changes the canvas (base = output size) and frame rate while running. libobs refuses it while any encoder or output is
+	// using the video pipeline ("video_active"); nothing changes in that case. Sources keep their pixel transforms.
+	// width/height 320..7680 x 240..4320 and even (NV12); fps = num/den.
+	Error resetVideo(uint32_t width, uint32_t height, uint32_t fpsNum, uint32_t fpsDen);
 	const std::vector<ModuleStatus> &modules() const { return modules_; }
 
 	// Machine-readable, non-secret capability report (PLAN 1.4 / P01-02).

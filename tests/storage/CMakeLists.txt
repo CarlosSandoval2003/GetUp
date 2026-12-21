@@ -1,0 +1,4 @@
+add_executable(getup_storage_test storage_tests.cpp)
+target_link_libraries(getup_storage_test PRIVATE getup_storage getup_warnings)
+add_test(NAME storage_documents_vault COMMAND getup_storage_test)
+set_tests_properties(storage_documents_vault PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${GETUP_QT_ROOT}/bin" TIMEOUT 60)

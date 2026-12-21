@@ -1,0 +1,9 @@
+{
+  "mode": "devices",
+  "desktopDeviceCount": 3,
+  "micDeviceCount": 3,
+  "file": "dev-mic.mkv",
+  "desktop": {"maxPeakDb": -100.00, "receivingSamples": 0, "samples": 62},
+  "mic": {"maxPeakDb": -19.95, "receivingSamples": 63, "samples": 63},
+  "failures": 0
+}

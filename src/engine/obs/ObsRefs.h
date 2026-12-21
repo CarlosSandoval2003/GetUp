@@ -8,15 +8,21 @@
 namespace getup::obs {
 
 struct DataDeleter { void operator()(obs_data_t *p) const noexcept { obs_data_release(p); } };
+struct DataArrayDeleter { void operator()(obs_data_array_t *p) const noexcept { obs_data_array_release(p); } };
 struct SourceDeleter { void operator()(obs_source_t *p) const noexcept { obs_source_release(p); } };
 struct SceneDeleter { void operator()(obs_scene_t *p) const noexcept { obs_scene_release(p); } };
 struct EncoderDeleter { void operator()(obs_encoder_t *p) const noexcept { obs_encoder_release(p); } };
 struct OutputDeleter { void operator()(obs_output_t *p) const noexcept { obs_output_release(p); } };
+struct ServiceDeleter { void operator()(obs_service_t *p) const noexcept { obs_service_release(p); } };
+struct PropertiesDeleter { void operator()(obs_properties_t *p) const noexcept { obs_properties_destroy(p); } };
 
 using DataRef = std::unique_ptr<obs_data_t, DataDeleter>;
+using DataArrayRef = std::unique_ptr<obs_data_array_t, DataArrayDeleter>;
 using SourceRef = std::unique_ptr<obs_source_t, SourceDeleter>;
 using SceneRef = std::unique_ptr<obs_scene_t, SceneDeleter>;
 using EncoderRef = std::unique_ptr<obs_encoder_t, EncoderDeleter>;
 using OutputRef = std::unique_ptr<obs_output_t, OutputDeleter>;
+using ServiceRef = std::unique_ptr<obs_service_t, ServiceDeleter>;
+using PropertiesRef = std::unique_ptr<obs_properties_t, PropertiesDeleter>;
 
 } // namespace getup::obs

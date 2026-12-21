@@ -208,6 +208,36 @@ Result<std::unique_ptr<ObsRuntime>> ObsRuntime::create(const RuntimeConfig &conf
 	return {std::move(rt), {}};
 }
 
+Error ObsRuntime::resetVideo(uint32_t width, uint32_t height, uint32_t fpsNum, uint32_t fpsDen)
+{
+	if (!onOwnerThread())
+		return Error{"wrong_thread", "Video settings can only change from the engine owner thread.", {}};
+	if (width < 320 || width > 7680 || height < 240 || height > 4320 || width % 2 || height % 2)
+		return Error{"config_invalid", "The canvas must be 320x240 to 7680x4320, with even sizes.", {}};
+	if (fpsNum == 0 || fpsDen == 0 || double(fpsNum) / fpsDen > 240.0 || double(fpsNum) / fpsDen < 1.0)
+		return Error{"config_invalid", "The frame rate must be between 1 and 240.", {}};
+	obs_video_info ovi{};
+	if (!obs_get_video_info(&ovi))
+		return Error{"graphics_failed", "The video pipeline is not running.", {}};
+	if (ovi.base_width == width && ovi.base_height == height && ovi.fps_num == fpsNum && ovi.fps_den == fpsDen)
+		return {};
+	ovi.base_width = ovi.output_width = width;
+	ovi.base_height = ovi.output_height = height;
+	ovi.fps_num = fpsNum;
+	ovi.fps_den = fpsDen;
+	switch (obs_reset_video(&ovi)) {
+	case OBS_VIDEO_SUCCESS:
+		config_.width = width;
+		config_.height = height;
+		config_.fpsNum = fpsNum;
+		config_.fpsDen = fpsDen;
+		return {};
+	case OBS_VIDEO_CURRENTLY_ACTIVE: return Error{"video_active", "Stop the recording and the stream before changing the video settings.", {}};
+	case OBS_VIDEO_INVALID_PARAM: return Error{"config_invalid", "The video settings were rejected by the graphics engine.", {}};
+	default: return Error{"graphics_failed", "The video settings could not be applied; the previous ones are still active.", {}};
+	}
+}
+
 ObsRuntime::~ObsRuntime()
 {
 	if (started_) {

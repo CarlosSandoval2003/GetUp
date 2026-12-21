@@ -72,35 +72,45 @@ RecordingResult recordFixture(ObsRuntime &rt, const RecordingRequest &req)
 	struct Cleanup { // detach callbacks before the output dies, then clear the program channel
 		signal_handler_t *&sh;
 		StopWaiter &w;
+		bool clearProgram;
 		~Cleanup()
 		{
 			if (sh)
 				signal_handler_disconnect(sh, "stop", onStop, &w);
-			obs_set_output_source(0, nullptr);
+			if (clearProgram)
+				obs_set_output_source(0, nullptr);
 		}
-	} cleanup{sh, waiter};
+	} cleanup{sh, waiter, req.useFixtureScene};
 
 	obs_video_info ovi{};
 	obs_get_video_info(&ovi);
 
-	DataRef ps(obs_data_create());
-	obs_data_set_int(ps.get(), "width", ovi.base_width);
-	obs_data_set_int(ps.get(), "height", ovi.base_height);
-	pattern.reset(obs_source_create(kTestPatternId, "getup pattern", ps.get(), nullptr));
-	tone.reset(obs_source_create(kTestToneId, "getup tone", nullptr, nullptr));
-	if (!pattern || !tone)
-		return fail(res, "source_failed", "Could not create the fixture sources.");
-	// Private on purpose: scenes in the main canvas stay alive after release (canvas keeps them until
-	// obs_source_remove), which would leave the tone thread running past engine shutdown.
-	scene.reset(obs_scene_create_private("getup fixture scene"));
-	if (!scene)
-		return fail(res, "scene_failed", "Could not create the fixture scene.");
-	// obs_scene_add returns an item owned by the scene (borrowed here), so nothing to release.
-	obs_sceneitem_t *i1 = obs_scene_add(scene.get(), pattern.get());
-	obs_sceneitem_t *i2 = obs_scene_add(scene.get(), tone.get());
-	if (!i1 || !i2)
-		return fail(res, "scene_failed", "Could not add sources to the scene.");
-	obs_set_output_source(0, obs_scene_get_source(scene.get()));
+	if (req.useFixtureScene) {
+		DataRef ps(obs_data_create());
+		obs_data_set_int(ps.get(), "width", ovi.base_width);
+		obs_data_set_int(ps.get(), "height", ovi.base_height);
+		pattern.reset(obs_source_create(kTestPatternId, "getup pattern", ps.get(), nullptr));
+		tone.reset(obs_source_create(kTestToneId, "getup tone", nullptr, nullptr));
+		if (!pattern || !tone)
+			return fail(res, "source_failed", "Could not create the fixture sources.");
+		// Private on purpose: scenes in the main canvas stay alive after release (canvas keeps them until
+		// obs_source_remove), which would leave the tone thread running past engine shutdown.
+		scene.reset(obs_scene_create_private("getup fixture scene"));
+		if (!scene)
+			return fail(res, "scene_failed", "Could not create the fixture scene.");
+		// obs_scene_add returns an item owned by the scene (borrowed here), so nothing to release.
+		obs_sceneitem_t *i1 = obs_scene_add(scene.get(), pattern.get());
+		obs_sceneitem_t *i2 = obs_scene_add(scene.get(), tone.get());
+		if (!i1 || !i2)
+			return fail(res, "scene_failed", "Could not add sources to the scene.");
+		obs_set_output_source(0, obs_scene_get_source(scene.get()));
+
+	} else {
+		obs_source_t *prog = obs_get_output_source(0);
+		if (!prog)
+			return fail(res, "no_program", "No program scene is set on the output channel.");
+		obs_source_release(prog);
+	}
 
 	DataRef vs(obs_encoder_defaults(req.videoEncoderId.c_str()));
 	if (!vs)
@@ -136,6 +146,8 @@ RecordingResult recordFixture(ObsRuntime &rt, const RecordingRequest &req)
 	}
 
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(req.durationSeconds);
+	if (req.whileRecording)
+		req.whileRecording();
 	{
 		std::unique_lock<std::mutex> lock(waiter.m);
 		waiter.cv.wait_until(lock, deadline, [&] { return waiter.stopped; }); // early stop = failure below

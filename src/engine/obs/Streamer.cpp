@@ -1,0 +1,345 @@
+#include "Streamer.h"
+
+#include "Recorder.h" // makeEncoders
+#include "Redact.h"
+
+#include <obs.h>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstring>
+#include <thread>
+
+namespace getup::obs {
+
+namespace {
+
+constexpr int kIdle = 0, kConnecting = 1, kLive = 2, kReconnecting = 3, kStopping = 4, kFinished = 5;
+constexpr size_t kMaxUrl = 2048, kMaxKey = 1024;
+
+int64_t nowMs()
+{
+	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bool lowerStartsWith(const std::string &s, const char *prefix)
+{
+	const size_t n = std::strlen(prefix);
+	return s.size() >= n && std::equal(prefix, prefix + n, s.begin(), [](char a, char b) { return a == std::tolower(static_cast<unsigned char>(b)); });
+}
+
+bool hasBadChars(const std::string &s)
+{
+	return std::any_of(s.begin(), s.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f || c == ' '; });
+}
+
+std::string describeStop(int code)
+{
+	switch (code) {
+	case OBS_OUTPUT_BAD_PATH: return "The server address is not valid.";
+	case OBS_OUTPUT_CONNECT_FAILED: return "Could not connect to the server. Check the address, the port and your network.";
+	case OBS_OUTPUT_INVALID_STREAM: return "The server refused the stream. Check the stream key and the server path.";
+	case OBS_OUTPUT_DISCONNECTED: return "The connection to the server was lost and could not be restored.";
+	case OBS_OUTPUT_UNSUPPORTED: return "The selected encoder or protocol is not supported on this computer.";
+	case OBS_OUTPUT_ENCODE_ERROR: return "The encoder failed while streaming.";
+	default: return "The stream stopped with an error.";
+	}
+}
+
+std::string replaceAll(std::string s, const std::string &from, const char *to)
+{
+	if (from.size() < 6) // a very short key would garble ordinary words; real stream keys are far longer
+		return s;
+	for (size_t p = 0; (p = s.find(from, p)) != std::string::npos; p += std::strlen(to))
+		s.replace(p, from.size(), to);
+	return s;
+}
+
+} // namespace
+
+std::string streamServerHost(const std::string &server)
+{
+	size_t b = server.find("://");
+	if (b == std::string::npos)
+		return {};
+	b += 3;
+	size_t e = server.find_first_of("/?#", b);
+	std::string authority = server.substr(b, e == std::string::npos ? std::string::npos : e - b);
+	if (size_t at = authority.rfind('@'); at != std::string::npos)
+		authority.erase(0, at + 1); // userinfo may carry credentials
+	return authority;
+}
+
+std::string streamServerWarning(const std::string &server)
+{
+	if (!lowerStartsWith(server, "rtmp://"))
+		return {};
+	std::string host = streamServerHost(server);
+	if (!host.empty() && host[0] == '[')
+		host = host.substr(0, host.find(']') + 1);
+	else
+		host = host.substr(0, host.find(':'));
+	std::transform(host.begin(), host.end(), host.begin(), [](unsigned char c) { return std::tolower(c); });
+	if (host == "127.0.0.1" || host == "localhost" || host == "[::1]")
+		return {};
+	return "This address is not encrypted: the video and the stream key travel in the clear. Use an rtmps:// address when the service offers one.";
+}
+
+std::vector<std::string> listStreamServices()
+{
+	std::vector<std::string> out;
+	PropertiesRef props(obs_get_service_properties("rtmp_common"));
+	obs_property_t *p = props ? obs_properties_get(props.get(), "service") : nullptr;
+	for (size_t i = 0; p && i < obs_property_list_item_count(p); ++i) {
+		const char *v = obs_property_list_item_string(p, i);
+		if (v && *v && !obs_property_list_item_disabled(p, i))
+			out.emplace_back(v);
+	}
+	return out;
+}
+
+std::vector<ServerOption> listStreamServers(const std::string &service)
+{
+	std::vector<ServerOption> out;
+	const auto known = listStreamServices();
+	if (std::find(known.begin(), known.end(), service) == known.end())
+		return out;
+	PropertiesRef props(obs_get_service_properties("rtmp_common"));
+	if (!props)
+		return out;
+	DataRef s(obs_data_create());
+	obs_data_set_string(s.get(), "service", service.c_str());
+	obs_properties_apply_settings(props.get(), s.get()); // runs the module's "service selected" callback, which fills the servers
+	obs_property_t *p = obs_properties_get(props.get(), "server");
+	for (size_t i = 0; p && i < obs_property_list_item_count(p); ++i) {
+		const char *name = obs_property_list_item_name(p, i), *url = obs_property_list_item_string(p, i);
+		if (url && *url && !obs_property_list_item_disabled(p, i))
+			out.push_back({name ? name : url, url});
+	}
+	return out;
+}
+
+Streamer::Streamer(ObsRuntime &runtime) : rt_(runtime), shared_(std::make_unique<Shared>()) {}
+
+void Streamer::onStart(void *p, calldata_t *)
+{
+	int expect = kConnecting; // a stop that already won the race must not be overwritten
+	static_cast<Shared *>(p)->phase.compare_exchange_strong(expect, kLive);
+}
+
+void Streamer::onReconnect(void *p, calldata_t *)
+{
+	auto *s = static_cast<Shared *>(p);
+	int expect = kLive;
+	if (s->phase.compare_exchange_strong(expect, kReconnecting))
+		++s->reconnects;
+}
+
+void Streamer::onReconnected(void *p, calldata_t *)
+{
+	int expect = kReconnecting;
+	static_cast<Shared *>(p)->phase.compare_exchange_strong(expect, kLive);
+}
+
+void Streamer::onStop(void *p, calldata_t *cd)
+{
+	auto *s = static_cast<Shared *>(p);
+	s->stopCode = static_cast<int>(calldata_int(cd, "code"));
+	s->phase = kFinished;
+}
+
+Streamer::~Streamer()
+{
+	if (!output_)
+		return;
+	requestStop();
+	if (stopper_.joinable())
+		stopper_.join(); // returns when libobs is done with the stop request (a stalled first connection can take ~30 s)
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5); // a delay buffer must not hold the app open
+	while (shared_->phase.load() != kFinished && std::chrono::steady_clock::now() < deadline)
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	if (shared_->phase.load() != kFinished)
+		obs_output_force_stop(output_.get());
+	reap();
+}
+
+void Streamer::requestStop()
+{
+	for (int from : {kConnecting, kLive, kReconnecting}) {
+		int expect = from;
+		if (shared_->phase.compare_exchange_strong(expect, kStopping)) {
+			// obs_output_stop ignores an output that is not active yet, so a first connection in progress needs the forced variant.
+			obs_output_t *out = output_.get();
+			stopper_ = std::thread([out, from] { from == kConnecting ? obs_output_force_stop(out) : obs_output_stop(out); });
+			return;
+		}
+	}
+}
+
+Status Streamer::err(const char *code, std::string msg) const
+{
+	return Status{Error{code, getup::redactSecrets(replaceAll(std::move(msg), secret_, "***")), {}}};
+}
+
+void Streamer::reap()
+{
+	if (!output_)
+		return;
+	if (signal_handler_t *sh = obs_output_get_signal_handler(output_.get())) {
+		signal_handler_disconnect(sh, "start", onStart, shared_.get());
+		signal_handler_disconnect(sh, "stop", onStop, shared_.get());
+		signal_handler_disconnect(sh, "reconnect", onReconnect, shared_.get());
+		signal_handler_disconnect(sh, "reconnect_success", onReconnected, shared_.get());
+	}
+	if (stopper_.joinable())
+		stopper_.join();
+	output_.reset(); // output first: it references the service and the encoders
+	service_.reset();
+	venc_.reset();
+	aenc_.reset();
+	secret_.clear();
+	shared_->phase = kIdle;
+}
+
+Status Streamer::start(const StreamConfig &cfg)
+{
+	if (!rt_.onOwnerThread())
+		return err("wrong_thread", "Engine calls must run on the thread that created the runtime.");
+	info(); // reaps a finished session so the state below is current
+	if (output_)
+		return err("already_streaming", "A stream is already in progress.");
+	last_ = {};
+	kbps_ = 0;
+	secret_ = cfg.key; // from here on every message is scrubbed of it
+
+	if (cfg.server.empty())
+		return err("server_missing", "Enter the server address of your streaming service.");
+	if (cfg.service.empty() &&
+	    (!(lowerStartsWith(cfg.server, "rtmp://") || lowerStartsWith(cfg.server, "rtmps://")) || streamServerHost(cfg.server).empty() ||
+	     cfg.server.size() > kMaxUrl || hasBadChars(cfg.server)))
+		return err("server_invalid", "The server address must be a rtmp:// or rtmps:// URL without spaces.");
+	if (cfg.key.size() > kMaxKey || std::any_of(cfg.key.begin(), cfg.key.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; }))
+		return err("key_invalid", "The stream key is too long or contains invalid characters.");
+	if (!cfg.service.empty()) {
+		const auto known = listStreamServices();
+		if (std::find(known.begin(), known.end(), cfg.service) == known.end())
+			return err("service_unknown", "That streaming service is not in the list.");
+		const auto servers = listStreamServers(cfg.service);
+		if (std::none_of(servers.begin(), servers.end(), [&](const ServerOption &o) { return o.url == cfg.server; }))
+			return err("server_invalid", "Choose one of the servers offered for this service.");
+		if (cfg.key.empty())
+			return err("key_missing", "Enter the stream key of your account for this service.");
+	}
+	if (cfg.videoBitrateKbps < 100 || cfg.videoBitrateKbps > 100000 || cfg.audioBitrateKbps < 32 || cfg.audioBitrateKbps > 1024)
+		return err("config_invalid", "Video bitrate must be 100-100000 kbps and audio bitrate 32-1024 kbps.");
+	if (cfg.delaySec < 0 || cfg.delaySec > 900 || cfg.reconnectRetries < 0 || cfg.reconnectRetries > 100 || cfg.reconnectSec < 1 || cfg.reconnectSec > 60)
+		return err("config_invalid", "Delay must be 0-900 s, retries 0-100 and the retry wait 1-60 s.");
+	if (obs_source_t *prog = obs_get_output_source(0))
+		obs_source_release(prog);
+	else
+		return err("no_program", "There is no scene on air to stream.");
+
+	DataRef ss(obs_data_create());
+	obs_data_set_string(ss.get(), "server", cfg.server.c_str());
+	obs_data_set_string(ss.get(), "key", cfg.key.c_str());
+	if (!cfg.service.empty())
+		obs_data_set_string(ss.get(), "service", cfg.service.c_str());
+	service_.reset(obs_service_create(cfg.service.empty() ? "rtmp_custom" : "rtmp_common", "getup stream", ss.get(), nullptr));
+	if (!service_)
+		return err("service_unavailable", "The rtmp-services module is not loaded.");
+	const char *proto = obs_service_get_protocol(service_.get());
+	if (!proto || (std::strcmp(proto, "RTMP") != 0 && std::strcmp(proto, "RTMPS") != 0) || !obs_is_output_protocol_registered(proto)) {
+		service_.reset();
+		return err("protocol_unsupported", "Only RTMP and RTMPS destinations are supported.");
+	}
+	if (Status st = makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup stream", service_.get(), venc_, aenc_); !st.ok()) {
+		service_.reset();
+		return st;
+	}
+	output_.reset(obs_output_create("rtmp_output", "getup stream", nullptr, nullptr));
+	if (!output_) {
+		reap();
+		return err("output_unsupported", "The rtmp_output output is not available (is obs-outputs loaded?).");
+	}
+	obs_output_set_video_encoder(output_.get(), venc_.get());
+	obs_output_set_audio_encoder(output_.get(), aenc_.get(), 0);
+	obs_output_set_service(output_.get(), service_.get());
+	obs_output_set_reconnect_settings(output_.get(), cfg.reconnectRetries, cfg.reconnectSec);
+	obs_output_set_delay(output_.get(), static_cast<uint32_t>(cfg.delaySec), 0);
+
+	shared_->phase = kConnecting;
+	shared_->stopCode = 0;
+	shared_->reconnects = 0;
+	signal_handler_t *sh = obs_output_get_signal_handler(output_.get());
+	signal_handler_connect(sh, "start", onStart, shared_.get());
+	signal_handler_connect(sh, "stop", onStop, shared_.get());
+	signal_handler_connect(sh, "reconnect", onReconnect, shared_.get());
+	signal_handler_connect(sh, "reconnect_success", onReconnected, shared_.get());
+	if (!obs_output_start(output_.get())) {
+		const char *le = obs_output_get_last_error(output_.get());
+		std::string why = le && *le ? le : "The output failed to start.";
+		last_.lastError = getup::redactSecrets(replaceAll(why, secret_, "***"));
+		reap();
+		return err("output_start_failed", why);
+	}
+	startedMs_ = rateMs_ = nowMs();
+	rateBytes_ = 0;
+	return {};
+}
+
+Status Streamer::stop()
+{
+	if (!rt_.onOwnerThread())
+		return err("wrong_thread", "Engine calls must run on the thread that created the runtime.");
+	if (!output_)
+		return err("not_streaming", "No stream is in progress.");
+	requestStop();
+	return {}; // already stopping or finished: info() reports the end
+}
+
+StreamInfo Streamer::info()
+{
+	if (output_ && shared_->phase.load() == kFinished) {
+		last_.stopCode = shared_->stopCode.load();
+		last_.frames = obs_output_get_total_frames(output_.get());
+		last_.droppedFrames = obs_output_get_frames_dropped(output_.get());
+		last_.bytes = obs_output_get_total_bytes(output_.get());
+		last_.seconds = (nowMs() - startedMs_) / 1000.0;
+		last_.reconnects = shared_->reconnects.load();
+		if (last_.stopCode != OBS_OUTPUT_SUCCESS) {
+			const char *le = obs_output_get_last_error(output_.get());
+			std::string why = describeStop(last_.stopCode);
+			if (le && *le)
+				why += std::string(" Details: ") + le;
+			last_.lastError = getup::redactSecrets(replaceAll(std::move(why), secret_, "***"));
+		}
+		reap();
+	}
+	StreamInfo r = last_;
+	if (output_) {
+		switch (shared_->phase.load()) {
+		case kConnecting: r.state = StreamState::Connecting; break;
+		case kLive: r.state = StreamState::Live; break;
+		case kReconnecting: r.state = StreamState::Reconnecting; break;
+		default: r.state = StreamState::Stopping;
+		}
+		const int64_t now = nowMs();
+		r.seconds = (now - startedMs_) / 1000.0;
+		r.bytes = obs_output_get_total_bytes(output_.get());
+		r.frames = obs_output_get_total_frames(output_.get());
+		r.droppedFrames = obs_output_get_frames_dropped(output_.get());
+		r.congestion = obs_output_get_congestion(output_.get());
+		r.connectMs = obs_output_get_connect_time_ms(output_.get());
+		r.reconnects = shared_->reconnects.load();
+		if (now - rateMs_ >= 1000) {
+			kbps_ = r.bytes >= rateBytes_ ? (r.bytes - rateBytes_) * 8.0 / (now - rateMs_) : 0;
+			rateMs_ = now;
+			rateBytes_ = r.bytes;
+		}
+		r.kbps = kbps_;
+	}
+	return r;
+}
+
+} // namespace getup::obs

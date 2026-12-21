@@ -2,6 +2,7 @@
 #include "ObsRuntime.h"
 
 #include <filesystem>
+#include <functional>
 #include <string>
 
 namespace getup::obs {
@@ -13,6 +14,11 @@ struct RecordingRequest {
 	std::string audioEncoderId = "ffmpeg_aac";
 	int videoBitrateKbps = 6000;
 	int audioBitrateKbps = 160;
+	// false: record whatever is already on program channel 0 (e.g. a Studio scene) instead of the
+	// built-in fixture scene, and leave the channel untouched afterwards.
+	bool useFixtureScene = true;
+	// Runs on the calling thread right after the output started (e.g. scene switches under test).
+	std::function<void()> whileRecording;
 };
 
 struct RecordingResult {

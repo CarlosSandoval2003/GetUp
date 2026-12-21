@@ -1,0 +1,92 @@
+import QtQuick
+import QtQuick.Controls.Basic
+
+// Labeled input on semantic tokens (DESIGN 5: persistent label, visible focus, inline error).
+// Commits on Enter or focus loss, so a typed value is one undo step instead of one per keystroke.
+// Numeric mode parses the entry, clamps it to [from, to] and reverts to the model value when it is not a
+// number; Up/Down step by `stepSize` (Shift = x10).
+Item {
+    id: root
+    property string label: ""
+    property string unit: ""
+    property var value: ""
+    property bool numeric: false
+    property bool secret: false // masks the entry (stream keys); the field never shows the stored value
+    property int decimals: 0
+    property real from: -1e9
+    property real to: 1e9
+    property real stepSize: 1
+    signal committed(var value)
+
+    implicitHeight: caption.implicitHeight + Theme.space1 + Theme.controlHeight
+    implicitWidth: 120
+    opacity: enabled ? 1.0 : 0.6
+
+    function format(v) {
+        if (!numeric)
+            return v === undefined || v === null ? "" : String(v)
+        const n = Number(v)
+        return isFinite(n) ? String(parseFloat(n.toFixed(decimals))) : ""
+    }
+    function commit() {
+        let out = field.text
+        if (numeric) {
+            const n = Number(field.text.trim().replace(",", "."))
+            if (field.text.trim() === "" || !isFinite(n)) {
+                revert()
+                return
+            }
+            out = Math.min(to, Math.max(from, decimals === 0 ? Math.round(n) : n))
+        }
+        if (String(out) !== String(root.value))
+            committed(out)
+        revert() // show the model's answer: the engine may have rejected or adjusted the edit
+    }
+    function revert() {
+        field.text = format(root.value)
+        field.text = Qt.binding(() => root.format(root.value))
+    }
+    function step(dir, shift) {
+        const n = Number(root.value) + dir * stepSize * (shift ? 10 : 1)
+        committed(Math.min(to, Math.max(from, decimals === 0 ? Math.round(n) : n)))
+    }
+
+    Text {
+        id: caption
+        text: root.label + (root.unit !== "" ? " (" + root.unit + ")" : "")
+        color: Theme.textSecondary
+        font.pixelSize: Theme.fontCaption
+        elide: Text.ElideRight
+        width: parent.width
+    }
+    TextField {
+        id: field
+        anchors.top: caption.bottom
+        anchors.topMargin: Theme.space1
+        width: parent.width
+        height: Theme.controlHeight
+        text: root.format(root.value)
+        color: Theme.textPrimary
+        selectedTextColor: Theme.accentOn
+        selectionColor: Theme.accent
+        font.pixelSize: Theme.fontControl
+        selectByMouse: true
+        leftPadding: Theme.space2
+        rightPadding: Theme.space2
+        verticalAlignment: TextInput.AlignVCenter
+        echoMode: root.secret ? TextInput.Password : TextInput.Normal
+        inputMethodHints: root.numeric ? Qt.ImhFormattedNumbersOnly : root.secret ? (Qt.ImhSensitiveData | Qt.ImhNoPredictiveText) : Qt.ImhNone
+        background: Rectangle {
+            radius: Theme.radiusSm
+            color: Theme.canvas
+            border.width: field.activeFocus ? 2 : 1
+            border.color: field.activeFocus ? Theme.accent : Theme.borderSubtle
+        }
+        onEditingFinished: root.commit()
+        Keys.onUpPressed: (e) => { if (root.numeric) root.step(1, e.modifiers & Qt.ShiftModifier); else e.accepted = false }
+        Keys.onDownPressed: (e) => { if (root.numeric) root.step(-1, e.modifiers & Qt.ShiftModifier); else e.accepted = false }
+        Keys.onEscapePressed: { root.revert(); field.focus = false }
+        Accessible.role: Accessible.EditableText
+        Accessible.name: caption.text
+    }
+}

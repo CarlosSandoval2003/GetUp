@@ -20,10 +20,12 @@ include(cmake/QtRuntime.cmake)
 
 add_subdirectory(src/domain)
 add_subdirectory(src/engine/obs)
+add_subdirectory(src/storage)
 add_subdirectory(src/ui)
 add_subdirectory(src/app)
 add_subdirectory(tests/unit)
 add_subdirectory(tests/engine)
+add_subdirectory(tests/storage)
 add_subdirectory(tools/engine_probe)
 # Other targets (getup_domain, getup_obs, GetUp, tests) are added by the first
 # vertical slice that uses them (PLAN.md section 1.1), not up front.

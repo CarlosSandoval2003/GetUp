@@ -1,0 +1,55 @@
+{
+ "file": "switch-ctest.mkv",
+ "results": [
+  {
+   "check": "container duration ~7 s",
+   "pass": true,
+   "detail": "7.017s"
+  },
+  {
+   "check": "no video gap across switches",
+   "pass": true,
+   "detail": "420 packets, max gap 33.0 ms"
+  },
+  {
+   "check": "red before cut",
+   "pass": true,
+   "detail": "t=1.0s corner=[254, 0, 0]"
+  },
+  {
+   "check": "blue after cut",
+   "pass": true,
+   "detail": "t=2.5s corner=[0, 0, 254] square-px=[0, 0, 254] expected (0, 0, 255)"
+  },
+  {
+   "check": "blue + green square",
+   "pass": true,
+   "detail": "t=3.6s corner=[0, 0, 254] square-px=[0, 254, 0] expected (0, 255, 0)"
+  },
+  {
+   "check": "blue after source deleted",
+   "pass": true,
+   "detail": "t=4.6s corner=[0, 0, 254] square-px=[0, 0, 254] expected (0, 0, 255)"
+  },
+  {
+   "check": "red after cut back",
+   "pass": true,
+   "detail": "t=6.2s corner=[254, 0, 0]"
+  },
+  {
+   "check": "tone 440 Hz continuous across switches",
+   "pass": true,
+   "detail": "0 bad 1-second windows []"
+  },
+  {
+   "check": "no audio dropout around cut at 2.0s",
+   "pass": true,
+   "detail": "min 20 ms RMS 0.351"
+  },
+  {
+   "check": "no audio dropout around cut at 5.0s",
+   "pass": true,
+   "detail": "min 20 ms RMS 0.351"
+  }
+ ]
+}

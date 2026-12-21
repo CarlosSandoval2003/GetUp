@@ -1,0 +1,33 @@
+{
+ "file": "dev-desktop.mkv",
+ "mode": "devices",
+ "duration_s": 3.989,
+ "rms_dbfs": -15.04,
+ "results": [
+  {
+   "check": "one AAC audio stream",
+   "pass": true,
+   "detail": [
+    "aac"
+   ]
+  },
+  {
+   "check": "audio 48 kHz stereo",
+   "pass": true,
+   "detail": [
+    "48000",
+    2
+   ]
+  },
+  {
+   "check": "audio is not digital silence",
+   "pass": true,
+   "detail": "3.99s, RMS -15.0 dBFS"
+  },
+  {
+   "check": "recorded audio is the 1000 Hz tone that was played",
+   "pass": true,
+   "detail": "FFT peak at 1000 Hz"
+  }
+ ]
+}

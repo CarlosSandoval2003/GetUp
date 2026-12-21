@@ -1,0 +1,6 @@
+{
+  "mode": "tone",
+  "file": "tone.mkv",
+  "peakDb": {"unity": -6.02, "minus20": -26.02, "muted": -26.02, "unmuted": -6.02},
+  "failures": 0
+}
