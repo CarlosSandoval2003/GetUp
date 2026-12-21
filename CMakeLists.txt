@@ -15,5 +15,10 @@ else()
 endif()
 
 include(CTest)
-# Targets (getup_domain, getup_obs, engine_probe, GetUp, tests) are added by the
-# first vertical slice that uses them (PLAN.md section 1.1), not up front.
+include(cmake/ObsRuntime.cmake)
+
+add_subdirectory(src/domain)
+add_subdirectory(tests/unit)
+add_subdirectory(tools/engine_probe)
+# Other targets (getup_domain, getup_obs, GetUp, tests) are added by the first
+# vertical slice that uses them (PLAN.md section 1.1), not up front.

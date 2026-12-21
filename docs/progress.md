@@ -1,6 +1,6 @@
 # Engineering progress
 
-Current branch / commit: `main`, no commits yet (owner has not authorized committing)
+Current branch / commit: `main`, local commits only (no remote, nothing pushed)
 Plan version: PLAN.md 1.0 / DESIGN.md 1.0
 Dependency pins: OBS Studio tag `33.0.3` = `f2aa9ce69caa7239ef26660b5889de4f53d9880e` (submodule `third_party/obs-studio`, recursive submodules checked out). Qt / obs-deps / MSVC / SDK: see "Toolchain findings"; `dependencies/lock.json` NOT written yet (no fabricated hashes).
 Current phase / gate: P00 / G00 (not passed)
@@ -12,7 +12,10 @@ Environment (2026-12-21): Windows 11 Home 10.0.26300 x64 · i7-11800H, 31.8 GB R
 | P00-02 | IN_PROGRESS | `CMakeLists.txt`, `CMakePresets.json` written. UNVERIFIED: CMake is not installed, never configured | Install toolchain, run `cmake --preset windows-x64-debug`; create `src/`, `scripts/` etc. only with first slice |
 | P00-03 | IN_PROGRESS | OBS 33.0.3 resolved with `git ls-remote` and pinned as submodule; gitlink verified = `f2aa9ce6…`. Upstream preset `windows-x64`: generator `Visual Studio 18 2026`, toolset `v143,version=14.44`, SDK `10.0.26100.0`. Deps (CMakePresets `dependencies` preset): obs-deps `2026-10-23` (prebuilt + Qt6), CEF `7871` | Write `dependencies/lock.json` from real hashes after toolchain install; resolve Qt patch release from the Qt6 archive |
 | P00-04 | PASS (build) / UNVERIFIED (launch) | `cmake --preset windows-x64` exit 0 (438 s, `out/logs/obs-configure-windows-x64.log`); `cmake --build --preset windows-x64` exit 0 (501 s, 0 warnings / 0 errors by log grep, `out/logs/obs-build-windows-x64.log`). `obs64.exe` FileVersion 33.0.3, PE machine 0x8664 (x64), VS 2026 BuildTools 18.13 + MSVC 14.44. Layout: `build_x64/rundir/RelWithDebInfo/{bin/64bit,core/<module>/,data}`; modules e.g. `core/win-capture/win-capture.dll`, `core/obs-outputs/obs-outputs.dll`, `core/obs-x264/obs-x264.dll`, `core/win-wasapi/win-wasapi.dll` | Baseline OBS not launched on purpose: it would write `%APPDATA%\obs-studio` (owner's stock config) unless run in portable mode. Launch with `-p` only with owner OK |
-| P00-05 … P00-07 | TODO | — | After P00-04 |
+| P00-03 (lock) | PASS | `dependencies/lock.json` written; archive SHA-256 of obs-deps x64/x86, Qt6 (6.11.1) and CEF recomputed locally and equal to the pinned preset hashes | Licenses per artifact still null (P10-02) |
+| P00-05 | PASS | `cmake --preset windows-x64-release` exit 0; `scripts/stage-runtime.ps1` staged 13 allowlisted modules, 236 MB; build exit 0; `getup_engine_probe` prints `libobs version: 33.0.3` and exits 0; `ctest` engine_probe_startup Passed | Version check is by `obs_get_version_string` only; module loading starts in P01-02 |
+| P00-06 | IN_PROGRESS | Done: `src/domain/Redact` + `tests/unit/redact_test.cpp` (sentinel secrets, ctest Passed), README, ADR-0001. BLOCKED: native Qt shell. obs-deps Qt6 6.11.1 has no Qt Quick/QML/QuickControls2 | Owner approves a Qt SDK source (ADR-0001) |
+| P00-07 | TODO | — | CI workflow (needs GitHub remote decision for runs; file can be written locally) |
 
 Statuses: TODO, IN_PROGRESS, PASS, FAIL, BLOCKED, UNVERIFIED, NOT_APPLICABLE.
 PASS requires command/test artifact or dated manual evidence.
@@ -46,9 +49,8 @@ PASS requires command/test artifact or dated manual evidence.
 ## Blockers and prerequisites
 - Commit authorization: nothing committed yet.
 - Owner decision: launching baseline OBS (P00-04 remainder) in portable mode.
-- Qt patch release not yet resolved (obs-deps Qt6 archive `2026-10-23` is downloaded in `third_party/obs-studio/.deps`).
+- Qt SDK with Quick/QML (>= 6.8) must be installed for the UI; source and install need owner approval (ADR-0001). obs-deps Qt6 is 6.11.1 and lacks Quick.
 
 ## Next session
-- P00-03: write `dependencies/lock.json` from real archive hashes in OBS `CMakePresets.json` plus the downloaded archives.
-- P00-05: `getup_obs` imported target + `engine_probe` console target; stage runtime from `rundir/RelWithDebInfo` (note `core/<module>/` layout); smoke test that loads libobs.
-- Then P00-06 (shell, unit test target, ADR-0001) and P00-07 (CI).
+- P00-07: write `.github/workflows/build-windows.yml` (no live keys, no GPU steps); do not push without owner OK.
+- Qt SDK decision, then P00-06 shell. Then G00 check from a clean clone, and P01 (engine proof).

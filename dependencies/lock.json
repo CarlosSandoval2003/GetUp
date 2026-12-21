@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "generated": "2026-12-21",
+  "note": "Hashes are copied from the pinned OBS CMakePresets.json 'dependencies' preset and re-verified against the downloaded archives (SHA-256). Fields marked null are not resolved yet; do not guess them.",
+  "obs": {
+    "repo": "https://github.com/obsproject/obs-studio.git",
+    "tag": "33.0.3",
+    "commit": "f2aa9ce69caa7239ef26660b5889de4f53d9880e",
+    "submodulePath": "third_party/obs-studio",
+    "license": "GPL-2.0-or-later (verify in P10-02)",
+    "usage": "runtime"
+  },
+  "toolchain": {
+    "visualStudio": { "product": "Visual Studio Build Tools 2026", "version": "18.13.12514.329", "generator": "Visual Studio 18 2026" },
+    "msvc": { "toolset": "v143", "version": "14.44.35207", "alsoInstalled": "14.52.37025" },
+    "windowsSdk": "10.0.26100.0",
+    "cmake": {
+      "version": "4.4.6",
+      "url": "https://github.com/Kitware/CMake/releases/download/v4.4.6/cmake-4.4.6-windows-x86_64.zip",
+      "sha256": "fb1f767933b9a3c4676599457844abbd8e02c2ad5d363adb60883257836d9938",
+      "usage": "build-only"
+    }
+  },
+  "artifacts": [
+    {
+      "name": "obs-deps prebuilt (windows-x64)",
+      "version": "2026-10-23",
+      "url": "https://github.com/obsproject/obs-deps/releases/download/2026-10-23/windows-deps-2026-10-23-x64.zip",
+      "sha256": "7508972a867a0ef68c26cd8bdba61fd999edd0a92fa9eb9585774de9bf51bfbe",
+      "bytes": 66897084,
+      "platform": "windows-x64",
+      "license": null,
+      "usage": "runtime"
+    },
+    {
+      "name": "obs-deps prebuilt (windows-x86, upstream helpers)",
+      "version": "2026-10-23",
+      "url": "https://github.com/obsproject/obs-deps/releases/download/2026-10-23/windows-deps-2026-10-23-x86.zip",
+      "sha256": "bca7f4d6603028a7ac9cfa6a88aa3ff0e9402627593633e26cc0b3a5e5312a9b",
+      "bytes": 1189170,
+      "platform": "windows-x86",
+      "license": null,
+      "usage": "runtime"
+    },
+    {
+      "name": "obs-deps Qt6 (windows-x64)",
+      "version": "2026-10-23",
+      "qtVersion": "6.11.1",
+      "url": "https://github.com/obsproject/obs-deps/releases/download/2026-10-23/windows-deps-qt6-2026-10-23-x64.zip",
+      "sha256": "78cd7a138464bb6edcdd3b85fcd63a5a7c69e369629963f3bc395bab74fb3f47",
+      "bytes": 260799796,
+      "platform": "windows-x64",
+      "license": null,
+      "usage": "runtime"
+    },
+    {
+      "name": "CEF (windows-x64)",
+      "version": "7871",
+      "revision": 2,
+      "url": "https://cdn-fastly.obsproject.com/downloads/cef_binary_7871_windows_x64_v2.zip",
+      "sha256": "3f120367db3f2314041fef20e67904e5c2c2adf550addbd0e1d2cbbac20a8b9a",
+      "bytes": 351606558,
+      "platform": "windows-x64",
+      "license": null,
+      "usage": "build-only until the browser source is approved (PLAN 0.3)"
+    },
+    {
+      "name": "ffprobe (gyan.dev essentials build)",
+      "version": "9.0.2",
+      "path": "%LOCALAPPDATA%/Programs/ffmpeg/ffmpeg-9.0.2-essentials_build/bin/ffprobe.exe",
+      "sha256": "f0d36ecbbdd3bcfac3efa078c96c7271c2e68b3810595552ac3b7f17e9a65c52",
+      "platform": "windows-x64",
+      "license": "GPL (build configured with --enable-gpl --enable-version3)",
+      "usage": "test-only, never redistributed"
+    }
+  ],
+  "pending": ["MediaMTX (P04-03)", "font and icon licenses (P07-01)", "per-artifact license audit (P10-02)"]
+}

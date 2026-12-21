@@ -1,0 +1,3 @@
+add_executable(getup_redact_test redact_test.cpp)
+target_link_libraries(getup_redact_test PRIVATE getup_domain getup_warnings)
+add_test(NAME redact_sentinels COMMAND getup_redact_test)
