@@ -1,0 +1,53 @@
+# Build outputs and intermediates
+/out/
+/artifacts/
+/build*/
+CMakeUserPresets.json
+CMakeFiles/
+CMakeCache.txt
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+compile_commands.json
+
+# Fetched dependencies / caches (lockfiles and manifests stay tracked)
+/dependencies/cache/
+/dependencies/downloads/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Captures, media, logs, app data
+*.mkv
+*.mp4
+*.mov
+*.flv
+*.log
+/logs/
+/captures/
+/recordings/
+
+# Secrets and credentials (never commit)
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+secrets/
+vault/
+
+# OS junk
+Thumbs.db
+desktop.ini
+
+# Local Claude settings
+.claude/settings.local.json

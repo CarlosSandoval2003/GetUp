@@ -1,0 +1,54 @@
+# Engineering progress
+
+Current branch / commit: `main`, no commits yet (owner has not authorized committing)
+Plan version: PLAN.md 1.0 / DESIGN.md 1.0
+Dependency pins: OBS Studio tag `33.0.3` = `f2aa9ce69caa7239ef26660b5889de4f53d9880e` (submodule `third_party/obs-studio`, recursive submodules checked out). Qt / obs-deps / MSVC / SDK: see "Toolchain findings"; `dependencies/lock.json` NOT written yet (no fabricated hashes).
+Current phase / gate: P00 / G00 (not passed)
+Environment (2026-12-21): Windows 11 Home 10.0.26300 x64 · i7-11800H, 31.8 GB RAM · Intel UHD + NVIDIA RTX 3050 Ti Laptop (driver 32.0.16.1062, hybrid GPU) · C: 25 GB free
+
+| Task | Status | Evidence | Next action |
+|---|---|---|---|
+| P00-01 | PASS | `git init -b main`; `.gitignore`, `.editorconfig`; owner docs untouched | — |
+| P00-02 | IN_PROGRESS | `CMakeLists.txt`, `CMakePresets.json` written. UNVERIFIED: CMake is not installed, never configured | Install toolchain, run `cmake --preset windows-x64-debug`; create `src/`, `scripts/` etc. only with first slice |
+| P00-03 | IN_PROGRESS | OBS 33.0.3 resolved with `git ls-remote` and pinned as submodule; gitlink verified = `f2aa9ce6…`. Upstream preset `windows-x64`: generator `Visual Studio 18 2026`, toolset `v143,version=14.44`, SDK `10.0.26100.0`. Deps (CMakePresets `dependencies` preset): obs-deps `2026-10-23` (prebuilt + Qt6), CEF `7871` | Write `dependencies/lock.json` from real hashes after toolchain install; resolve Qt patch release from the Qt6 archive |
+| P00-04 | PASS (build) / UNVERIFIED (launch) | `cmake --preset windows-x64` exit 0 (438 s, `out/logs/obs-configure-windows-x64.log`); `cmake --build --preset windows-x64` exit 0 (501 s, 0 warnings / 0 errors by log grep, `out/logs/obs-build-windows-x64.log`). `obs64.exe` FileVersion 33.0.3, PE machine 0x8664 (x64), VS 2026 BuildTools 18.13 + MSVC 14.44. Layout: `build_x64/rundir/RelWithDebInfo/{bin/64bit,core/<module>/,data}`; modules e.g. `core/win-capture/win-capture.dll`, `core/obs-outputs/obs-outputs.dll`, `core/obs-x264/obs-x264.dll`, `core/win-wasapi/win-wasapi.dll` | Baseline OBS not launched on purpose: it would write `%APPDATA%\obs-studio` (owner's stock config) unless run in portable mode. Launch with `-p` only with owner OK |
+| P00-05 … P00-07 | TODO | — | After P00-04 |
+
+Statuses: TODO, IN_PROGRESS, PASS, FAIL, BLOCKED, UNVERIFIED, NOT_APPLICABLE.
+PASS requires command/test artifact or dated manual evidence.
+
+## Toolchain findings (2026-12-21)
+- Present: Git 2.53.0, Python 3.13, Node, ffmpeg/ffprobe 9.0.2 (essentials build), Visual Studio Community 2022 17.11.5 (no MSVC toolset folders found, no Windows 10/11 SDK `Include` dir).
+- Missing: CMake, Ninja, MSBuild/cl on PATH, `gh`, `winget`, Qt, clang-format/tidy.
+- Required by pinned OBS: Visual Studio 2026 (generator "Visual Studio 18 2026") with MSVC v143 14.44, Windows SDK 10.0.26100.0, CMake >= 3.28 (PLAN suggests 4.4.4).
+- Disk: ~25 GB free. OBS build + obs-deps + Qt6 + CEF is large; may be tight. Confirm before building.
+- Correction logged: `git submodule add` recorded the master commit, and a later `submodule update` reverted the checkout from 33.0.3 to master. Re-checked out 33.0.3 and re-staged the gitlink; verified with `git ls-files -s` and `git submodule status`. Anything inspected before that fix came from master, so only post-fix values are listed above.
+
+## Toolchain installed (2026-12-21, owner-approved)
+- CMake 4.4.6 (Kitware release zip, SHA-256 `fb1f7679…9938` matched the release's SHA-256.txt), extracted per-user to `%LOCALAPPDATA%\Programs\cmake-4.4.6-windows-x86_64`, added to the user PATH. `cmake --version` -> 4.4.6.
+- Visual Studio 2026 Build Tools 18.13.12514.329 (installer from aka.ms/vs/18/stable, Authenticode signature valid, Microsoft Corporation), exit code 0. Components: VCTools workload, MSVC v143 14.44.35207 + ATL (also 14.52.37025), Windows SDK 10.0.26100.0. Verified on disk; `atlbase.h` present.
+- Fix needed: first VS install lacked `Microsoft.VisualStudio.Component.VC.Tools.x86.x64`, so CMake reported "could not find any instance of Visual Studio". Added it with `vs_BuildTools.exe modify --installPath "<quoted path>"` (an unquoted path with spaces made the installer read `C:\Program` and exit 1). vswhere now matches; configure and build succeed.
+- Free disk: 18.7 GB after install, 40.8 GB after the OBS build (free space changed outside my actions; OBS `build_x64` is ~2.9 GB). `third_party/obs-studio` stays clean in `git status` (build_x64 and .deps are ignored upstream).
+
+## Git / GitHub identity
+- Repo-local only: `user.name=CarlosSandoval2003`, `user.email=98406391+CarlosSandoval2003@users.noreply.github.com` (id from public GitHub profile), `credential.https://github.com.username=CarlosSandoval2003`.
+- Global config untouched (global has only `user.email`, not this account's). Windows Credential Manager holds a second account (`dev3retailtecno`); not used and not modified.
+- `gh` CLI not installed, so the authenticated GitHub account is verified only through Git Credential Manager (`git credential-manager github list` shows CarlosSandoval2003). No remote created, nothing pushed.
+
+## Skills (CLAUDE.md section 2)
+- Ponytail: installed (`ponytail@ponytail`), active, full level.
+- UI/UX Pro Max and Frontend Design: NOT installed (only ponytail and watch plugins). Not needed until UI work (P07 / P00-06 shell); owner must install them. Will not be reported as used.
+
+## Latest verification
+- Commands: `git init`, `git ls-remote --tags`, `git submodule add/update --init --recursive`, `git config --local`, hardware/tool inspection. All exit 0 after the submodule correction above.
+- No build, test, GPU or media check has run. G00 not evaluated.
+
+## Blockers and prerequisites
+- Commit authorization: nothing committed yet.
+- Owner decision: launching baseline OBS (P00-04 remainder) in portable mode.
+- Qt patch release not yet resolved (obs-deps Qt6 archive `2026-10-23` is downloaded in `third_party/obs-studio/.deps`).
+
+## Next session
+- P00-03: write `dependencies/lock.json` from real archive hashes in OBS `CMakePresets.json` plus the downloaded archives.
+- P00-05: `getup_obs` imported target + `engine_probe` console target; stage runtime from `rundir/RelWithDebInfo` (note `core/<module>/` layout); smoke test that loads libobs.
+- Then P00-06 (shell, unit test target, ADR-0001) and P00-07 (CI).
