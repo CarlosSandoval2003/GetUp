@@ -1,0 +1,62 @@
+name: build-windows
+
+# Deterministic compile + CPU-only tests. Never holds stream keys, never contacts
+# streaming platforms. Cannot cover game capture, GPU encoders, OAuth or live accounts
+# (see docs/test-matrix in PLAN.md section 11); those stay manual gates.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Same VS 2026 18.13 / MSVC v143 14.44 / SDK 26100 combination as the dev machine.
+    # The vs2026 label is announced as deprecating; revisit when it disappears.
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Resolve OBS pin
+        id: pin
+        shell: pwsh
+        run: |
+          "sha=$(git rev-parse HEAD:third_party/obs-studio)" | Out-File -Append $env:GITHUB_OUTPUT
+
+      - name: Cache stock OBS build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            third_party/obs-studio/build_x64
+            third_party/obs-studio/.deps
+          key: obs-${{ steps.pin.outputs.sha }}-vs18-msvc14.44
+
+      - name: Build stock OBS (upstream windows-x64 preset)
+        shell: pwsh
+        working-directory: third_party/obs-studio
+        run: |
+          cmake --preset windows-x64
+          cmake --build --preset windows-x64
+
+      - name: Install Qt 6.10.3 (aqtinstall)
+        shell: pwsh
+        run: |
+          python -m venv out/tools/aqt-venv
+          out/tools/aqt-venv/Scripts/pip install --disable-pip-version-check aqtinstall
+          out/tools/aqt-venv/Scripts/aqt install-qt windows desktop 6.10.3 win64_msvc2022_64 --outputdir "$env:LOCALAPPDATA/Qt" -m qtshadertools
+
+      - name: Configure, stage, build GetUp
+        shell: pwsh
+        run: |
+          cmake --preset windows-x64-ci
+          powershell -NoProfile -File scripts/stage-runtime.ps1 -Out out/windows-x64-ci/stage
+          cmake --build --preset windows-x64-ci
+
+      - name: Test
+        shell: pwsh
+        run: ctest --preset windows-x64-ci
