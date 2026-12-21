@@ -1,0 +1,368 @@
+{
+ "engineVersion": "33.0.3",
+ "video": {
+  "width": 1920,
+  "height": 1080,
+  "fpsNum": 60,
+  "fpsDen": 1,
+  "adapterIndex": 0
+ },
+ "engineLog": [
+  "CPU Name: 11th Gen Intel(R) Core(TM) i7-11800H @ 2.30GHz",
+  "CPU Speed: 2304MHz",
+  "Physical Cores: 8, Logical Cores: 16",
+  "Physical Memory: 32531MB Total, 19055MB Free",
+  "Windows Version: 10.0 Build 26300 (release: 26H2; revision: 10251; 64-bit)",
+  "Running as administrator: false",
+  "Windows 10/11 Gaming Features:",
+  "\tGame DVR: On",
+  "\tGame Mode: On",
+  "Sec. Software Status:",
+  "\tAntivirus de Microsoft Defender: enabled (AV)",
+  "\tFirewall de Windows: enabled (FW)",
+  "canvas 'Main' (6c69626f-6273-4c00-9d88-c5136d61696e) created",
+  "---------------------------------",
+  "Initializing D3D11...",
+  "Available Video Adapters: ",
+  "\tAdapter 0: Intel(R) UHD Graphics",
+  "\t  Dedicated VRAM: 134217728 (0.1 GiB)",
+  "\t  Shared VRAM:    17055772672 (15.9 GiB)",
+  "\t  PCI ID:         8086:9a60",
+  "\t  HAGS Status:    Disabled (Default: No, Driver status: Experimental)",
+  "\t  Driver Version: 30.0.100.9864",
+  "\t  output 0:\n\t    name=\n\t    pos={0, 0}\n\t    size={1536, 864}\n\t    attached=true\n\t    refresh=144\n\t    bits_per_color=8\n\t    space=RGB_FULL_G22_NONE_P709\n\t    primaries=[r=(0.594727, 0.361328), g=(0.345703, 0.554688), b=(0.157227, 0.106445), wp=(0.312500, 0.328125)]\n\t    relative_gamut_area=[709=0.660716, P3=0.487061, 2020=0.349434]\n\t    sdr_white_nits=80\n\t    nit_range=[min=0.500000, max=270.000000, max_full_frame=270.000000]\n\t    dpi=96 (100%)\n\t    id=\\\\?\\DISPLAY#NCP004D#4&12eb39d&0&UID8388688#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}\n\t    alt_id=\\\\.\\DISPLAY1",
+  "\tAdapter 1: NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+  "\t  Dedicated VRAM: 4154458112 (3.9 GiB)",
+  "\t  Shared VRAM:    17055772672 (15.9 GiB)",
+  "\t  PCI ID:         10de:25a0",
+  "\t  HAGS Status:    Enabled (Default: No, Driver status: Supported)",
+  "\t  Driver Version: 32.0.16.1062",
+  "Loading up D3D11 on adapter Intel(R) UHD Graphics (0)",
+  "D3D11 loaded successfully, feature level used: b000",
+  "DXGI increase maximum frame latency success",
+  "---------------------------------",
+  "video settings reset:\n\tbase resolution:   1920x1080\n\toutput resolution: 1920x1080\n\tdownscale filter:  Bicubic\n\tfps:               60/1\n\tformat:            NV12\n\tYUV mode:          Rec. 709/Partial",
+  "NV12 texture support enabled",
+  "P010 texture support not available",
+  "---------------------------------",
+  "audio settings reset:\n\tsamples per sec: 48000\n\tspeakers:        2\n\tmax buffering:   960 milliseconds\n\tbuffering type:  dynamically increasing",
+  "---------------------------------",
+  "Loading module: <stage>\\image-source.dll",
+  "---------------------------------",
+  "Loading module: <stage>\\obs-ffmpeg.dll",
+  "amf_load: No AMF library",
+  "---------------------------------",
+  "Loading module: <stage>\\obs-filters.dll",
+  "---------------------------------",
+  "Loading module: <stage>\\obs-outputs.dll",
+  "---------------------------------",
+  "Loading module: <stage>\\obs-text.dll",
+  "---------------------------------",
+  "Loading module: <stage>\\obs-transitions.dll",
+  "---------------------------------",
+  "Loading module: <stage>\\obs-x264.dll",
+  "---------------------------------",
+  "Loading module: <stage>\\obs-nvenc.dll",
+  "[obs-nvenc] NVENC version: 13.0 (compiled) / 13.1 (driver), CUDA driver version: 13.30, AV1 supported: false",
+  "---------------------------------",
+  "Loading module: <stage>\\obs-qsv11.dll",
+  "---------------------------------",
+  "Loading module: <stage>\\rtmp-services.dll",
+  "---------------------------------",
+  "Loading module: <stage>\\win-capture.dll",
+  "---------------------------------",
+  "Loading module: <stage>\\win-dshow.dll",
+  "---------------------------------",
+  "Loading module: <stage>\\win-wasapi.dll"
+ ],
+ "modules": [
+  {
+   "name": "image-source",
+   "required": false,
+   "loaded": true,
+   "detail": ""
+  },
+  {
+   "name": "obs-ffmpeg",
+   "required": true,
+   "loaded": true,
+   "detail": ""
+  },
+  {
+   "name": "obs-filters",
+   "required": false,
+   "loaded": true,
+   "detail": ""
+  },
+  {
+   "name": "obs-outputs",
+   "required": false,
+   "loaded": true,
+   "detail": ""
+  },
+  {
+   "name": "obs-text",
+   "required": false,
+   "loaded": true,
+   "detail": ""
+  },
+  {
+   "name": "obs-transitions",
+   "required": false,
+   "loaded": true,
+   "detail": ""
+  },
+  {
+   "name": "obs-x264",
+   "required": true,
+   "loaded": true,
+   "detail": ""
+  },
+  {
+   "name": "obs-nvenc",
+   "required": false,
+   "loaded": true,
+   "detail": ""
+  },
+  {
+   "name": "obs-qsv11",
+   "required": false,
+   "loaded": true,
+   "detail": ""
+  },
+  {
+   "name": "rtmp-services",
+   "required": false,
+   "loaded": true,
+   "detail": ""
+  },
+  {
+   "name": "win-capture",
+   "required": false,
+   "loaded": true,
+   "detail": ""
+  },
+  {
+   "name": "win-dshow",
+   "required": false,
+   "loaded": true,
+   "detail": ""
+  },
+  {
+   "name": "win-wasapi",
+   "required": false,
+   "loaded": true,
+   "detail": ""
+  }
+ ],
+ "inputs": [
+  "audio_line",
+  "image_source",
+  "color_source",
+  "color_source_v2",
+  "color_source_v3",
+  "slideshow",
+  "slideshow_v2",
+  "ffmpeg_source",
+  "text_gdiplus",
+  "text_gdiplus_v2",
+  "text_gdiplus_v3",
+  "monitor_capture",
+  "window_capture",
+  "game_capture",
+  "dshow_input",
+  "wasapi_input_capture",
+  "wasapi_output_capture",
+  "wasapi_process_output_capture"
+ ],
+ "filters": [
+  "mask_filter",
+  "mask_filter_v2",
+  "crop_filter",
+  "gain_filter",
+  "basic_eq_filter",
+  "hdr_tonemap_filter",
+  "sdr_on_hdr_filter",
+  "color_filter",
+  "color_filter_v2",
+  "scale_filter",
+  "scroll_filter",
+  "gpu_delay",
+  "color_key_filter",
+  "color_key_filter_v2",
+  "clut_filter",
+  "sharpness_filter",
+  "sharpness_filter_v2",
+  "chroma_key_filter",
+  "chroma_key_filter_v2",
+  "async_delay_filter",
+  "noise_suppress_filter",
+  "noise_suppress_filter_v2",
+  "invert_polarity_filter",
+  "noise_gate_filter",
+  "compressor_filter",
+  "limiter_filter",
+  "expander_filter",
+  "upward_compressor_filter",
+  "luma_key_filter",
+  "luma_key_filter_v2"
+ ],
+ "transitions": [
+  "cut_transition",
+  "fade_transition",
+  "swipe_transition",
+  "slide_transition",
+  "obs_stinger_transition",
+  "fade_to_color_transition",
+  "wipe_transition"
+ ],
+ "outputs": [
+  "ffmpeg_output",
+  "ffmpeg_muxer",
+  "ffmpeg_mpegts_muxer",
+  "ffmpeg_hls_muxer",
+  "replay_buffer",
+  "rtmp_output",
+  "null_output",
+  "flv_output",
+  "mp4_output",
+  "mov_output",
+  "virtualcam_output"
+ ],
+ "services": [
+  "rtmp_common",
+  "rtmp_custom"
+ ],
+ "encoders": [
+  {
+   "id": "ffmpeg_aac",
+   "codec": "aac",
+   "type": "audio"
+  },
+  {
+   "id": "ffmpeg_svt_av1",
+   "codec": "av1",
+   "type": "video"
+  },
+  {
+   "id": "ffmpeg_aom_av1",
+   "codec": "av1",
+   "type": "video"
+  },
+  {
+   "id": "ffmpeg_opus",
+   "codec": "opus",
+   "type": "audio"
+  },
+  {
+   "id": "ffmpeg_pcm_s16le",
+   "codec": "pcm_s16le",
+   "type": "audio"
+  },
+  {
+   "id": "ffmpeg_pcm_s24le",
+   "codec": "pcm_s24le",
+   "type": "audio"
+  },
+  {
+   "id": "ffmpeg_pcm_f32le",
+   "codec": "pcm_f32le",
+   "type": "audio"
+  },
+  {
+   "id": "ffmpeg_alac",
+   "codec": "alac",
+   "type": "audio"
+  },
+  {
+   "id": "ffmpeg_flac",
+   "codec": "flac",
+   "type": "audio"
+  },
+  {
+   "id": "obs_x264",
+   "codec": "h264",
+   "type": "video"
+  },
+  {
+   "id": "obs_nvenc_h264_tex",
+   "codec": "h264",
+   "type": "video"
+  },
+  {
+   "id": "obs_nvenc_h264_soft",
+   "codec": "h264",
+   "type": "video"
+  },
+  {
+   "id": "obs_nvenc_hevc_tex",
+   "codec": "hevc",
+   "type": "video"
+  },
+  {
+   "id": "obs_nvenc_hevc_soft",
+   "codec": "hevc",
+   "type": "video"
+  },
+  {
+   "id": "jim_nvenc",
+   "codec": "h264",
+   "type": "video"
+  },
+  {
+   "id": "obs_nvenc_h264_cuda",
+   "codec": "h264",
+   "type": "video"
+  },
+  {
+   "id": "jim_hevc_nvenc",
+   "codec": "hevc",
+   "type": "video"
+  },
+  {
+   "id": "obs_nvenc_hevc_cuda",
+   "codec": "hevc",
+   "type": "video"
+  },
+  {
+   "id": "ffmpeg_nvenc",
+   "codec": "h264",
+   "type": "video"
+  },
+  {
+   "id": "ffmpeg_hevc_nvenc",
+   "codec": "hevc",
+   "type": "video"
+  },
+  {
+   "id": "obs_qsv11_v2",
+   "codec": "h264",
+   "type": "video"
+  },
+  {
+   "id": "obs_qsv11",
+   "codec": "h264",
+   "type": "video"
+  },
+  {
+   "id": "obs_qsv11_soft_v2",
+   "codec": "h264",
+   "type": "video"
+  },
+  {
+   "id": "obs_qsv11_soft",
+   "codec": "h264",
+   "type": "video"
+  },
+  {
+   "id": "obs_qsv11_hevc",
+   "codec": "hevc",
+   "type": "video"
+  },
+  {
+   "id": "obs_qsv11_hevc_soft",
+   "codec": "hevc",
+   "type": "video"
+  }
+ ]
+}

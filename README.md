@@ -24,4 +24,6 @@ cmake --build --preset windows-x64-release
 ctest --test-dir out/windows-x64-release -C RelWithDebInfo --output-on-failure
 ```
 
+The real-media tests (`fixture_record`, `fixture_verify`) are only registered when configuring with `-DGETUP_FFMPEG_DIR=<dir with ffmpeg.exe and ffprobe.exe>` and Python with `numpy` is available. G01 evidence: `docs/test-reports/`.
+
 Licensing is not audited yet (PLAN.md 13.2).

@@ -3,7 +3,7 @@
 Current branch / commit: `main`, local commits only (no remote, nothing pushed)
 Plan version: PLAN.md 1.0 / DESIGN.md 1.0
 Dependency pins: OBS Studio tag `33.0.3` = `f2aa9ce69caa7239ef26660b5889de4f53d9880e` (submodule `third_party/obs-studio`, recursive submodules checked out). Qt / obs-deps / MSVC / SDK: see "Toolchain findings"; `dependencies/lock.json` NOT written yet (no fabricated hashes).
-Current phase / gate: P00 done, G00 passed on the dev machine (see below); next P01
+Current phase / gate: P01 done, G01 passed on the dev machine (report `docs/test-reports/2026-12-21-G01.md`); next P02
 Environment (2026-12-21): Windows 11 Home 10.0.26300 x64 · i7-11800H, 31.8 GB RAM · Intel UHD + NVIDIA RTX 3050 Ti Laptop (driver 32.0.16.1062, hybrid GPU) · C: 25 GB free
 
 | Task | Status | Evidence | Next action |
@@ -16,6 +16,13 @@ Environment (2026-12-21): Windows 11 Home 10.0.26300 x64 · i7-11800H, 31.8 GB R
 | P00-05 | PASS | `cmake --preset windows-x64-release` exit 0; `scripts/stage-runtime.ps1` staged 13 allowlisted modules, 236 MB; build exit 0; `getup_engine_probe` prints `libobs version: 33.0.3` and exits 0; `ctest` engine_probe_startup Passed | Version check is by `obs_get_version_string` only; module loading starts in P01-02 |
 | P00-06 | PASS | `src/domain/Redact` + sentinel test; README; ADR-0001; Qt 6.10.3 installed (Quick/QuickControls2/Qml/ShaderTools/Test verified on disk); `GetUp.exe` (Qt Quick window + `Theme` singleton, text "Engine not connected") builds; `ctest` 3/3 Passed: app_shell_smoke (offscreen, software scene graph, asserts QML root objects), redact_sentinels, engine_probe_startup | UI skills (ui-ux-pro-max, frontend-design) not installed: placeholder only, no visual review, window never shown on a real display or checked at DPI/themes; app icon not created |
 | P00-07 | PASS (local) / UNVERIFIED (hosted) | `.github/workflows/build-windows.yml` (runner `windows-2025-vs2026`: VS 18.13, MSVC 14.44, SDK 26100 per runner-images readme; actions pinned by SHA: checkout v7.0.1, cache v6.1.0). Its build/test commands were run locally with preset `windows-x64-ci`: configure, stage, build exit 0, ctest 3/3 Passed. Hosted limits (no game capture, GPU encoders, OAuth, live accounts, no keys) stated in the workflow header | Never executed on GitHub (no remote). Runner CMake is 4.5.0 (PLAN flagged a 4.5.0 RC problem; final not tested here); the vs2026 label is announced as deprecating |
+| P01-01 | PASS | `src/engine/obs`: `ObsRuntime` (RAII owner of libobs startup/shutdown, D3D11 1920x1080@60 NV12 Rec.709 adapter 0, 48 kHz stereo, working dir `bin/64bit`, owner-thread check, redacted log sink, structured `Error`), `ObsRefs.h` unique_ptr deleters. Event channel / thread executor deferred to P02 (nothing consumes them yet) | Adapter choice on hybrid GPU documented in the report |
+| P01-02 | PASS | Explicit `obs_open_module`/`obs_init_module` for the 13 allowlisted modules; `capabilitiesJson()`: 13/13 loaded, 26 encoders, 11 outputs, 2 services | Registered encoders are not proof hardware works |
+| P01-03 | PASS | `TestSources.cpp`: `getup_test_pattern` (bars + sliding marker) and `getup_test_tone` (440 Hz) as real libobs sources in a private scene | — |
+| P01-04 | PASS | `recordFixture`: `obs_x264` + `ffmpeg_aac` -> `ffmpeg_muxer` MKV, real `stop` signal; ffprobe JSON + `scripts/verify-fixture.py` (pixels + FFT) all pass | Last frame before stop absent (901 vs 900 packets) |
+| P01-05 | PASS | `getup_engine_probe --capabilities / --record-fixture / --duration-seconds / --cycles / --adapter`; 20 processes and 20 in-process cycles, leaks=0 | No long soak |
+| P01-06 | PASS (output start failure and stop timeout paths untested) | `tests/engine/engine_tests.cpp` ctest `engine_failure_paths` | See report |
+| G01 | PASS (dev machine) | `docs/test-reports/2026-12-21-G01.md`, ctest 7/7 | Hosted CI, other machines, hardware-encoder use: UNVERIFIED |
 
 Statuses: TODO, IN_PROGRESS, PASS, FAIL, BLOCKED, UNVERIFIED, NOT_APPLICABLE.
 PASS requires command/test artifact or dated manual evidence.
@@ -47,15 +54,15 @@ PASS requires command/test artifact or dated manual evidence.
 Clean clone of the local repo (`git clone --recursive`, 4+ commits) into `C:\Users\jawic\getup-g00`, then the README sequence, every step exit 0: clone 43 s, pin check = `f2aa9ce6…`, OBS configure 447 s, OBS build 437 s, aqtinstall Qt 6.10.3 109 s, GetUp configure 26 s, stage 2 s, build 33 s, `ctest` 3/3 Passed. Log: `out/logs/g00-clean-clone.log`. Clone deleted afterwards.
 Limits: same machine, so the toolchain (VS 2026 BT, CMake) and the Qt directory already existed (Qt reinstalled over the same path); not a clean Windows machine (that is G10). The submodule URL was fetched from GitHub, the root repo from the local path. First attempt failed (clone under a virtualized, longer `LOCALAPPDATA` path inherited by background tasks); rerun with explicit short paths passed. Note: background tasks of this agent may see a virtualized `%LOCALAPPDATA%`; use explicit paths in scripts run that way.
 
-## Latest verification
-- Commands: `git init`, `git ls-remote --tags`, `git submodule add/update --init --recursive`, `git config --local`, hardware/tool inspection. All exit 0 after the submodule correction above.
-- No build, test, GPU or media check has run. G00 not evaluated.
+## Latest verification (P01 / G01, 2026-12-21)
+- `cmake --build --preset windows-x64-release` exit 0 with 0 warnings; `ctest --test-dir out/windows-x64-release -C RelWithDebInfo` 7/7 Passed (app_shell_smoke, redact_sentinels, engine_failure_paths, engine_probe_capabilities, fixture_clean, fixture_record, fixture_verify). Details, commands and defects found: `docs/test-reports/2026-12-21-G01.md`.
+- Dev-only dependency added: Python numpy (used by `scripts/verify-fixture.py`; not shipped). The fixture ctests need `-DGETUP_FFMPEG_DIR=<ffmpeg bin dir>`.
 
 ## Blockers and prerequisites
-- Commit authorization: nothing committed yet.
-- Owner decision: launching baseline OBS (P00-04 remainder) in portable mode.
-- Owner action for real UI work: install the `ui-ux-pro-max` and `frontend-design` skills (CLAUDE.md section 2).
+- Owner decision: launching baseline OBS (P00-04 remainder) in portable mode, needed for the PLAN's performance comparison (P09), not before.
+- Owner action for real UI work: install the `ui-ux-pro-max` and `frontend-design` skills (CLAUDE.md section 2) before P07 or any visible UI change.
+- Owner decision: a GitHub remote (CI has never run) and whether `windows-x64-ci` should skip/handle GPU-less runners.
 
 ## Next session
-- P00-07: write `.github/workflows/build-windows.yml` (no live keys, no GPU steps); do not push without owner OK.
-- P01-01: RAII handles/startup guard, video+audio reset, thread executor, event channel (needs `obs_reset_video` on the RTX 3050 Ti / Intel hybrid GPU; check adapter choice).
+- P02: live preview, capture sources and device handling (PLAN 12.3). Start by reading PLAN 12.3 and the preview/compositor sections; remember that user-visible scenes are canvas objects (`obs_source_remove` + release) and that producers must stop before `obs_shutdown`.
+- Deferred from P01-01: engine thread executor and event channel, to be added with the first real consumer (UI adapter).
