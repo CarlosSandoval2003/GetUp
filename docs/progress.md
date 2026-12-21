@@ -14,7 +14,7 @@ Environment (2026-12-21): Windows 11 Home 10.0.26300 x64 · i7-11800H, 31.8 GB R
 | P00-04 | PASS (build) / UNVERIFIED (launch) | `cmake --preset windows-x64` exit 0 (438 s, `out/logs/obs-configure-windows-x64.log`); `cmake --build --preset windows-x64` exit 0 (501 s, 0 warnings / 0 errors by log grep, `out/logs/obs-build-windows-x64.log`). `obs64.exe` FileVersion 33.0.3, PE machine 0x8664 (x64), VS 2026 BuildTools 18.13 + MSVC 14.44. Layout: `build_x64/rundir/RelWithDebInfo/{bin/64bit,core/<module>/,data}`; modules e.g. `core/win-capture/win-capture.dll`, `core/obs-outputs/obs-outputs.dll`, `core/obs-x264/obs-x264.dll`, `core/win-wasapi/win-wasapi.dll` | Baseline OBS not launched on purpose: it would write `%APPDATA%\obs-studio` (owner's stock config) unless run in portable mode. Launch with `-p` only with owner OK |
 | P00-03 (lock) | PASS | `dependencies/lock.json` written; archive SHA-256 of obs-deps x64/x86, Qt6 (6.11.1) and CEF recomputed locally and equal to the pinned preset hashes | Licenses per artifact still null (P10-02) |
 | P00-05 | PASS | `cmake --preset windows-x64-release` exit 0; `scripts/stage-runtime.ps1` staged 13 allowlisted modules, 236 MB; build exit 0; `getup_engine_probe` prints `libobs version: 33.0.3` and exits 0; `ctest` engine_probe_startup Passed | Version check is by `obs_get_version_string` only; module loading starts in P01-02 |
-| P00-06 | IN_PROGRESS | Done: `src/domain/Redact` + `tests/unit/redact_test.cpp` (sentinel secrets, ctest Passed), README, ADR-0001. BLOCKED: native Qt shell. obs-deps Qt6 6.11.1 has no Qt Quick/QML/QuickControls2 | Owner approves a Qt SDK source (ADR-0001) |
+| P00-06 | PASS | `src/domain/Redact` + sentinel test; README; ADR-0001; Qt 6.10.3 installed (Quick/QuickControls2/Qml/ShaderTools/Test verified on disk); `GetUp.exe` (Qt Quick window + `Theme` singleton, text "Engine not connected") builds; `ctest` 3/3 Passed: app_shell_smoke (offscreen, software scene graph, asserts QML root objects), redact_sentinels, engine_probe_startup | UI skills (ui-ux-pro-max, frontend-design) not installed: placeholder only, no visual review, window never shown on a real display or checked at DPI/themes; app icon not created |
 | P00-07 | TODO | — | CI workflow (needs GitHub remote decision for runs; file can be written locally) |
 
 Statuses: TODO, IN_PROGRESS, PASS, FAIL, BLOCKED, UNVERIFIED, NOT_APPLICABLE.
@@ -31,6 +31,7 @@ PASS requires command/test artifact or dated manual evidence.
 - CMake 4.4.6 (Kitware release zip, SHA-256 `fb1f7679…9938` matched the release's SHA-256.txt), extracted per-user to `%LOCALAPPDATA%\Programs\cmake-4.4.6-windows-x86_64`, added to the user PATH. `cmake --version` -> 4.4.6.
 - Visual Studio 2026 Build Tools 18.13.12514.329 (installer from aka.ms/vs/18/stable, Authenticode signature valid, Microsoft Corporation), exit code 0. Components: VCTools workload, MSVC v143 14.44.35207 + ATL (also 14.52.37025), Windows SDK 10.0.26100.0. Verified on disk; `atlbase.h` present.
 - Fix needed: first VS install lacked `Microsoft.VisualStudio.Component.VC.Tools.x86.x64`, so CMake reported "could not find any instance of Visual Studio". Added it with `vs_BuildTools.exe modify --installPath "<quoted path>"` (an unquoted path with spaces made the installer read `C:\Program` and exit 1). vswhere now matches; configure and build succeed.
+- Qt 6.10.3 installed with aqtinstall 3.3.0 (pip, venv in `out/tools/aqt-venv`, ignored by Git), ~2 GB under `%LOCALAPPDATA%\Qt`. 6.11.x is not installable with this aqtinstall version.
 - Free disk: 18.7 GB after install, 40.8 GB after the OBS build (free space changed outside my actions; OBS `build_x64` is ~2.9 GB). `third_party/obs-studio` stays clean in `git status` (build_x64 and .deps are ignored upstream).
 
 ## Git / GitHub identity
@@ -49,8 +50,8 @@ PASS requires command/test artifact or dated manual evidence.
 ## Blockers and prerequisites
 - Commit authorization: nothing committed yet.
 - Owner decision: launching baseline OBS (P00-04 remainder) in portable mode.
-- Qt SDK with Quick/QML (>= 6.8) must be installed for the UI; source and install need owner approval (ADR-0001). obs-deps Qt6 is 6.11.1 and lacks Quick.
+- Owner action for real UI work: install the `ui-ux-pro-max` and `frontend-design` skills (CLAUDE.md section 2).
 
 ## Next session
 - P00-07: write `.github/workflows/build-windows.yml` (no live keys, no GPU steps); do not push without owner OK.
-- Qt SDK decision, then P00-06 shell. Then G00 check from a clean clone, and P01 (engine proof).
+- G00 check from a clean clone (documented command sequence), then P01 (engine proof).

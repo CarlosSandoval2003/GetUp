@@ -1,6 +1,6 @@
 # GetUp
 
-Native Windows streaming studio on an embedded, pinned libobs. Early development: only the engine probe and a log-redaction library exist; there is no UI yet. See `PLAN.md`, `DESIGN.md` and `docs/progress.md`.
+Native Windows streaming studio on an embedded, pinned libobs. Early development: only the engine probe, a log-redaction library and a placeholder Qt Quick window (not connected to the engine) exist. See `PLAN.md`, `DESIGN.md` and `docs/progress.md`.
 
 ## Build (Windows 11 x64, validated 2026-12-21)
 
@@ -13,7 +13,11 @@ Push-Location third_party/obs-studio
 cmake --preset windows-x64
 cmake --build --preset windows-x64
 Pop-Location
-# 2. GetUp
+# 2. Qt 6.10.3 with Quick/QML (obs-deps Qt has none); cmake/QtRuntime.cmake expects this default path
+python -m venv out/tools/aqt-venv
+out/tools/aqt-venv/Scripts/pip install aqtinstall
+out/tools/aqt-venv/Scripts/aqt install-qt windows desktop 6.10.3 win64_msvc2022_64 --outputdir $env:LOCALAPPDATA/Qt -m qtshadertools
+# 3. GetUp
 cmake --preset windows-x64-release
 powershell -File scripts/stage-runtime.ps1 -Out out/windows-x64-release/stage
 cmake --build --preset windows-x64-release
