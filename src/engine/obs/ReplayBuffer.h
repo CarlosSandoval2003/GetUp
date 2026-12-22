@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace getup::obs {
@@ -14,61 +15,75 @@ namespace getup::obs {
 struct ReplayConfig {
 	std::filesystem::path directory;                          // must exist
 	std::string filenameFormat = "Replay %CCYY-%MM-%DD %hh-%mm-%ss"; // OBS filename tokens
-	std::string container = "mp4";                            // mkv | mp4 | mov
-	int seconds = 20;                                         // how much of the past is kept (1-1200)
-	int maxSizeMb = 512;                                      // memory cap of the buffer
+	std::string container = "mp4";                            // a key of containers()
+	int seconds = 30;                                         // how much of the past is kept (1-1200)
 	std::string videoEncoderId = "obs_x264";
 	std::string audioEncoderId = "ffmpeg_aac";
 	int videoBitrateKbps = 6000;
 	int audioBitrateKbps = 160;
 };
 
+// Memory limit of a buffer with these settings, in MB: its encoded size plus headroom. start() refuses a buffer that would
+// take more than half of the free memory.
+int replayMemoryMb(int seconds, int videoKbps, int audioKbps);
+
 enum class ReplayState { Idle, Starting, Buffering, Stopping };
 
 struct ReplayInfo {
 	ReplayState state = ReplayState::Idle;
-	int saved = 0;          // files written since start()
-	bool saving = false;    // a save is being muxed right now
+	double buffered = 0;    // seconds of the past held right now
+	bool saving = false;    // a save is being written or checked
+	int saved = 0;          // files written and read back since start()
+	int failed = 0;         // saves since start() that left no usable file; saveError says why the last one did
 	std::filesystem::path lastSaved;
-	std::string lastError;
+	double lastSeconds = 0; // real length of lastSaved: a clip starts at a keyframe, so it differs from the configured length
+	std::string saveError;
+	std::string lastError;  // set when the buffer itself ended badly or could not start
 };
 
 // Keeps the last N seconds of the program output encoded in memory (libobs' `replay_buffer` output) and writes them to a
-// file on demand. Same threading rules as Recorder: libobs signals only touch atomics, the owner thread reaps in info().
+// new file on demand. Same threading rules as Recorder: the owner thread reaps in info(), which must be polled while the
+// buffer runs. A save counts only after libobs has closed the file and it was read back to its end.
 class ReplayBuffer {
 public:
 	explicit ReplayBuffer(ObsRuntime &runtime);
-	~ReplayBuffer();
+	~ReplayBuffer(); // close()
 	ReplayBuffer(const ReplayBuffer &) = delete;
 	ReplayBuffer &operator=(const ReplayBuffer &) = delete;
 
 	Status start(const ReplayConfig &cfg);
-	Status save(); // the buffered tail goes to a new file; refused while a save is running or before a keyframe is buffered
-	Status stop();
+	Status save(); // refused while another save is running; never replaces an existing file
+	Status stop(); // lets a running save finish first
+	void close();  // stop() and wait for the end, up to 20 s; info() then reports a save that was still running
 	ReplayInfo info();
 
 private:
 	struct Shared {
 		std::atomic<int> phase{0}; // 0 idle, 1 starting, 2 buffering, 3 stopping, 4 finished (owner must reap)
 		std::atomic<int> stopCode{0};
-		std::atomic<int> saved{0};
-		std::atomic<bool> saving{false};
-		std::atomic<int64_t> savingSince{0};
+		std::atomic<int64_t> startMs{0};
+		std::atomic<int> save{0}; // 0 none, 1 asked, 2 being written, 3 being checked, 4 done (owner must collect)
+		std::filesystem::path target;       // owner writes it before 1, the muxer thread reads it in 3
+		std::optional<double> clipSeconds;  // the muxer thread writes it in 3, the owner reads it in 4
 	};
 	static void onStart(void *shared, calldata_t *);
 	static void onStop(void *shared, calldata_t *);
 	static void onSaving(void *shared, calldata_t *);
 	static void onSaved(void *shared, calldata_t *);
+	void collectSave();
+	bool muxing() const;
 	void reap();
 	Status err(const char *code, std::string msg) const;
-	std::filesystem::path lastReplayPath() const;
 
 	ObsRuntime &rt_;
 	std::unique_ptr<Shared> shared_;
 	EncoderRef venc_, aenc_;
 	OutputRef output_;
+	ReplayConfig cfg_;
 	ReplayInfo last_;
-	int seenSaved_ = 0;
+	int memoryMb_ = 0;
+	bool stopWanted_ = false;
+	int64_t muxEndedMs_ = 0;
 };
 
 } // namespace getup::obs

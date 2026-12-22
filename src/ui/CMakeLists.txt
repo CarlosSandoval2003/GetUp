@@ -6,6 +6,7 @@ set_source_files_properties(qml/GetUp/GCombo.qml PROPERTIES QT_RESOURCE_ALIAS GC
 set_source_files_properties(qml/GetUp/Inspector.qml PROPERTIES QT_RESOURCE_ALIAS Inspector.qml)
 set_source_files_properties(qml/GetUp/PropertyEditor.qml PROPERTIES QT_RESOURCE_ALIAS PropertyEditor.qml)
 set_source_files_properties(qml/GetUp/OutputPanel.qml PROPERTIES QT_RESOURCE_ALIAS OutputPanel.qml)
+set_source_files_properties(qml/GetUp/ClipsPanel.qml PROPERTIES QT_RESOURCE_ALIAS ClipsPanel.qml)
 set_source_files_properties(qml/GetUp/ConvertPanel.qml PROPERTIES QT_RESOURCE_ALIAS ConvertPanel.qml)
 set_source_files_properties(qml/GetUp/AudioMeter.qml PROPERTIES QT_RESOURCE_ALIAS AudioMeter.qml)
 set_source_files_properties(qml/GetUp/AudioStrip.qml PROPERTIES QT_RESOURCE_ALIAS AudioStrip.qml)
@@ -27,7 +28,7 @@ qt_add_qml_module(
   VERSION 1.0
   SOURCES PreviewHost.h PreviewHost.cpp
   QML_FILES qml/GetUp/Main.qml qml/GetUp/Theme.qml qml/GetUp/GButton.qml qml/GetUp/GField.qml qml/GetUp/GCombo.qml
-            qml/GetUp/Inspector.qml qml/GetUp/PropertyEditor.qml qml/GetUp/OutputPanel.qml qml/GetUp/ConvertPanel.qml
+            qml/GetUp/Inspector.qml qml/GetUp/PropertyEditor.qml qml/GetUp/OutputPanel.qml qml/GetUp/ClipsPanel.qml qml/GetUp/ConvertPanel.qml
             qml/GetUp/AudioMeter.qml qml/GetUp/AudioStrip.qml qml/GetUp/AudioMixer.qml qml/GetUp/AudioPanel.qml qml/GetUp/StreamPanel.qml qml/GetUp/LibraryPanel.qml qml/GetUp/VideoPanel.qml
             qml/GetUp/GIcon.qml qml/GetUp/GCheck.qml qml/GetUp/GGlass.qml qml/GetUp/AppearancePanel.qml qml/GetUp/FilterList.qml
 )

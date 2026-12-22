@@ -142,6 +142,13 @@ Flickable {
             value: root.s.replaySeconds
             onCommitted: (v) => root.set("replaySeconds", v)
         }
+        Text {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            color: Theme.textTertiary
+            font.pixelSize: Theme.fontCaption
+            text: "While it runs, the replay buffer takes up to " + root.s.replayMemoryMb + " MB of memory and encodes the video once more, apart from the recording and the stream. A replay starts at a keyframe, so it can be about 2 s shorter than this length."
+        }
         GField {
             Layout.fillWidth: true
             enabled: !root.busy

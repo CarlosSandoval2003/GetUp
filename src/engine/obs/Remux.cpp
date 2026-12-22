@@ -212,6 +212,17 @@ void convert(RemuxJob &job, const fs::path &partial, uint64_t reserveBytes, cons
 
 } // namespace
 
+std::optional<double> playableSeconds(const fs::path &file) noexcept
+{
+	try {
+		const Media m = inspect(file, 0, [](double) { return true; });
+		if (m.opened && !m.cut && std::any_of(m.tracks.begin(), m.tracks.end(), [](const Track &t) { return t.type == AVMEDIA_TYPE_VIDEO && t.packets > 0; }))
+			return m.end - m.start;
+	} catch (const std::exception &) { // e.g. out of memory: called from a libobs thread, which must not see it
+	}
+	return std::nullopt;
+}
+
 RemuxQueue::RemuxQueue(uint64_t reserveBytes) : reserveBytes_(reserveBytes), worker_([this](std::stop_token s) { run(s); }) {}
 RemuxQueue::~RemuxQueue() = default; // jthread: requests stop and joins
 

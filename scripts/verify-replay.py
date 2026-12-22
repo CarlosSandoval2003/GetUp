@@ -1,8 +1,9 @@
 """Verify the replay-buffer files written by `getup_engine_probe --record-fixture <dir> --replay`.
 
-Scenario (tools/engine_probe/main.cpp): 5 s buffer; program is red 0-4 s then blue; 440 Hz tone; two saves (at 11 s and 12.5 s).
-Each file must hold only the tail (about 5 s, a little more because the cut starts at a keyframe), be all blue (the red part is
-older than the buffer) and carry the tone.
+Scenario (tools/engine_probe/main.cpp): 5 s buffer; program is red 0-4 s then blue; 440 Hz tone; three saves with the same name (at
+11 s, 12.5 s and 14 s, the last one followed at once by a stop) while a recording runs. Each file must hold only the tail (about 5 s, a
+little more because the cut starts at a keyframe), be all blue (the red part is older than the buffer), carry the tone and last what
+GetUp reported (clips.txt). The recording must not notice any of it. gone/ holds the one replay saved after a failed save.
 usage: python -I scripts/verify-replay.py <ffmpeg-bin-dir> <replay-dir>   (needs numpy)
 """
 import json
@@ -28,9 +29,18 @@ def run(*args):
 
 
 files = sorted(p for p in folder.iterdir() if p.suffix == ".mp4")
-check("two replay files were written, none overwritten", len(files) == 2, [f.name for f in files])
-for f in files[:2]:
+expected = ["Replay 100% test (1).mp4", "Replay 100% test (2).mp4", "Replay 100% test.mp4"]
+check("three saves with one name gave three files", [f.name for f in files] == expected, [f.name for f in files])
+reported = dict(line.split("\t") for line in (folder / "clips.txt").read_text().splitlines())
+gone = list((folder / "gone").iterdir())
+check("the save after a failed one wrote its file", len(gone) == 1 and gone[0].stat().st_size > 10000, [f.name for f in gone])
+times = sorted(float(t.rstrip(",")) for t in run(ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0",
+                                              str(folder / "peer.mkv")).decode().split())
+gap = max(b - a for a, b in zip(times, times[1:]) if b < times[-1] - 0.25)  # the stop tail is not checked (see verify-fade.py)
+check("the recording kept its frame cadence through three saves and the stop", times[-1] > 15 and gap < 0.025, f"{times[-1]:.2f} s, max gap {gap * 1000:.0f} ms")
+for f in files:
     dur = float(json.loads(run(ffprobe, "-v", "error", "-show_format", "-of", "json", str(f)))["format"]["duration"])
+    check(f"{f.name}: lasts what GetUp reported", abs(dur - float(reported[f.name])) < 0.1, f"{dur:.2f} s, reported {reported[f.name]}")
     # libobs purges the buffer one keyframe group (2 s) at a time, so it holds 5 s minus up to one group, plus up to one group
     check(f"{f.name}: only the last ~5 s +-2 s (not the whole 11-12 s)", 2.5 <= dur <= 8.5, f"{dur:.2f} s")
     for label, t in (("first", 0.2), ("last", max(dur - 0.5, 0.5))):

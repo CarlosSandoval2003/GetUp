@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFont>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonDocument>
 #include <QKeyEvent>
@@ -667,7 +668,10 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		studio.setRecordingSetting("directory", QDir::toNativeSeparators(tmp.path()));
 		studio.setRecordingSetting("filenameFormat", "selftest");
 		studio.setRecordingSetting("replaySeconds", 0);
-		check(!studio.message().isEmpty() && studio.recordingSettings()["replaySeconds"].toInt() == 20, "replay length 0 refused, setting unchanged");
+		check(!studio.message().isEmpty() && studio.recordingSettings()["replaySeconds"].toInt() == 30, "replay length 0 refused, setting unchanged");
+		const int mb30 = studio.recordingSettings()["replayMemoryMb"].toInt();
+		studio.setRecordingSetting("replaySeconds", 120);
+		check(mb30 > 23 && mb30 < 64 && studio.recordingSettings()["replayMemoryMb"].toInt() > 3 * (mb30 - 16), "the memory a replay needs follows its length");
 		studio.setRecordingSetting("replaySeconds", 3);
 		studio.saveReplay();
 		check(!studio.message().isEmpty() && studio.replay()["state"].toString() == "idle", "saving without a running buffer is refused with a reason");
@@ -683,6 +687,58 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		const QString file = studio.replay()["lastSaved"].toString();
 		check(QFileInfo(file).size() > 10000 && file.contains("Replay selftest") && file.endsWith(".mkv"), "replay file written in the recording folder");
 		std::printf("  replay %s (%lld bytes)\n", qPrintable(file), QFileInfo(file).size());
+
+		// P03-06: the list of saved replays (Output > Replays).
+		{
+			auto clip = [&](int i) { return studio.clips().value(i).toMap(); };
+			auto onDisk = [&] {
+				QFile f(studio.dataFolder() + "/state/recordings.json");
+				return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object().value("clips").toArray() : QJsonArray();
+			};
+			check(studio.clips().size() == 1 && clip(0)["path"].toString() == file && clip(0)["seconds"].toDouble() > 1 && clip(0)["bytes"].toLongLong() == QFileInfo(file).size() && !clip(0)["missing"].toBool(),
+			      "the saved replay is listed with its real length and size");
+			const qint64 size = QFileInfo(file).size();
+			studio.saveReplay();
+			check(waitFor([&] { return studio.clips().size() == 2; }, 15000), "a second replay is listed");
+			const QString second = clip(0)["path"].toString();
+			check(second != file && clip(0)["name"].toString() == "Replay selftest (1).mkv" && QFileInfo(file).size() == size, "with the same name format it gets its own file, newest first");
+			check(onDisk().size() == 2 && onDisk()[0].toObject().value("path").toString() == second, "the list is on disk as soon as a replay is saved");
+			studio.showClip(tmp.filePath("other.mkv"));
+			check(!studio.message().isEmpty(), "a file that is not in the list is never opened");
+			win->setProperty("rightTab", "output");
+			win->setProperty("outputTab", "clips");
+			QFile::remove(second);
+			studio.showClip(second);
+			check(studio.message().contains("moved or deleted") && clip(0)["missing"].toBool(), "a deleted replay is marked, not opened");
+			waitFor([] { return false; }, 300);
+			const int ci = QCoreApplication::arguments().indexOf("--screenshot");
+			if (ci >= 0 && ci + 1 < QCoreApplication::arguments().size()) {
+				const QString base = QCoreApplication::arguments().at(ci + 1);
+				check(win->grabWindow().save(QString(base).replace(".png", "-clips.png")), "replays screenshot saved");
+				const QSize was = win->size();
+				win->resize(win->minimumSize());
+				waitFor([] { return false; }, 400);
+				check(win->grabWindow().save(QString(base).replace(".png", "-clips-min.png")), "replays screenshot at the minimum size saved");
+				win->resize(was);
+			}
+			if (QCoreApplication::arguments().contains("--show-clip")) { // manual: opens a real Explorer window
+				studio.showClip(file);
+				check(studio.message().isEmpty(), "Explorer opens the folder of a replay");
+				waitFor([] { return false; }, 6000);
+			}
+			std::function<QQuickItem *(QQuickItem *)> topAction = [&](QQuickItem *at) -> QQuickItem * {
+				if (at->objectName() == "clipAction" && at->isVisible())
+					return at;
+				for (QQuickItem *c : at->childItems())
+					if (QQuickItem *hit = topAction(c))
+						return hit;
+				return nullptr;
+			};
+			QQuickItem *action = topAction(win->contentItem());
+			check(action && QMetaObject::invokeMethod(action, "click") && studio.clips().size() == 1 && onDisk().size() == 1 && QFileInfo::exists(file), "its button takes it off the list and touches no file");
+			win->setProperty("rightTab", "sources");
+			win->setProperty("outputTab", "stream");
+		}
 
 		// 2.8: image, media and text sources through the controller. The media file is the real replay just written.
 		{
@@ -737,7 +793,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		}
 		studio.stopReplay();
 		check(waitFor([&] { return studio.replay()["state"].toString() == "idle"; }, 25000) && studio.replay()["error"].toString().isEmpty(), "replay buffer stops cleanly");
-		studio.setRecordingSetting("replaySeconds", 20);
+		studio.setRecordingSetting("replaySeconds", 30);
 	}
 
 	// Audio mixer through the controller API the QML uses (P E2). Devices are the machine's real WASAPI endpoints.
@@ -1004,7 +1060,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		if (!studio.items().isEmpty())
 			studio.selectItem(studio.items().first().toMap()["id"].toString());
 		struct Page { const char *tab, *out; };
-		for (const Page &pg : {Page{"sources", ""}, Page{"inspector", ""}, Page{"output", "stream"}, Page{"output", "record"}, Page{"output", "video"}, Page{"output", "convert"}, Page{"audio", ""}}) {
+		for (const Page &pg : {Page{"sources", ""}, Page{"inspector", ""}, Page{"output", "stream"}, Page{"output", "record"}, Page{"output", "video"}, Page{"output", "clips"}, Page{"output", "convert"}, Page{"audio", ""}}) {
 			win->setProperty("rightTab", pg.tab);
 			if (*pg.out)
 				win->setProperty("outputTab", pg.out);
@@ -1091,12 +1147,22 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		studio.setRecordingSetting("directory", QDir::toNativeSeparators(tmp.path()));
 		studio.setRecordingSetting("filenameFormat", "uishot");
 		studio.setRecordingSetting("replaySeconds", 3);
+		win->setProperty("rightTab", "output");
+		win->setProperty("outputTab", "clips");
+		while (!studio.clips().isEmpty())
+			studio.removeClip(studio.clips().first().toMap()["path"].toString());
+		shot("clips-empty");
 		win->setProperty("rightTab", "sources");
 		shot("sources");
 		win->setProperty("rightTab", "output");
 		win->setProperty("outputTab", "record");
 		studio.setRecordingSetting("container", "mp4");
 		shot("record");
+		if (auto *panel = win->findChild<QQuickItem *>("outputPanel")) {
+			panel->setProperty("contentY", panel->property("contentHeight").toReal() - panel->height());
+			shot("record-end");
+			panel->setProperty("contentY", 0);
+		}
 		studio.setRecordingSetting("container", "mkv");
 		const QVariantList types = studio.transitionTypes();
 		if (types.size() > 1) {
@@ -1172,8 +1238,14 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.setGeometry(item, {{"x", 123}, {"y", 45}});
 		studio.setLocked(item, true);
 		studio.addScene("Second scene");
+		QDir().mkpath(studio.dataFolder() + "/rec");
+		studio.setRecordingSetting("directory", studio.dataFolder() + "/rec"); // never the user's Videos folder
 		studio.setRecordingSetting("container", "mp4");
 		studio.setRecordingSetting("videoBitrate", 4321);
+		studio.startReplay();
+		waitFor([&] { return studio.replay()["buffered"].toDouble() > 2; }, 10000);
+		studio.saveReplay();
+		check(waitFor([&] { return studio.clips().size() == 1; }, 15000), "a replay is saved before the crash");
 		studio.setStreamSetting("server", "rtmp://127.0.0.1:1935/live");
 		studio.setStreamSetting("delay", 3);
 		studio.setStreamSetting("key", "PERSIST-SENTINEL-KEY-777");
@@ -1201,6 +1273,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.selectItem(studio.items().first().toMap()["id"].toString());
 		check(qAbs(studio.selection()["x"].toDouble() - 123) < 0.01 && qAbs(studio.selection()["y"].toDouble() - 45) < 0.01, "position restored");
 		check(studio.recordingSettings()["container"].toString() == "mp4" && studio.recordingSettings()["videoBitrate"].toInt() == 4321, "recording settings restored");
+		check(studio.clips().size() == 1 && !studio.clips()[0].toMap()["missing"].toBool() && studio.clips()[0].toMap()["seconds"].toDouble() > 1, "the list of saved replays is restored");
 		check(studio.videoSettings()["width"].toInt() == 1080 && studio.videoSettings()["height"].toInt() == 1920 && studio.videoSettings()["fps"].toString() == "30", "canvas size and frame rate restored");
 		const QVariantMap ss = studio.streamSettings();
 		check(ss["server"].toString() == "rtmp://127.0.0.1:1935/live" && ss["delay"].toInt() == 3 && ss["hasKey"].toBool(), "stream settings restored and the key is back from the vault");
@@ -1281,6 +1354,10 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.libraryDelete("collection", byName(studio.collections(), "Blocked"));
 		studio.dismissNotice();
 		check(studio.notice().isEmpty(), "notice can be dismissed");
+		studio.startReplay();
+		waitFor([&] { return studio.replay()["buffered"].toDouble() > 2; }, 10000);
+		studio.saveReplay(); // and close the app at once: the "clean" phase expects this replay in the list
+		check(studio.replay()["saving"].toBool() && studio.clips().size() == 1, "the app closes while a replay is being saved");
 	}
 	if (phase.startsWith("vrecord:")) { // vrecord:<WxH>:<fps> - records 3 s at that canvas; the script checks the file with ffprobe
 		const QStringList a = phase.split(':');
@@ -1357,6 +1434,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 	}
 	if (phase == "clean") {
 		check(studio.notice().isEmpty(), "after a normal exit there is no crash notice");
+		check(studio.clips().size() == 2 && !studio.clips()[0].toMap()["missing"].toBool(), "the replay that was being saved when the app closed is in the list");
 		check(studio.scenes().size() == 2 && studio.streamSettings()["hasKey"].toBool() && studio.recordingSettings()["container"].toString() == "mp4" && studio.videoSettings()["width"].toInt() == 1920 && studio.videoSettings()["fps"].toString() == "60", "everything is still there (canvas as the video phase left it)");
 	}
 	std::printf(failed ? "persist %s: %d FAILED\n" : "persist %s: all passed\n", qPrintable(phase), failed);

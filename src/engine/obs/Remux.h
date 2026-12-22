@@ -5,11 +5,16 @@
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace getup::obs {
+
+// Length in seconds of a finished media file, or nothing when it has no video, ends early or cannot be read to its end.
+// Reads the whole file without decoding it.
+std::optional<double> playableSeconds(const std::filesystem::path &file) noexcept;
 
 enum class RemuxState { Queued, Working, Done, Failed, Cancelled };
 

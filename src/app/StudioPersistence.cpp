@@ -47,7 +47,7 @@ void StudioController::resetProfileDefaults()
 			{"videoBitrate", 6000},
 			{"audioBitrate", 160},
 			{"tracks", 1},
-			{"replaySeconds", 20}};
+			{"replaySeconds", 30}};
 	streamSettings_ = {{"videoEncoder", "obs_x264"}, {"audioEncoder", "ffmpeg_aac"}, {"videoBitrate", 6000}, {"audioBitrate", 160}, {"delay", 0}, {"retries", 20}};
 	applyVideo({{"width", 1920}, {"height", 1080}, {"fps", "60"}}); // outputs are idle whenever a profile loads
 	streamService_.clear();
@@ -216,6 +216,34 @@ void StudioController::loadActive(QStringList &notes)
 	applyCollection(activeCollection_, notes);
 }
 
+QString StudioController::clipsPath() const { return QDir(dataDir_).filePath("state/recordings.json"); }
+
+void StudioController::loadClips(QStringList &notes)
+{
+	const LoadResult r = getup::storage::loadJson(clipsPath());
+	if (!r.note.isEmpty())
+		notes << r.note;
+	for (const QJsonValue &v : r.doc.value("clips").toArray())
+		if (const QVariantMap c = v.toObject().toVariantMap(); QDir::isAbsolutePath(c["path"].toString()))
+			clips_.append(c);
+	refreshClips();
+}
+
+void StudioController::saveClips()
+{
+	if (!persistReady_ || shutDown_)
+		return;
+	QJsonArray list;
+	for (const QVariant &v : clips_) {
+		QVariantMap c = v.toMap();
+		c.remove("name"); // both follow from the path
+		c.remove("missing");
+		list.append(QJsonObject::fromVariantMap(c));
+	}
+	if (QString why; !getup::storage::saveJson(clipsPath(), {{"clips", list}}, &why))
+		setNotice({"The list of saved replays could not be updated: " + why});
+}
+
 void StudioController::initPersistence()
 {
 	loading_ = true;
@@ -249,6 +277,7 @@ void StudioController::initPersistence()
 	if (!startupNote_.isEmpty())
 		notes << startupNote_;
 	loadActive(notes);
+	loadClips(notes);
 	loading_ = false;
 	persistReady_ = true;
 	saveAppDoc();
@@ -278,6 +307,10 @@ void StudioController::shutdown()
 {
 	if (shutDown_)
 		return;
+	if (replayBuffer_) { // a replay asked for just before closing still gets written and listed
+		replayBuffer_->close();
+		pollReplay();
+	}
 	saveNow();
 	shutDown_ = true;
 	saveTimer_.stop();

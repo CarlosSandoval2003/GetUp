@@ -48,7 +48,7 @@ Window {
     }
     property bool renamingScene: false // the scene buttons give way to a name field for the on-air scene
     property bool managingLibrary: false // the scenes column shows collections/profiles instead of the scene list
-    property string outputTab: "stream" // page of the Output tab: stream | record | video | convert
+    property string outputTab: "stream" // page of the Output tab: stream | record | video | clips | convert
     function clock(sec) {
         const s = Math.floor(sec), p = n => (n < 10 ? "0" : "") + n
         return p(Math.floor(s / 3600)) + ":" + p(Math.floor(s / 60) % 60) + ":" + p(s % 60)
@@ -559,6 +559,7 @@ Window {
                 }
                 Text {
                     readonly property var rb: win.studio ? win.studio.replay : ({ state: "idle" })
+                    readonly property int full: win.studio ? win.studio.recordingSettings.replaySeconds : 0
                     visible: rb.state !== "idle"
                     height: Theme.controlHeight
                     verticalAlignment: Text.AlignVCenter
@@ -566,8 +567,9 @@ Window {
                     font.pixelSize: Theme.fontControl
                     font.weight: Font.DemiBold
                     font.features: { "tnum": 1 }
-                    text: (rb.state === "buffering" ? "REPLAY ready" : rb.state === "starting" ? "Replay starting" : "Replay ending") +
-                          (rb.saving ? "  saving\u2026" : rb.saved > 0 ? "  saved " + rb.saved : "")
+                    text: (rb.state === "buffering" ? (rb.buffered < full ? "REPLAY " + Math.floor(rb.buffered) + " of " : "REPLAY ready, ") + full + " s"
+                                                    : rb.state === "starting" ? "Replay starting" : "Replay ending") +
+                          (rb.saving ? "  saving\u2026" : rb.saved > 0 ? "  saved " + rb.saved + ", last " + Math.round(rb.lastSeconds) + " s" : "")
                     Accessible.role: Accessible.StaticText
                     Accessible.name: text
                 }
@@ -645,7 +647,7 @@ Window {
                 anchors.margins: Theme.space3
                 spacing: Theme.space2
                 Text {
-                    text: win.rightTab === "sources" ? "Sources in this scene" : win.rightTab === "inspector" ? "Inspector" : win.rightTab === "audio" ? "Audio devices" : win.outputTab === "stream" ? "Stream settings" : win.outputTab === "video" ? "Video settings" : win.outputTab === "convert" ? "Convert to MP4" : "Recording settings"
+                    text: win.rightTab === "sources" ? "Sources in this scene" : win.rightTab === "inspector" ? "Inspector" : win.rightTab === "audio" ? "Audio devices" : win.outputTab === "stream" ? "Stream settings" : win.outputTab === "video" ? "Video settings" : win.outputTab === "clips" ? "Saved replays" : win.outputTab === "convert" ? "Convert to MP4" : "Recording settings"
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontGroupTitle
                     font.weight: Font.DemiBold
@@ -715,6 +717,18 @@ Window {
                         Accessible.description: win.outputTab === "video" ? "Selected" : ""
                         onClicked: win.outputTab = "video"
                     }
+                }
+                RowLayout { // the first row holds settings, this one the files they produced
+                    visible: win.rightTab === "output"
+                    Layout.fillWidth: true
+                    spacing: Theme.space1
+                    GButton {
+                        Layout.fillWidth: true
+                        text: "Replays"
+                        selected: win.outputTab === "clips"
+                        Accessible.description: win.outputTab === "clips" ? "Selected" : ""
+                        onClicked: win.outputTab = "clips"
+                    }
                     GButton {
                         Layout.fillWidth: true
                         text: "Convert"
@@ -736,7 +750,14 @@ Window {
                     studio: win.studio
                 }
                 OutputPanel {
+                    objectName: "outputPanel"
                     visible: win.rightTab === "output" && win.outputTab === "record"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    studio: win.studio
+                }
+                ClipsPanel {
+                    visible: win.rightTab === "output" && win.outputTab === "clips"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     studio: win.studio

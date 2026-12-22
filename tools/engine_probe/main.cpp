@@ -263,8 +263,10 @@ RecordingResult recordFilterSession(ObsRuntime &engine, const fs::path &path)
 	return r;
 }
 
-// E7 evidence scenario (~13 s), checked by verify-replay.py. Replay buffer of 5 s on a program that is red for 4 s and then blue,
-// and carries a 440 Hz tone: save at 11 s and again at 12.5 s. `dir` receives the files (it is emptied by the ctest fixture).
+// E7 / P03-06 evidence scenario (~25 s), checked by verify-replay.py. Replay buffer of 5 s on a program that is red for 4 s and then
+// blue, and carries a 440 Hz tone, while a recording runs: save at 11 s, at 12.5 s and at 14 s followed at once by a stop. All three
+// names collide on purpose. Then a buffer whose folder is taken away: the save must be reported as failed and the next one must work.
+// `dir` receives the files (it is emptied by the ctest fixture) and clips.txt, the lengths ReplayBuffer reported.
 RecordingResult recordReplaySession(ObsRuntime &engine, const fs::path &dir)
 {
 	Studio studio(engine);
@@ -291,9 +293,30 @@ RecordingResult recordReplaySession(ObsRuntime &engine, const fs::path &dir)
 	ReplayBuffer rb(engine);
 	ReplayConfig cfg;
 	cfg.directory = dir;
+	cfg.filenameFormat = "Replay 100%% test"; // no time in it: every save has the same name
 	cfg.seconds = 5;
+	{
+		ReplayConfig wrong = cfg;
+		wrong.filenameFormat = std::string(230, 'x');
+		if (rb.start(wrong).error.code != "config_invalid")
+			return bad("name", {"scenario_failed", "a name that libobs would cut was accepted", {}});
+		wrong = cfg;
+		wrong.seconds = 1200;
+		wrong.videoBitrateKbps = 100000;
+		MEMORYSTATUSEX mem{sizeof(MEMORYSTATUSEX)};
+		if (GlobalMemoryStatusEx(&mem) && mem.ullAvailPhys / 1048576 < 30000 && rb.start(wrong).error.code != "memory")
+			return bad("memory", {"scenario_failed", "a buffer larger than half of the free memory was accepted", {}});
+	}
+	Recorder rec(engine);
+	RecorderConfig rc;
+	rc.directory = dir;
+	rc.filenameFormat = "peer";
+	if (auto st = rec.start(rc); !st.ok())
+		return bad("recording", st.error);
 	if (auto st = rb.start(cfg); !st.ok())
 		return bad("start", st.error);
+	std::ofstream clips(dir / "clips.txt");
+	auto note = [&] { const ReplayInfo i = rb.info(); clips << i.lastSaved.filename().string() << '\t' << i.lastSeconds << '\n'; };
 	using namespace std::chrono;
 	const auto t0 = steady_clock::now();
 	auto at = [&](int ms) { std::this_thread::sleep_until(t0 + milliseconds(ms)); };
@@ -312,21 +335,70 @@ RecordingResult recordReplaySession(ObsRuntime &engine, const fs::path &dir)
 		return bad("save", {"scenario_failed", "a second save while muxing was not refused", {}});
 	if (!waitSaved(1))
 		return bad("save 1", {"scenario_failed", "the first replay was never reported as saved", {}});
+	note();
 	at(12500);
 	if (auto st = rb.save(); !st.ok())
 		return bad("save 2", st.error);
 	if (!waitSaved(2))
 		return bad("save 2", {"scenario_failed", "the second replay was never reported as saved", {}});
-	const ReplayInfo info = rb.info();
-	std::printf("replay: saved=%d last=%s\n", info.saved, info.lastSaved.string().c_str());
+	note();
+	at(14000);
+	if (auto st = rb.save(); !st.ok())
+		return bad("save 3", st.error);
 	if (auto st = rb.stop(); !st.ok())
 		return bad("stop", st.error);
+	if (rb.save().error.code != "not_buffering")
+		return bad("stop", {"scenario_failed", "a save after stop was not refused", {}});
 	for (int i = 0; i < 200 && rb.info().state != ReplayState::Idle; ++i)
 		std::this_thread::sleep_for(milliseconds(50));
-	fail.ok = rb.info().state == ReplayState::Idle && info.saved == 2 && !info.lastSaved.empty();
-	fail.totalFrames = info.saved;
+	const ReplayInfo info = rb.info();
+	std::printf("replay: saved=%d last=%s\n", info.saved, info.lastSaved.string().c_str());
+	if (info.state != ReplayState::Idle || info.saved != 3 || info.failed != 0 || !info.lastError.empty())
+		return bad("stop", {"scenario_failed", "stopping right after a save lost it, or did not end cleanly", {}});
+	note();
+	at(16000);
+	if (auto st = rec.stop(); !st.ok())
+		return bad("recording", st.error);
+	for (int i = 0; i < 200 && rec.active(); ++i)
+		std::this_thread::sleep_for(milliseconds(50));
+	if (rec.active() || !rec.info().lastError.empty())
+		return bad("recording", {"scenario_failed", "the recording that ran next to the buffer did not end cleanly", {}});
+
+	cfg.directory = dir / "gone";
+	fs::create_directories(cfg.directory, ec);
+	if (auto st = rb.start(cfg); !st.ok())
+		return bad("start again", st.error);
+	std::this_thread::sleep_for(milliseconds(2500));
+	fs::remove(cfg.directory, ec);
+	std::ofstream(cfg.directory) << "in the way";
+	if (auto st = rb.save(); !st.ok())
+		return bad("save without a folder", st.error);
+	const auto t1 = steady_clock::now();
+	while (rb.info().saving && steady_clock::now() - t1 < seconds(15))
+		std::this_thread::sleep_for(milliseconds(50));
+	const ReplayInfo lost = rb.info();
+	std::printf("replay without a folder: failed=%d after %.1f s: %s\n", lost.failed, duration<double>(steady_clock::now() - t1).count(), lost.saveError.c_str());
+	if (lost.saving || lost.failed != 1 || lost.saved != 0 || lost.saveError.empty() || lost.state != ReplayState::Idle || lost.lastError != lost.saveError)
+		return bad("save without a folder", {"scenario_failed", "a replay that was never written was not reported as failed", {}});
+	fs::remove(cfg.directory, ec);
+	fs::create_directories(cfg.directory, ec);
+	if (auto st = rb.start(cfg); !st.ok())
+		return bad("start after a failure", st.error);
+	std::this_thread::sleep_for(milliseconds(2500));
+	if (auto st = rb.save(); !st.ok())
+		return bad("save after a failure", st.error);
+	rb.close(); // what closing the app does: the save still finishes
+	const ReplayInfo closed = rb.info();
+	fail.ok = closed.state == ReplayState::Idle && closed.saved == 1 && closed.failed == 0;
+	fail.totalFrames = info.saved + closed.saved;
+	// The check behind every "saved": a file cut in half and a file that is no media are both refused.
+	const fs::path half = dir / "half.bin";
+	fs::copy_file(closed.lastSaved, half, ec);
+	fs::resize_file(half, fs::file_size(closed.lastSaved, ec) / 2, ec);
+	if (!playableSeconds(closed.lastSaved) || playableSeconds(half) || playableSeconds(dir / "clips.txt"))
+		return bad("check", {"scenario_failed", "a damaged file passed as a replay, or a good one did not", {}});
 	if (!fail.ok)
-		fail.error = {"scenario_failed", "the buffer did not stop cleanly or the saved path is missing", {}};
+		fail.error = {"scenario_failed", "the save after a failure, or closing during it, lost the replay", {}};
 	return fail;
 }
 

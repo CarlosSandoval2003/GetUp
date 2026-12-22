@@ -4,11 +4,14 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shlobj_core.h>
 
 #include "PreviewHost.h"
 #include "SourceCatalog.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QGuiApplication>
 #include <QJsonObject>
@@ -684,12 +687,26 @@ void StudioController::pollReplay()
 		return;
 	const ReplayInfo i = replayBuffer_->info();
 	static const char *names[] = {"idle", "starting", "buffering", "stopping"};
-	const QString was = replay_.value("state").toString();
+	const QVariantMap before = replay_;
+	const QString was = before.value("state").toString(), file = QDir::toNativeSeparators(QString::fromStdWString(i.lastSaved.wstring()));
 	replay_ = {{"state", names[int(i.state)]},
-		   {"saved", i.saved},
+		   {"buffered", i.buffered},
 		   {"saving", i.saving},
-		   {"lastSaved", QDir::toNativeSeparators(QString::fromStdWString(i.lastSaved.wstring()))},
+		   {"saved", i.saved},
+		   {"failed", i.failed},
+		   {"lastSaved", file},
+		   {"lastSeconds", i.lastSeconds},
 		   {"error", QString::fromStdString(i.lastError)}};
+	if (i.saved > before.value("saved").toInt()) { // saves run one at a time and each request polls, so none is skipped
+		clips_.removeIf([&](const QVariant &v) { return v.toMap()["path"].toString() == file; }); // a deleted replay whose name is free again
+		clips_.prepend(QVariantMap{{"path", file}, {"created", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}, {"seconds", i.lastSeconds}, {"bytes", double(QFileInfo(file).size())}});
+		refreshClips();
+		saveClips();
+	}
+	if (i.failed > before.value("failed").toInt()) {
+		message_ = QString::fromStdString(i.saveError);
+		emit stateChanged();
+	}
 	if (i.state == ReplayState::Idle) {
 		replayTimer_.stop();
 		if (was != "idle" && !i.lastError.empty()) {
@@ -1190,6 +1207,64 @@ void StudioController::stopReplay()
 		return;
 	report(replayBuffer_->stop());
 	pollReplay();
+}
+
+QVariantMap StudioController::recordingSettings() const
+{
+	QVariantMap m = recSettings_;
+	m["replayMemoryMb"] = replayMemoryMb(m["replaySeconds"].toInt(), m["videoBitrate"].toInt(), m["audioBitrate"].toInt());
+	return m;
+}
+
+// shortcut: one existence check per replay on the UI thread, move it to a worker when lists reach thousands or sit on slow network drives.
+void StudioController::refreshClips()
+{
+	QVariantList now;
+	for (const QVariant &v : clips_) {
+		QVariantMap c = v.toMap();
+		const QFileInfo f(c["path"].toString());
+		c["name"] = f.fileName();
+		c["missing"] = !f.isFile();
+		now.append(c);
+	}
+	if (now != clips_) {
+		clips_ = now;
+		emit clipsChanged();
+	}
+}
+
+void StudioController::showClip(const QString &path)
+{
+	refreshClips();
+	for (const QVariant &v : clips_) {
+		const QVariantMap c = v.toMap();
+		if (c["path"].toString() != path)
+			continue;
+		if (c["missing"].toBool())
+			return report(Status{Error{"not_found", "That replay was moved or deleted.", {}}});
+		PIDLIST_ABSOLUTE item = ILCreateFromPathW(reinterpret_cast<const wchar_t *>(path.utf16()));
+		const HRESULT hr = item ? SHOpenFolderAndSelectItems(item, 0, nullptr, 0) : E_FAIL;
+		ILFree(item);
+		return report(SUCCEEDED(hr) ? Status{} : Status{Error{"open_failed", "Windows could not open the folder of that replay.", {}}});
+	}
+	report(Status{Error{"not_found", "That replay is not in the list.", {}}});
+}
+
+void StudioController::removeClip(const QString &path)
+{
+	if (clips_.removeIf([&](const QVariant &v) { return v.toMap()["path"].toString() == path; }) == 0)
+		return;
+	emit clipsChanged();
+	report({});
+	saveClips();
+}
+
+void StudioController::openRecordingFolder()
+{
+	const QString dir = recSettings_["directory"].toString();
+	if (!QFileInfo(dir).isDir() || !QDesktopServices::openUrl(QUrl::fromLocalFile(dir)))
+		return report(Status{Error{"not_found", "The recording folder does not exist yet. The default one is created by the first recording or replay.", {}}});
+	report({});
 }
 
 Status StudioController::applyRecordingSetting(const QString &key, const QVariant &value)

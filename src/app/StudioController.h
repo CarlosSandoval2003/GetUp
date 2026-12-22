@@ -60,8 +60,12 @@ class StudioController : public QObject {
 	Q_PROPERTY(QVariantMap recording READ recording NOTIFY recordingChanged)
 	Q_PROPERTY(QVariantMap recordingSettings READ recordingSettings NOTIFY recordingChanged)
 	// Replay buffer: keeps the last recordingSettings.replaySeconds of what is on air in memory; saveReplay() writes them to a
-	// file in the recording folder. replay = {state: idle|starting|buffering|stopping, saved, saving, lastSaved, error}.
+	// new file in the recording folder. replay = {state: idle|starting|buffering|stopping, buffered (seconds held), saving, saved, failed,
+	// lastSaved, lastSeconds, error}. recordingSettings.replayMemoryMb is what a buffer with the current settings may take.
 	Q_PROPERTY(QVariantMap replay READ replay NOTIFY replayChanged)
+	// Saved replays, newest first: [{path, name, created (ISO, UTC), seconds, bytes, missing}]. Only files that were read back get in; kept in
+	// state/recordings.json. missing = the file is not where it was saved (as of the last refreshClips()).
+	Q_PROPERTY(QVariantList clips READ clips NOTIFY clipsChanged)
 	// Copies of MKV recordings to MP4, in the order they were asked for: [{id, name, url, target, state: queued|working|done|failed|cancelled,
 	// percent, note}]. target is the new file's name once done; note is the reason of a failure or what a cut recording was missing.
 	Q_PROPERTY(QVariantList conversions READ conversions NOTIFY conversionsChanged)
@@ -136,8 +140,9 @@ public:
 	QVariantList items() const { return items_; }
 	QVariantMap selection() const { return selection_; }
 	QVariantMap recording() const { return recording_; }
-	QVariantMap recordingSettings() const { return recSettings_; }
+	QVariantMap recordingSettings() const;
 	QVariantMap replay() const { return replay_; }
+	QVariantList clips() const { return clips_; }
 	QVariantMap virtualCam() const { return vcam_; }
 	QVariantList conversions() const { return conversions_; }
 	QVariantMap videoSettings() const { return videoSettings_; }
@@ -253,6 +258,10 @@ public:
 	Q_INVOKABLE void startReplay();
 	Q_INVOKABLE void saveReplay();
 	Q_INVOKABLE void stopReplay();
+	Q_INVOKABLE void refreshClips(); // looks again which files are still there
+	Q_INVOKABLE void showClip(const QString &path); // opens its folder in Explorer with the file selected; only for a listed replay
+	Q_INVOKABLE void removeClip(const QString &path); // from the list; never touches the file
+	Q_INVOKABLE void openRecordingFolder();
 	// key: directory | filenameFormat | container | videoEncoder | audioEncoder | videoBitrate | audioBitrate | tracks | replaySeconds.
 	// Refused while recording or buffering (the running output keeps its own settings).
 	Q_INVOKABLE void setRecordingSetting(const QString &key, const QVariant &value);
@@ -284,6 +293,7 @@ signals:
 	void selectionChanged(); // also emitted by stateChanged's refresh; alone while a drag moves the item
 	void recordingChanged();
 	void replayChanged();
+	void clipsChanged();
 	void virtualCamChanged();
 	void conversionsChanged();
 	void gpuChanged();
@@ -337,6 +347,9 @@ private:
 	std::unique_ptr<getup::obs::Preview> preview_; // destroyed before recorder_, studio_ and runtime_ (declared after them)
 	void pollRecording();
 	void pollReplay();
+	void loadClips(QStringList &notes);
+	void saveClips();
+	QString clipsPath() const;
 	void pollVirtualCam();
 	void pollConversions();
 	void convert(const std::vector<std::filesystem::path> &files);
@@ -391,7 +404,7 @@ private:
 	QVariantList streamServers_;
 	QString streamService_, streamServer_, customServer_, streamKey_;
 	QVariantMap vcam_{{"state", "idle"}, {"installed", false}, {"error", ""}};
-	QVariantList conversions_;
+	QVariantList conversions_, clips_;
 	QVariantMap recording_, recSettings_, replay_{{"state", "idle"}};
 	QVariantList videoEncoders_, audioEncoders_;
 	// The on-air item with this id (and its source), or false. Selection and edits only ever address the on-air scene.
