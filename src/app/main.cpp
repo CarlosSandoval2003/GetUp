@@ -32,6 +32,8 @@
 
 #include <cstdio>
 #include <functional>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -45,6 +47,44 @@ bool waitFor(const std::function<bool()> &cond, int ms)
 		QThread::msleep(10);
 	}
 	return cond();
+}
+
+// A real key press for the whole desktop, like the user's keyboard: Ctrl+Alt+Shift+vk (or Ctrl+Shift+vk), `downs` times down as when it is held.
+void pressKeys(int vk, int downs = 1, bool alt = true)
+{
+	std::vector<INPUT> in;
+	auto key = [&](int k, bool up) {
+		INPUT i{};
+		i.type = INPUT_KEYBOARD;
+		i.ki.wVk = WORD(k);
+		i.ki.wScan = WORD(MapVirtualKeyW(UINT(k), MAPVK_VK_TO_VSC));
+		i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+		in.push_back(i);
+	};
+	key(VK_CONTROL, false);
+	if (alt)
+		key(VK_MENU, false);
+	key(VK_SHIFT, false);
+	for (int n = 0; n < downs; ++n)
+		key(vk, false);
+	key(vk, true);
+	key(VK_SHIFT, true);
+	if (alt)
+		key(VK_MENU, true);
+	key(VK_CONTROL, true);
+	SendInput(UINT(in.size()), in.data(), sizeof(INPUT));
+}
+
+// Sets a shortcut the way the Shortcuts page does, with a key event of the window. Returns why it was refused, empty when it was taken.
+QString assignKeys(StudioController &studio, QWindow *win, const QString &action, int vk, Qt::KeyboardModifiers m = Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier)
+{
+	studio.captureHotkey(action);
+	QKeyEvent ctrl(QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier, 0, VK_CONTROL, 0), press(QEvent::KeyPress, Qt::Key_unknown, m, 0, quint32(vk), 0);
+	QCoreApplication::sendEvent(win, &ctrl);
+	if (studio.hotkeys()["capturing"].toString() != action)
+		return "a modifier alone ended the capture";
+	QCoreApplication::sendEvent(win, &press);
+	return studio.hotkeys()["problemId"].toString() == action ? studio.hotkeys()["problem"].toString() : QString();
 }
 
 // --selftest: the real window, real engine and real native preview, driven through the same
@@ -1059,9 +1099,15 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		};
 		if (!studio.items().isEmpty())
 			studio.selectItem(studio.items().first().toMap()["id"].toString());
-		struct Page { const char *tab, *out; };
-		for (const Page &pg : {Page{"sources", ""}, Page{"inspector", ""}, Page{"output", "stream"}, Page{"output", "record"}, Page{"output", "video"}, Page{"output", "clips"}, Page{"output", "convert"}, Page{"audio", ""}}) {
+		struct Page { const char *tab, *out, *left = ""; };
+		for (const Page &pg : {Page{"sources", ""}, Page{"inspector", ""}, Page{"output", "stream"}, Page{"output", "record"}, Page{"output", "video"}, Page{"output", "clips"}, Page{"output", "convert"}, Page{"audio", ""}, Page{"sources", "", "look"}, Page{"sources", "", "keys"}}) {
 			win->setProperty("rightTab", pg.tab);
+			win->setProperty("settingsPage", "");
+			if (auto *open = win->findChild<QQuickItem *>(*pg.left == 'k' ? "openShortcuts" : "openAppearance"); open && *pg.left) {
+				open->forceActiveFocus(Qt::TabFocusReason);
+				QMetaObject::invokeMethod(open, "clicked");
+				check(win->property("settingsPage").toString() == pg.left && win->activeFocusItem() && win->activeFocusItem()->isVisible(), "opening a preferences page keeps the keyboard focus");
+			}
 			if (*pg.out)
 				win->setProperty("outputTab", pg.out);
 			waitFor([] { return false; }, 400);
@@ -1081,7 +1127,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 				if (name.trimmed().isEmpty())
 					unnamed << QString("%1#%2").arg(f->metaObject()->className(), f->objectName());
 			}
-			const QString label = QString("keyboard walk %1%2%3").arg(pg.tab, *pg.out ? "/" : "", pg.out);
+			const QString label = QString("keyboard walk %1%2%3%4").arg(pg.tab, *pg.out ? "/" : "", pg.out, *pg.left ? QString(" + ") + pg.left : QString());
 			check(cycled && seen.size() > 15, qPrintable(label + ": Tab cycles through the page, no keyboard trap"));
 			if (!unnamed.isEmpty())
 				std::printf("INFO unnamed focus stops on %s: %s\n", qPrintable(label), qPrintable(unnamed.join(", ")));
@@ -1089,7 +1135,10 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			if (pg.tab == QString("sources")) {
 				check(names.contains("Go live") && names.contains("Record") && names.contains("Studio Mode"), "the walk reaches Go live, Record and Studio Mode");
 			}
+			if (*pg.left == 'k') // rows below the fold too
+				check(names.contains("Start recording: no keys") && names.contains("Switch to scene " + studio.scenes().last().toMap()["name"].toString() + ": no keys"), "the walk reaches the first and the last shortcut");
 		}
+		win->setProperty("settingsPage", "");
 		win->setProperty("rightTab", "sources");
 		win->setProperty("outputTab", "stream");
 	}
@@ -1101,7 +1150,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		};
 		const int si = QCoreApplication::arguments().indexOf("--screenshot");
 		const QString base = si >= 0 && si + 1 < QCoreApplication::arguments().size() ? QCoreApplication::arguments().at(si + 1) : QString();
-		win->setProperty("choosingLook", true);
+		win->setProperty("settingsPage", "look");
 		win->setProperty("rightTab", "sources");
 		const struct { const char *name, *theme; bool contrast; const char *canvas; } looks[] = {
 			{"dark", "dark", false, "#101116"}, {"light", "light", false, "#f4f4f7"}, {"hc-dark", "dark", true, "#000000"}, {"hc-light", "light", true, "#ffffff"}};
@@ -1126,7 +1175,122 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		}
 		studio.setAppearance("highContrast", false);
 		studio.setAppearance("theme", "system");
-		win->setProperty("choosingLook", false);
+		win->setProperty("settingsPage", "");
+	}
+	// P03-07: global shortcuts, with real key presses. F13-F19 plus three modifiers: nothing else on the computer reacts to them.
+	{
+		auto row = [&](const QString &id) { return studio.hotkeys()["rows"].toMap()[id].toMap(); };
+		auto muted = [&] { return studio.audio()["desktop"].toMap()["muted"].toBool(); };
+		auto rec = [&] { return studio.recording()["state"].toString(); };
+		auto onAir = [&] {
+			for (const QVariant &s : studio.scenes())
+				if (s.toMap()["program"].toBool())
+					return s.toMap()["id"].toString();
+			return QString();
+		};
+		const Qt::KeyboardModifiers cs = Qt::ControlModifier | Qt::ShiftModifier;
+		const QString s1 = studio.scenes().first().toMap()["id"].toString(), s2 = studio.scenes().last().toMap()["id"].toString();
+		check(studio.hotkeys()["rows"].toMap().isEmpty() && studio.hotkeyActions().size() == 7 + studio.scenes().size(), "no global shortcut exists until the user sets one; every command and scene is offered");
+		check(!assignKeys(studio, win, "record.start", 'R', Qt::NoModifier).isEmpty() && !assignKeys(studio, win, "record.start", 'C', Qt::ControlModifier).isEmpty(), "keys used for typing are refused (R, Ctrl+C)");
+		check(!assignKeys(studio, win, "record.start", VK_F12, Qt::ControlModifier).isEmpty() && !assignKeys(studio, win, "record.start", VK_F4, Qt::AltModifier).isEmpty() &&
+			      !assignKeys(studio, win, "record.start", VK_F9, Qt::MetaModifier).isEmpty(), "keys Windows needs are refused (F12, Alt+F4, Windows key)");
+		for (const char *own : {"shortcutPause", "shortcutRecord", "shortcutSaveReplay"}) { // StudioHotkeys.cpp repeats these from Main.qml
+			const QObject *sc = win->findChild<QObject *>(own);
+			const QKeySequence seq(sc ? sc->property("sequence").toString() : QString());
+			check(!seq.isEmpty() && assignKeys(studio, win, "mute:desktop", seq[0].key(), seq[0].keyboardModifiers()).contains("inside GetUp"), qPrintable(QString("%1 cannot be taken by another command").arg(own)));
+		}
+		check(assignKeys(studio, win, "record.start", VK_ESCAPE, Qt::NoModifier).isEmpty() && studio.hotkeys()["capturing"].toString().isEmpty() && studio.hotkeys()["rows"].toMap().isEmpty(), "Esc cancels, nothing is set");
+		check(assignKeys(studio, win, "record.start", VK_F9, Qt::NoModifier).isEmpty() && row("record.start")["keys"].toString() == "F9", "a function key alone is allowed");
+		check(assignKeys(studio, win, "record.start", VK_PRIOR, cs).isEmpty() && row("record.start")["keys"].toString() == "Ctrl+Shift+Page Up" &&
+			      GlobalHotkeys::name({VK_PAUSE, MOD_ALT}) == "Alt+Pause" && GlobalHotkeys::name({VK_OEM_COMMA, 0}) == ",", "keys are called what the keyboard says");
+		const std::pair<const char *, int> set[] = {{"record.start", VK_F13}, {"record.stop", VK_F14}, {"record.pause", VK_F15}, {"replay.save", VK_F16}, {"mute:desktop", VK_F17}};
+		bool all = true;
+		for (const auto &[id, vk] : set)
+			all &= assignKeys(studio, win, id, vk).isEmpty() && row(id)["note"].toString().isEmpty();
+		all &= assignKeys(studio, win, "scene:" + s1, VK_F18).isEmpty() && assignKeys(studio, win, "scene:" + s2, VK_F19).isEmpty();
+		check(all && row("record.start")["keys"].toString() == "Ctrl+Alt+Shift+F13", "seven shortcuts set and active");
+		check(assignKeys(studio, win, "mute:mic", VK_F13).contains("Start recording") && row("mute:mic").isEmpty(), "keys of another command are refused and it is named");
+
+		const bool was = muted();
+		pressKeys(VK_F17);
+		check(waitFor([&] { return muted() != was; }, 3000), "mute key");
+		pressKeys(VK_F17, 4); // four key-downs without letting go: once
+		waitFor([] { return false; }, 400);
+		check(muted() == was, "a held key acts once");
+		pressKeys(VK_F19);
+		check(waitFor([&] { return onAir() == s2; }, 3000), "scene key puts the last scene on air");
+		pressKeys(VK_F18);
+		check(waitFor([&] { return onAir() == s1; }, 3000), "scene key goes back to the first");
+
+		QTemporaryDir dir;
+		const QVariant oldDir = studio.recordingSettings()["directory"];
+		studio.setRecordingSetting("directory", QDir::toNativeSeparators(dir.path()));
+		pressKeys(VK_F16);
+		check(waitFor([&] { return studio.message().contains("not running"); }, 3000), "save replay without a buffer says so");
+		pressKeys(VK_F14);
+		waitFor([] { return false; }, 300);
+		check(rec() == "idle", "the stop key does nothing when nothing records");
+		pressKeys(VK_F13);
+		check(waitFor([&] { return rec() == "recording"; }, 10000), "start key records");
+		waitFor([] { return false; }, 700);
+		pressKeys(VK_F13);
+		waitFor([] { return false; }, 300);
+		check(rec() == "recording", "pressing the start key again does not stop it");
+		pressKeys(VK_F15);
+		check(waitFor([&] { return rec() == "paused"; }, 3000), "pause key pauses");
+		waitFor([] { return false; }, 200);
+		pressKeys(VK_F15);
+		check(waitFor([&] { return rec() == "recording"; }, 3000), "pause key resumes");
+		studio.startReplay();
+		waitFor([&] { return studio.replay()["buffered"].toDouble() > 2; }, 10000);
+		const qsizetype clips = studio.clips().size();
+		pressKeys(VK_F16);
+		check(waitFor([&] { return studio.clips().size() == clips + 1; }, 10000), "save replay key saves a replay");
+		pressKeys(VK_F14);
+		check(waitFor([&] { return rec() == "idle"; }, 25000) && QFileInfo(studio.recording()["path"].toString()).size() > 10000, "stop key finishes the recording file");
+		studio.stopReplay();
+		waitFor([&] { return studio.replay()["state"].toString() == "idle"; }, 25000);
+		studio.removeClip(studio.clips().first().toMap()["path"].toString());
+		studio.setRecordingSetting("directory", oldDir);
+
+		// "Another program" is this thread without GetUp's window: Windows treats it as a different owner.
+		const UINT mods = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
+		check(!RegisterHotKey(nullptr, 1, mods, VK_F17), "nobody else can take keys that are active");
+		studio.setHotkeysEnabled(false);
+		check(RegisterHotKey(nullptr, 1, mods, VK_F17), "turning shortcuts off gives the keys back");
+		check(row("mute:desktop")["keys"].toString() == "Ctrl+Alt+Shift+F17", "and keeps the assignments");
+		studio.setHotkeysEnabled(true);
+		check(row("mute:desktop")["note"].toString().contains("another program") && row("record.start")["note"].toString().isEmpty(), "keys held by another program are reported on their row only");
+		UnregisterHotKey(nullptr, 1);
+		studio.setHotkeysEnabled(true);
+		check(row("mute:desktop")["note"].toString().isEmpty(), "active again once they are free");
+		studio.captureHotkey("record.stop");
+		check(RegisterHotKey(nullptr, 1, mods, VK_F14), "while choosing keys nothing is active, so pressing old ones runs nothing");
+		UnregisterHotKey(nullptr, 1);
+		QMouseEvent click(QEvent::MouseButtonPress, QPointF(1, 1), QPointF(1, 1), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+		QCoreApplication::sendEvent(win, &click);
+		check(studio.hotkeys()["capturing"].toString().isEmpty() && row("record.stop")["note"].toString().isEmpty(), "a click elsewhere cancels and the shortcuts come back");
+
+		// The page with a real keyboard. A process that just got a hotkey may take the foreground; if Windows still says no, this part is skipped aloud.
+		win->setProperty("settingsPage", "keys");
+		pressKeys(VK_F18);
+		waitFor([] { return false; }, 300);
+		win->requestActivate();
+		if (waitFor([&] { return GetForegroundWindow() == reinterpret_cast<HWND>(win->winId()); }, 3000)) {
+			studio.captureHotkey("mute:mic");
+			pressKeys('R', 1, false);
+			check(waitFor([&] { return studio.hotkeys()["problemId"].toString() == "mute:mic"; }, 3000) && rec() == "idle", "real Ctrl+Shift+R while choosing: refused, and nothing starts recording");
+			studio.captureHotkey("mute:mic");
+			pressKeys(VK_F20);
+			check(waitFor([&] { return row("mute:mic")["keys"].toString() == "Ctrl+Alt+Shift+F20"; }, 3000), "real keys are captured");
+			studio.captureHotkey("mute:mic");
+			pressKeys(VK_F13); // assigned to Start recording
+			check(waitFor([&] { return studio.hotkeys()["problem"].toString().contains("Start recording"); }, 3000) && rec() == "idle", "pressing keys that are in use reports it instead of running them");
+			studio.clearHotkey("mute:mic");
+		} else {
+			std::printf("SKIP real keyboard capture: Windows did not give GetUp the focus\n");
+		}
+		win->setProperty("settingsPage", "");
 	}
 	// Layout worst cases for review (only with --screenshot): both outputs busy, Studio Mode with a timed transition, the Record and Sources tabs,
 	// the transition options popup. Each state is grabbed at the current and at the smallest supported size.
@@ -1154,6 +1318,18 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		shot("clips-empty");
 		win->setProperty("rightTab", "sources");
 		shot("sources");
+		win->setProperty("settingsPage", "keys");
+		RegisterHotKey(nullptr, 1, MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_F20); // plays the other program
+		assignKeys(studio, win, "record.pause", VK_F20);
+		assignKeys(studio, win, "replay.save", 'R', Qt::ControlModifier | Qt::ShiftModifier);
+		if (auto *list = win->findChild<QQuickItem *>("hotkeyList"))
+			list->setProperty("contentY", list->property("originY"));
+		shot("shortcuts");
+		UnregisterHotKey(nullptr, 1);
+		studio.captureHotkey("record.stop");
+		shot("shortcuts-capture");
+		studio.clearHotkey("record.pause");
+		win->setProperty("settingsPage", "");
 		win->setProperty("rightTab", "output");
 		win->setProperty("outputTab", "record");
 		studio.setRecordingSetting("container", "mp4");
@@ -1198,6 +1374,15 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 	const quint64 d1 = studio.previewDraws();
 	QThread::msleep(300);
 	check(studio.previewDraws() <= d1 + 1, "minimized window stops drawing the display");
+	{
+		const bool was = studio.audio()["desktop"].toMap()["muted"].toBool();
+		pressKeys(VK_F17);
+		check(waitFor([&] { return studio.audio()["desktop"].toMap()["muted"].toBool() != was; }, 3000), "global shortcuts work while GetUp is minimized");
+		studio.clearHotkey("mute:desktop");
+		pressKeys(VK_F17);
+		waitFor([] { return false; }, 300);
+		check(studio.audio()["desktop"].toMap()["muted"].toBool() != was, "a removed shortcut does nothing");
+	}
 	win->showNormal();
 	check(waitFor([&] { return studio.previewDraws() > d1 + 5; }, 5000), "restore resumes drawing");
 	check(studio.message().isEmpty() || studio.message().startsWith("Nothing"), "no engine error message left");
@@ -1254,6 +1439,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.setFilterProperty(studio.filters("audio:mic").value(0).toMap()["id"].toString(), "db", "6");
 		studio.setAudioBalance("mic", 25);
 		studio.setAudioMuted("desktop", true);
+		check(assignKeys(studio, win, "mute:desktop", VK_F21).isEmpty() && assignKeys(studio, win, "scene:" + studio.scenes().first().toMap()["id"].toString(), VK_F22).isEmpty(), "two global shortcuts are set");
 		waitFor([] { return false; }, 2600); // a pause: longer than the 1.5 s autosave debounce (always times out)
 		check(QFileInfo::exists(studio.dataFolder() + "/config/app.json") && QFileInfo::exists(studio.dataFolder() + "/state/session.json"), "files exist before the crash");
 		std::fflush(stdout);
@@ -1280,6 +1466,11 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		check(!QVariant(ss).toString().contains("PERSIST-SENTINEL"), "the key is still never read back into the UI");
 		check(qAbs(studio.audio()["desktop"].toMap()["volumeDb"].toDouble() + 12.5) < 0.01 && studio.audio()["desktop"].toMap()["muted"].toBool(), "fader and mute restored");
 		check(studio.audio()["mic"].toMap()["state"].toString() == "off", "the microphone is still off: nothing starts listening unasked");
+		pressKeys(VK_F21);
+		check(waitFor([&] { return !studio.audio()["desktop"].toMap()["muted"].toBool(); }, 3000), "a saved global shortcut works after the restart");
+		pressKeys(VK_F21);
+		check(waitFor([&] { return studio.audio()["desktop"].toMap()["muted"].toBool(); }, 3000), "and again");
+		check(studio.hotkeys()["rows"].toMap().size() == 2, "the scene shortcut is back too");
 		const QVariantList kept = studio.filters("audio:mic");
 		check(kept.size() == 1 && kept[0].toMap()["name"].toString() == "Boost" && studio.audio()["mic"].toMap()["balance"].toInt() == 25, "microphone filter and balance restored");
 		double db = 0;
@@ -1401,6 +1592,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 	if (phase == "second") { // a second window on a folder that is in use
 		check(studio.notice().contains("already open"), "the second window says the setup is in use");
 		check(studio.collections().isEmpty() && studio.scenes().size() == 1, "it starts empty");
+		check(studio.hotkeys()["rows"].toMap().isEmpty(), "it leaves the global shortcuts to the first window");
 		const QFileInfo col(studio.dataFolder() + "/config/app.json");
 		const QDateTime before = col.lastModified();
 		studio.addScene("Never saved");
@@ -1411,6 +1603,9 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		check(QFileInfo(col.filePath()).lastModified() == before && QDir(studio.dataFolder() + "/config/collections").entryList({"*.json"}, QDir::Files).size() == 1, "it writes nothing to the folder");
 	}
 	if (phase == "video") {
+		check(studio.notice().contains("global shortcuts are not active"), "a saved shortcut that another program took is reported at startup");
+		check(studio.hotkeys()["rows"].toMap()["mute:desktop"].toMap()["note"].toString().contains("another program"), "and marked on its row");
+		studio.dismissNotice();
 		check(studio.videoSettings()["width"].toInt() == 1080 && studio.videoSettings()["height"].toInt() == 1920 && studio.videoSettings()["fps"].toString() == "30", "video settings restored from the profile");
 		studio.setVideoSetting("size", "1281x720");
 		check(studio.message().contains("even") && studio.videoSettings()["width"].toInt() == 1080, "an odd size is refused and the canvas is unchanged");

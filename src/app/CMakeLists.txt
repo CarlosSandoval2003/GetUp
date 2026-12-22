@@ -1,4 +1,4 @@
-qt_add_executable(GetUp main.cpp StudioController.cpp StudioPersistence.cpp StudioPreviewEdit.cpp Projector.cpp Projector.h StudioController.h)
+qt_add_executable(GetUp main.cpp StudioController.cpp StudioPersistence.cpp StudioPreviewEdit.cpp StudioHotkeys.cpp GlobalHotkeys.cpp GlobalHotkeys.h Projector.cpp Projector.h StudioController.h)
 target_link_libraries(GetUp PRIVATE Qt6::Quick Qt6::QuickControls2 getup_ui getup_uiplugin getup_obs getup_storage getup_warnings)
 
 # obs.dll must sit next to the exe, so the app runs from the staged runtime root (like the probe and tests).
@@ -19,14 +19,15 @@ set_tests_properties(
     ENVIRONMENT_MODIFICATION "${_app_env}"
 )
 
+# Serial: these tests press real keys and need the focus. Do not run a second ctest next to them either.
 # Real window + real engine + native preview (needs a desktop session and a D3D11 GPU; SKIP otherwise).
 add_test(NAME app_preview_selftest COMMAND "${GETUP_STAGE_DIR}/bin/64bit/GetUp.exe" --selftest WORKING_DIRECTORY "${GETUP_STAGE_DIR}/bin/64bit")
-set_tests_properties(app_preview_selftest PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90 ENVIRONMENT_MODIFICATION "${_app_env}")
+set_tests_properties(app_preview_selftest PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90 RUN_SERIAL TRUE ENVIRONMENT_MODIFICATION "${_app_env}")
 
 # E4: edits survive a crash and a normal restart (scripts/verify-persist.py runs three real launches on a private data folder).
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
   add_test(NAME theme_contrast COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-theme.py")
   add_test(NAME persist_restart COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-persist.py" "${GETUP_STAGE_DIR}/bin/64bit/GetUp.exe" ${GETUP_FFMPEG_DIR})
-  set_tests_properties(persist_restart PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 420 ENVIRONMENT_MODIFICATION "${_app_env}")
+  set_tests_properties(persist_restart PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 420 RUN_SERIAL TRUE ENVIRONMENT_MODIFICATION "${_app_env}")
 endif()

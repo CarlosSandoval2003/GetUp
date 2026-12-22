@@ -112,7 +112,11 @@ bool StudioController::start()
 	for (auto it = look.begin(); it != look.end(); ++it)
 		applyAppearance(it.key(), it.value().toVariant());
 	readSystemAppearance();
-	QObject::connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this] { readSystemAppearance(); });
+	QObject::connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this] {
+		readSystemAppearance();
+		if (hotkeysBlocked_ && qGuiApp->applicationState() == Qt::ApplicationActive)
+			applyHotkeys(); // the program that held the keys may be closed by now
+	});
 	const std::vector<GpuAdapter> adapters = listGpuAdapters();
 	const int savedGpu = getup::storage::loadJson(appDocPath()).doc.value("gpuAdapter").toInt(0);
 	auto known = [&](int i) { return std::any_of(adapters.begin(), adapters.end(), [&](const GpuAdapter &a) { return int(a.index) == i; }); };
@@ -175,8 +179,13 @@ bool StudioController::start()
 		videoEncoders_.append(QVariantMap{{"id", QString::fromStdString(e.id)}, {"label", QString::fromStdString(e.label)}});
 	for (const EncoderOption &e : listEncoders(false))
 		audioEncoders_.append(QVariantMap{{"id", QString::fromStdString(e.id)}, {"label", QString::fromStdString(e.label)}});
+	hotkeys_ = std::make_unique<GlobalHotkeys>();
+	connect(hotkeys_.get(), &GlobalHotkeys::pressed, this, &StudioController::runHotkey, Qt::QueuedConnection); // never inside whatever ran the message loop
+	connect(hotkeys_.get(), &GlobalHotkeys::captured, this, &StudioController::hotkeyCaptured);
 	initPersistence(); // profile (recording/stream settings, saved key) and scene collection; a fresh install gets "Scene 1"
 	refresh();
+	if (hotkeysBlocked_)
+		setNotice((notice_.isEmpty() ? QStringList{} : QStringList{notice_}) << "Some global shortcuts are not active because another program uses their keys. See Shortcuts.");
 	emit streamChanged();
 	emit recordingChanged(); // settings and encoder lists now exist; QML may have bound to them while empty
 	return true;
@@ -390,6 +399,7 @@ void StudioController::refresh()
 			transitionTypes_.append(QVariantMap{{"id", QString::fromStdString(t.id)}, {"name", QString::fromStdString(t.name)}});
 	syncDisplays();
 	updateOverlay();
+	refreshHotkeys();
 	emit stateChanged();
 	emit selectionChanged();
 }
@@ -587,7 +597,8 @@ void StudioController::saveAppDoc()
 		{"monitorDevice", monitorId_}, {"monitorDeviceName", monitorName_},
 		{"appearance", QJsonObject{{"theme", appearance_["theme"].toString()}, {"highContrast", appearance_["highContrast"].toBool()},
 			{"reducedMotion", appearance_["reducedMotion"].toBool()}, {"reducedTransparency", appearance_["reducedTransparency"].toBool()},
-			{"performance", appearance_["performance"].toBool()}}}});
+			{"performance", appearance_["performance"].toBool()}}},
+		{"hotkeys", hotkeysDoc()}});
 }
 
 bool StudioController::applyAppearance(const QString &key, const QVariant &value)

@@ -6,6 +6,7 @@ usage: python -I scripts/verify-persist.py <GetUp.exe>      (Qt bin on PATH)
  3. clean:  relaunch: no crash notice, data still there
  Then scan the whole data folder: the stream key must not appear in plaintext in any file, and the vault blob must exist while the profile lives.
 """
+import ctypes
 import json
 import subprocess
 import sys
@@ -45,7 +46,10 @@ phase("verify", 0)
 marker = json.loads((data / "state" / "session.json").read_text())
 check("after a normal exit the marker says it closed cleanly", marker.get("running") is False)
 phase("failsave", 0)
+held = ctypes.windll.user32.RegisterHotKey(None, 1, 7, 0x84)  # Ctrl+Alt+Shift+F21, saved by the write phase: here another program has it first
+check("another program takes the keys of a saved shortcut", held != 0)
 phase("video", 0)
+ctypes.windll.user32.UnregisterHotKey(None, 1)
 phase("clean", 0)
 
 # A second window while the first one is open: it must not write anything.

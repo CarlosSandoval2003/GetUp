@@ -6,6 +6,7 @@ CheckBox {
     id: check
     font.pixelSize: Theme.fontControl
     hoverEnabled: true
+    Accessible.name: text
     indicator: Rectangle {
         x: 0
         y: (check.height - height) / 2

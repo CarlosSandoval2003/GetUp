@@ -33,7 +33,7 @@ Window {
     Binding { target: Theme; property: "reducedMotion"; value: win.look.reducedMotion === true || win.look.systemReducedMotion === true }
     Binding { target: Theme; property: "reducedTransparency"; value: win.look.reducedTransparency === true || win.look.systemReducedTransparency === true }
     Binding { target: Theme; property: "performance"; value: win.look.performance === true }
-    property bool choosingLook: false // the scenes column shows appearance preferences instead
+    property string settingsPage: "" // the scenes column shows preferences instead: "" | look | keys
     // Set from C++ (main.cpp); null in the offscreen smoke test, which has no engine.
     property var studio: null
     // Right panel: the source list (with the add-source flow) or the inspector of the selected source.
@@ -66,7 +66,7 @@ Window {
         else if (st !== "stopping" || studio.recording.stalled) studio.stopRecording()
     }
     // Window shortcuts. A focused text field keeps its own Ctrl+Z (it overrides the shortcut). Go live has no key on purpose:
-    // a stray key must never start a broadcast.
+    // a stray key must never start a broadcast. The Ctrl+Shift ones are also listed in StudioHotkeys.cpp, so no global shortcut takes them away.
     Shortcut { objectName: "shortcutUndo"; sequences: [StandardKey.Undo]; enabled: win.studio !== null && win.studio.canUndo; onActivated: win.studio.undo() }
     Shortcut { objectName: "shortcutRedo"; sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: win.studio !== null && win.studio.canRedo; onActivated: win.studio.redo() }
     function toggleReplay() {
@@ -107,7 +107,7 @@ Window {
                 anchors.margins: Theme.space3
                 spacing: Theme.space2
                 Text {
-                    text: win.choosingLook ? "Appearance" : "Scenes"
+                    text: win.settingsPage === "look" ? "Appearance" : win.settingsPage === "keys" ? "Shortcuts" : "Scenes"
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontGroupTitle
                     font.weight: Font.DemiBold
@@ -115,7 +115,7 @@ Window {
                     Accessible.name: text
                 }
                 RowLayout {
-                    visible: !win.choosingLook
+                    visible: win.settingsPage === ""
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GCombo {
@@ -133,14 +133,14 @@ Window {
                     }
                 }
                 LibraryPanel {
-                    visible: win.managingLibrary && !win.choosingLook
+                    visible: win.managingLibrary && win.settingsPage === ""
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     studio: win.studio
                 }
                 ListView {
                     id: sceneList
-                    visible: !win.managingLibrary && !win.choosingLook
+                    visible: !win.managingLibrary && win.settingsPage === ""
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -204,7 +204,7 @@ Window {
                     }
                 }
                 RowLayout {
-                    visible: !win.managingLibrary && !win.choosingLook
+                    visible: !win.managingLibrary && win.settingsPage === ""
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GButton {
@@ -227,7 +227,7 @@ Window {
                     }
                 }
                 RowLayout {
-                    visible: !win.managingLibrary && !win.choosingLook && !win.renamingScene
+                    visible: !win.managingLibrary && win.settingsPage === "" && !win.renamingScene
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GButton {
@@ -252,7 +252,7 @@ Window {
                     }
                 }
                 RowLayout { // projectors: separate windows (F11 inside one toggles fullscreen)
-                    visible: !win.managingLibrary && !win.choosingLook && !win.renamingScene
+                    visible: !win.managingLibrary && win.settingsPage === "" && !win.renamingScene
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GButton {
@@ -272,7 +272,7 @@ Window {
                 }
                 GField {
                     id: sceneName
-                    visible: !win.managingLibrary && !win.choosingLook && win.renamingScene
+                    visible: !win.managingLibrary && win.settingsPage === "" && win.renamingScene
                     Layout.fillWidth: true
                     label: "Scene name"
                     value: win.onAirScene() ? win.onAirScene().name : ""
@@ -281,15 +281,36 @@ Window {
                     onVisibleChanged: if (visible) focusEntry()
                 }
                 AppearancePanel {
-                    visible: win.choosingLook
+                    visible: win.settingsPage === "look"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     studio: win.studio
                 }
-                GButton {
+                ShortcutsPanel {
+                    visible: win.settingsPage === "keys"
                     Layout.fillWidth: true
-                    text: win.choosingLook ? "Back to scenes" : "Appearance"
-                    onClicked: win.choosingLook = !win.choosingLook
+                    Layout.fillHeight: true
+                    studio: win.studio
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space1
+                    GButton {
+                        id: leftPageButton
+                        objectName: "openAppearance"
+                        Layout.fillWidth: true
+                        compact: true
+                        text: win.settingsPage === "" ? "Appearance" : "Back to scenes"
+                        onClicked: win.settingsPage = win.settingsPage === "" ? "look" : ""
+                    }
+                    GButton {
+                        objectName: "openShortcuts"
+                        visible: win.settingsPage === ""
+                        Layout.fillWidth: true
+                        compact: true
+                        text: "Shortcuts"
+                        onClicked: { leftPageButton.forceActiveFocus(focusReason); win.settingsPage = "keys" } // this button is about to go
+                    }
                 }
             }
         }

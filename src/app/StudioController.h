@@ -1,5 +1,6 @@
 #pragma once
 #include "Audio.h"
+#include "GlobalHotkeys.h"
 #include "ObsRuntime.h"
 #include "Preview.h"
 #include "Recorder.h"
@@ -109,6 +110,11 @@ class StudioController : public QObject {
 	Q_PROPERTY(QVariantMap audioLevels READ audioLevels NOTIFY audioLevelsChanged)
 	Q_PROPERTY(QString audioError READ audioError NOTIFY audioChanged)
 	Q_PROPERTY(QString monitorDevice READ monitorDevice NOTIFY audioChanged)
+	// Global shortcuts (StudioHotkeys.cpp): they also work while another program has the focus. hotkeyActions = [{id, label, group}], stable
+	// until scenes change; hotkeys = {enabled, capturing (action id or ""), problemId, problem (why the last keys were refused), rows: {id: {keys,
+	// note}}}. A note says why assigned keys are not active. Nothing is assigned until the user does it; going live has no shortcut on purpose.
+	Q_PROPERTY(QVariantList hotkeyActions READ hotkeyActions NOTIFY hotkeyActionsChanged)
+	Q_PROPERTY(QVariantMap hotkeys READ hotkeys NOTIFY hotkeysChanged)
 public:
 	explicit StudioController(QObject *parent = nullptr);
 	// Members are declared so they die in the right order: preview, then studio, then runtime.
@@ -253,6 +259,11 @@ public:
 	// producing | waiting (on air but no picture yet: target closed, device busy, game on another GPU) | inactive (not on air), or "" when the
 	// item is not a capture source. Cheap; the Inspector asks once a second while a capture source is selected.
 	Q_INVOKABLE QString captureStatus(const QString &itemId);
+	QVariantList hotkeyActions() const { return hotkeyActions_; }
+	QVariantMap hotkeys() const { return hotkeyState_; }
+	Q_INVOKABLE void captureHotkey(const QString &action); // the next combination pressed in GetUp becomes its shortcut; Esc, a click or leaving GetUp cancels
+	Q_INVOKABLE void clearHotkey(const QString &action);
+	Q_INVOKABLE void setHotkeysEnabled(bool on); // off releases the keys and keeps the assignments
 	Q_INVOKABLE void startVirtualCam();
 	Q_INVOKABLE void stopVirtualCam();
 	Q_INVOKABLE void startReplay();
@@ -299,6 +310,8 @@ signals:
 	void gpuChanged();
 	void appearanceChanged();
 	void projectorsChanged();
+	void hotkeyActionsChanged();
+	void hotkeysChanged();
 	void libraryChanged();
 	void videoChanged();
 	void noticeChanged();
@@ -358,6 +371,19 @@ private:
 	getup::obs::Status applyVideo(const QVariantMap &next);
 	getup::obs::Status applyVideoSetting(const QString &key, const QVariant &value);
 	getup::obs::Status applyStreamSetting(const QString &key, const QVariant &value);
+	// global shortcuts (StudioHotkeys.cpp)
+	std::unique_ptr<GlobalHotkeys> hotkeys_;
+	QMap<QString, GlobalHotkeys::Keys> hotkeyKeys_; // also of scenes in other collections
+	bool hotkeysOn_ = true, hotkeysBlocked_ = false; // blocked: another program holds some of the keys
+	QVariantList hotkeyActions_;
+	QVariantMap hotkeyState_{{"enabled", true}, {"capturing", ""}, {"problemId", ""}, {"problem", ""}, {"rows", QVariantMap{}}};
+	void loadHotkeys(const QJsonObject &saved);
+	QJsonObject hotkeysDoc() const;
+	void refreshHotkeys();
+	void applyHotkeys();
+	QString hotkeyConflict(const QString &action, GlobalHotkeys::Keys k) const;
+	void hotkeyCaptured(int vk, int mods);
+	void runHotkey(const QString &action);
 	// persistence (StudioPersistence.cpp)
 	void initPersistence();
 	void markDirty();

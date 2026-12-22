@@ -214,6 +214,7 @@ void StudioController::loadActive(QStringList &notes)
 	activeCollection_ = resolve(*collectionsLib_, app.doc.value("activeCollection").toString(), "scenes");
 	applyProfile(activeProfile_, notes);
 	applyCollection(activeCollection_, notes);
+	loadHotkeys(app.doc.value("hotkeys").toObject());
 }
 
 QString StudioController::clipsPath() const { return QDir(dataDir_).filePath("state/recordings.json"); }
@@ -307,6 +308,7 @@ void StudioController::shutdown()
 {
 	if (shutDown_)
 		return;
+	hotkeys_.reset(); // nothing may start or stop an output from here on
 	if (replayBuffer_) { // a replay asked for just before closing still gets written and listed
 		replayBuffer_->close();
 		pollReplay();
