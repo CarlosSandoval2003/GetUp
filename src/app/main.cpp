@@ -4,11 +4,13 @@
 
 #include "StudioController.h"
 
+#include <QAccessible>
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QMouseEvent>
@@ -796,6 +798,13 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		if (studio.items().size() == before + 1) {
 			const QString cid = studio.items().last().toMap()["id"].toString();
 			check(waitFor([&] { return studio.captureStatus(cid) == "producing"; }, 5000), "a display capture on air reports that it receives a picture");
+			if (const int ci = QCoreApplication::arguments().indexOf("--screenshot"); ci >= 0 && ci + 1 < QCoreApplication::arguments().size()) {
+				studio.selectItem(cid);
+				win->setProperty("rightTab", "inspector");
+				waitFor([] { return false; }, 1500); // the status line polls once a second
+				check(win->grabWindow().save(QString(QCoreApplication::arguments().at(ci + 1)).replace(".png", "-capture.png")), "capture status screenshot saved");
+				win->setProperty("rightTab", "sources");
+			}
 		}
 	}
 	studio.addSource("display", "x"); // a capture without a target is refused, not added blind
@@ -841,9 +850,110 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			const bool got = waitFor([&] { return studio.captureStatus(cid) == "producing"; }, 20000);
 			std::printf("INFO game capture on %s: %s\n", qPrintable(studio.gpu()["activeName"].toString()), got ? "picture received" : "no picture within 20 s");
 			std::fflush(stdout);
+			if (!got)
+				if (const int ci = QCoreApplication::arguments().indexOf("--screenshot"); ci >= 0 && ci + 1 < QCoreApplication::arguments().size()) {
+					studio.selectItem(cid);
+					win->setProperty("rightTab", "inspector");
+					waitFor([] { return false; }, 1500);
+					check(win->grabWindow().save(QString(QCoreApplication::arguments().at(ci + 1)).replace(".png", "-game.png")), "game capture status screenshot saved");
+				}
 			check(got, "game capture receives a picture");
 			studio.undo();
 		}
+	}
+	// Keyboard-only walk: Tab through each page of the right panel. Every stop needs an accessible name (what a screen reader
+	// announces, read through QAccessible), focus must come back to where it started (no trap), and the walk must reach the main commands.
+	{
+		auto press = [&](Qt::Key k) {
+			QKeyEvent down(QEvent::KeyPress, k, Qt::NoModifier), up(QEvent::KeyRelease, k, Qt::NoModifier);
+			QCoreApplication::sendEvent(win, &down);
+			QCoreApplication::sendEvent(win, &up);
+		};
+		if (!studio.items().isEmpty())
+			studio.selectItem(studio.items().first().toMap()["id"].toString());
+		struct Page { const char *tab, *out; };
+		for (const Page &pg : {Page{"sources", ""}, Page{"inspector", ""}, Page{"output", "stream"}, Page{"output", "record"}, Page{"output", "video"}, Page{"audio", ""}}) {
+			win->setProperty("rightTab", pg.tab);
+			if (*pg.out)
+				win->setProperty("outputTab", pg.out);
+			waitFor([] { return false; }, 400);
+			QSet<QQuickItem *> seen;
+			QStringList unnamed, names;
+			bool cycled = false;
+			for (int i = 0; i < 250 && !cycled; ++i) {
+				press(Qt::Key_Tab);
+				QQuickItem *f = win->activeFocusItem();
+				if (!f)
+					continue;
+				if (seen.contains(f)) { cycled = true; break; }
+				seen.insert(f);
+				QAccessibleInterface *a = QAccessible::queryAccessibleInterface(f);
+				const QString name = a ? a->text(QAccessible::Name) : QString();
+				names << name;
+				if (name.trimmed().isEmpty())
+					unnamed << QString("%1#%2").arg(f->metaObject()->className(), f->objectName());
+			}
+			const QString label = QString("keyboard walk %1%2%3").arg(pg.tab, *pg.out ? "/" : "", pg.out);
+			check(cycled && seen.size() > 15, qPrintable(label + ": Tab cycles through the page, no keyboard trap"));
+			if (!unnamed.isEmpty())
+				std::printf("INFO unnamed focus stops on %s: %s\n", qPrintable(label), qPrintable(unnamed.join(", ")));
+			check(unnamed.isEmpty(), qPrintable(label + ": every stop has an accessible name"));
+			if (pg.tab == QString("sources")) {
+				check(names.contains("Go live") && names.contains("Record") && names.contains("Studio Mode"), "the walk reaches Go live, Record and Studio Mode");
+			}
+		}
+		win->setProperty("rightTab", "sources");
+		win->setProperty("outputTab", "stream");
+	}
+	// Layout worst cases for review (only with --screenshot): both outputs busy, Studio Mode with a timed transition, the Record and Sources tabs,
+	// the transition options popup. Each state is grabbed at the current and at the smallest supported size.
+	if (const int ui = QCoreApplication::arguments().indexOf("--screenshot"); ui >= 0 && ui + 1 < QCoreApplication::arguments().size()) {
+		const QString base = QCoreApplication::arguments().at(ui + 1);
+		auto shot = [&](const char *name) {
+			const QSize full = win->size();
+			waitFor([] { return false; }, 500);
+			check(win->grabWindow().save(QString(base).replace(".png", QString("-%1.png").arg(name))), name);
+			win->resize(win->minimumWidth(), win->minimumHeight());
+			waitFor([] { return false; }, 500);
+			check(win->grabWindow().save(QString(base).replace(".png", QString("-%1-min.png").arg(name))), name);
+			win->resize(full);
+			waitFor([] { return false; }, 300);
+		};
+		QTemporaryDir tmp;
+		win->setProperty("managingLibrary", false);
+		studio.setRecordingSetting("directory", QDir::toNativeSeparators(tmp.path()));
+		studio.setRecordingSetting("filenameFormat", "uishot");
+		studio.setRecordingSetting("replaySeconds", 3);
+		win->setProperty("rightTab", "sources");
+		shot("sources");
+		win->setProperty("rightTab", "output");
+		win->setProperty("outputTab", "record");
+		studio.setRecordingSetting("container", "mp4");
+		shot("record");
+		studio.setRecordingSetting("container", "mkv");
+		const QVariantList types = studio.transitionTypes();
+		if (types.size() > 1) {
+			studio.setStudioMode(true);
+			studio.setTransition(types.at(1).toMap()["id"].toString(), 500);
+			shot("studio");
+			if (QObject *opt = win->findChild<QObject *>("transitionOptions")) {
+				QMetaObject::invokeMethod(opt, "clicked");
+				shot("transition-options");
+				if (QObject *pop = win->findChild<QObject *>("transitionPopup"))
+					QMetaObject::invokeMethod(pop, "close");
+				waitFor([] { return false; }, 300);
+			}
+		}
+		studio.startRecording();
+		studio.startReplay();
+		waitFor([&] { return studio.recording()["state"].toString() == "recording" && studio.replay()["state"].toString() == "buffering"; }, 10000);
+		waitFor([] { return false; }, 1500);
+		shot("busy");
+		studio.stopReplay();
+		studio.stopRecording();
+		waitFor([&] { return studio.recording()["state"].toString() == "idle" && studio.replay()["state"].toString() == "idle"; }, 25000);
+		studio.setStudioMode(false);
+		studio.setTransition("cut_transition", -1);
 	}
 	const quint64 d0 = studio.previewDraws();
 	win->resize(1000, 600);

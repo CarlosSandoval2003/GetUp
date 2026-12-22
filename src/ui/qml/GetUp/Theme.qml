@@ -11,7 +11,8 @@ QtObject {
     readonly property color textPrimary: "#F2F3F7"
     readonly property color textSecondary: "#B8BECA"
     readonly property color textTertiary: "#929BAB"
-    readonly property color borderSubtle: "#363B46"
+    readonly property color borderSubtle: "#363B46" // panels and separators (decorative)
+    readonly property color borderControl: "#737C8F" // outline of an interactive control: 3:1 or more on canvas, surface and raised (DESIGN 7)
     readonly property color accent: "#6EA8FF"
     readonly property color accentOn: "#101827"
     readonly property color success: "#45D883"

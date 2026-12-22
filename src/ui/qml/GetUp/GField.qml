@@ -83,9 +83,12 @@ Item {
             radius: Theme.radiusSm
             color: Theme.canvas
             border.width: field.activeFocus ? 2 : 1
-            border.color: field.activeFocus ? Theme.accent : Theme.borderSubtle
+            border.color: field.activeFocus ? Theme.accent : Theme.borderControl
         }
         onEditingFinished: root.commit()
+        // A long entry (a folder path) shows its start when idle, not wherever the caret was left.
+        onTextChanged: if (!activeFocus) cursorPosition = 0
+        onActiveFocusChanged: if (!activeFocus) cursorPosition = 0
         Keys.onUpPressed: (e) => { if (root.numeric) root.step(1, e.modifiers & Qt.ShiftModifier); else e.accepted = false }
         Keys.onDownPressed: (e) => { if (root.numeric) root.step(-1, e.modifiers & Qt.ShiftModifier); else e.accepted = false }
         Keys.onEscapePressed: { root.revert(); field.focus = false; root.finished() }

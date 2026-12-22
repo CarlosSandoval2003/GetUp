@@ -47,7 +47,7 @@ ColumnLayout {
                     radius: 4
                     color: check.checked ? Theme.accent : Theme.canvas
                     border.width: check.visualFocus ? 2 : 1
-                    border.color: check.visualFocus ? Theme.accent : Theme.borderSubtle
+                    border.color: check.visualFocus ? Theme.accent : Theme.borderControl
                     Text { anchors.centerIn: parent; visible: check.checked; text: "\u2713"; color: Theme.accentOn; font.pixelSize: Theme.fontCaption; font.weight: Font.Bold }
                 }
                 contentItem: Text {
@@ -121,12 +121,13 @@ ColumnLayout {
                         radius: Theme.radiusMd
                         color: Qt.rgba(colorRow.cr / 255, colorRow.cg / 255, colorRow.cb / 255, 1)
                         border.width: swatchArea.activeFocus ? 2 : 1
-                        border.color: swatchArea.activeFocus ? Theme.accent : Theme.borderSubtle
-                        Accessible.role: Accessible.Button
-                        Accessible.name: row.modelData.label + ", " + colorRow.hex + ". Opens the colour picker"
-                        Accessible.onPressAction: picker.open()
+                        border.color: swatchArea.activeFocus ? Theme.accent : Theme.borderControl
                         MouseArea { id: swatchArea; anchors.fill: parent; enabled: row.modelData.enabled; activeFocusOnTab: true; onClicked: picker.open()
-                            Keys.onReturnPressed: picker.open(); Keys.onSpacePressed: picker.open() }
+                            Keys.onReturnPressed: picker.open(); Keys.onSpacePressed: picker.open()
+                            // the focus stop is this item, so it carries the role and name (the parent rectangle is only the swatch)
+                            Accessible.role: Accessible.Button
+                            Accessible.name: row.modelData.label + ", " + colorRow.hex + ". Opens the colour picker"
+                            Accessible.onPressAction: picker.open() }
                     }
                     GField {
                         Layout.fillWidth: true

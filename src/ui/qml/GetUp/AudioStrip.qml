@@ -170,7 +170,7 @@ Item {
                     color: Theme.canvas
                     opacity: entry.enabled ? 1 : 0.6
                     border.width: entry.activeFocus ? 2 : 1
-                    border.color: entry.activeFocus ? Theme.accent : Theme.borderSubtle
+                    border.color: entry.activeFocus ? Theme.accent : Theme.borderControl
                 }
                 Accessible.role: Accessible.EditableText
                 Accessible.name: root.info.label + " volume in dB"

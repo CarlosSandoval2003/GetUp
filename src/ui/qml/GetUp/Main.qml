@@ -10,8 +10,8 @@ Window {
     // Start inside the usable desktop on small or scaled screens; the minimum size stays a hard floor.
     width: Math.max(minimumWidth, Math.min(1280, Screen.desktopAvailableWidth * 0.92))
     height: Math.max(minimumHeight, Math.min(720, Screen.desktopAvailableHeight * 0.92))
-    minimumWidth: 900
-    minimumHeight: 520
+    minimumWidth: 940 // left 220 + right 300 + margins leave the center column the ~370 px its mixer strips need; fits a 1080p screen at 200 %
+    minimumHeight: 480 // the mixer scrolls when short, so the previews and both command rows stay visible; fits a 1080p screen at 200 %
     x: Math.max(0, (Screen.desktopAvailableWidth - width) / 2)
     y: Math.max(0, (Screen.desktopAvailableHeight - height) / 2)
     visible: true
@@ -136,7 +136,7 @@ Window {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left
                             anchors.right: liveTag.left
-                            anchors.margins: Theme.space2
+                            anchors.margins: Theme.space2 + 12
                             text: modelData.name
                             elide: Text.ElideRight
                             color: Theme.textPrimary
@@ -149,8 +149,17 @@ Window {
                             anchors.right: parent.right
                             anchors.margins: Theme.space2
                             text: modelData.program ? "On air" : "Preview"
-                            color: modelData.program ? Theme.danger : Theme.accent
+                            color: Theme.textPrimary // danger/accent text fall under 4.5:1 on the selected row; the dot carries the colour
                             font.pixelSize: Theme.fontCaption
+                            font.weight: Font.DemiBold
+                        }
+                        Rectangle {
+                            visible: liveTag.visible
+                            width: 8; height: 8; radius: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.right: liveTag.left
+                            anchors.rightMargin: Theme.space1
+                            color: modelData.program ? Theme.danger : Theme.accent
                         }
                         MouseArea {
                             id: sceneMouse
@@ -277,6 +286,7 @@ Window {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.minimumHeight: 70 // the mixer below scrolls before the preview disappears
                 spacing: Theme.space2
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -357,7 +367,7 @@ Window {
                 }
             }
 
-            RowLayout { // transitions and Studio Mode
+            Flow { // transitions and Studio Mode; wraps instead of pushing the side panels out of the window
                 Layout.fillWidth: true
                 spacing: Theme.space2
                 GButton {
@@ -372,7 +382,7 @@ Window {
                     onClicked: win.studio.setStudioMode(!win.studio.studioMode)
                 }
                 GCombo {
-                    Layout.preferredWidth: 170
+                    width: 170
                     Accessible.name: "Transition"
                     enabled: win.studio !== null && win.studio.engineReady
                     model: win.studio ? win.studio.transitionTypes.map(t => ({ label: t.name, value: t.id })) : []
@@ -381,6 +391,7 @@ Window {
                 }
                 GButton {
                     id: transitionOptions
+                    objectName: "transitionOptions"
                     visible: win.studio !== null && !win.studio.transition.cut
                     text: "Options"
                     Accessible.description: "Settings of this transition, such as direction or stinger file"
@@ -388,6 +399,7 @@ Window {
                 }
                 Popup {
                     id: transitionPopup
+                    objectName: "transitionPopup"
                     property var props: []
                     parent: Overlay.overlay
                     x: Math.round((parent.width - width) / 2)
@@ -424,7 +436,6 @@ Window {
                     }
                     Text { text: "ms"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption; Layout.alignment: Qt.AlignVCenter }
                 }
-                Item { Layout.fillWidth: true }
                 GButton {
                     readonly property string st: win.studio ? win.studio.virtualCam.state : "idle"
                     enabled: win.studio !== null && win.studio.engineReady && st !== "stopping"
@@ -442,14 +453,27 @@ Window {
                 }
             }
 
-            AudioMixer {
+            Flickable { // the mixer keeps its natural height when there is room and scrolls when the window is short
+                id: mixerScroll
                 Layout.fillWidth: true
-                Layout.preferredHeight: implicitHeight
-                studio: win.studio
-                onChooseDevice: win.rightTab = "audio"
+                Layout.fillHeight: true
+                Layout.preferredHeight: mixer.implicitHeight
+                Layout.maximumHeight: mixer.implicitHeight
+                Layout.minimumHeight: 80
+                contentWidth: width
+                contentHeight: mixer.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                AudioMixer {
+                    id: mixer
+                    width: mixerScroll.width
+                    studio: win.studio
+                    onChooseDevice: win.rightTab = "audio"
+                }
             }
 
-            RowLayout {
+            Flow { // the command row: statuses and stop buttons must stay reachable at any width, so it wraps
                 Layout.fillWidth: true
                 spacing: Theme.space2
                 GButton {
@@ -463,7 +487,9 @@ Window {
                     onClicked: win.studio.redo()
                 }
                 Text {
-                    Layout.fillWidth: true
+                    width: Math.min(implicitWidth, parent.width)
+                    height: Theme.controlHeight
+                    verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
                     color: Theme.warning
                     font.pixelSize: Theme.fontCaption
@@ -475,6 +501,8 @@ Window {
                     // Status of the output: always visible, because a recording must never run unnoticed.
                     readonly property var rec: win.studio ? win.studio.recording : ({ state: "idle" })
                     visible: rec.state !== "idle"
+                    height: Theme.controlHeight
+                    verticalAlignment: Text.AlignVCenter
                     color: rec.state === "recording" ? Theme.danger : Theme.textSecondary
                     font.pixelSize: Theme.fontControl
                     font.weight: Font.DemiBold
@@ -487,6 +515,8 @@ Window {
                 Text {
                     readonly property var rb: win.studio ? win.studio.replay : ({ state: "idle" })
                     visible: rb.state !== "idle"
+                    height: Theme.controlHeight
+                    verticalAlignment: Text.AlignVCenter
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontControl
                     font.weight: Font.DemiBold
@@ -498,6 +528,8 @@ Window {
                 Text {
                     readonly property var str: win.studio ? win.studio.streaming : ({ state: "idle" })
                     visible: str.state !== "idle"
+                    height: Theme.controlHeight
+                    verticalAlignment: Text.AlignVCenter
                     color: str.state === "live" ? Theme.danger : Theme.warning
                     font.pixelSize: Theme.fontControl
                     font.weight: Font.DemiBold
@@ -695,8 +727,8 @@ Window {
                                 color: modelData.visible ? Theme.textPrimary : Theme.textTertiary
                                 font.pixelSize: Theme.fontBody
                             }
-                            GButton { compact: true; text: "\u2191"; Accessible.name: "Move " + modelData.name + " up"; onClicked: win.studio.moveItem(modelData.id, 1) }
-                            GButton { compact: true; text: "\u2193"; Accessible.name: "Move " + modelData.name + " down"; onClicked: win.studio.moveItem(modelData.id, -1) }
+                            GButton { compact: true; text: "\u2191"; Accessible.name: "Move " + modelData.name + " up"; ToolTip.visible: hovered; ToolTip.text: "Move up"; onClicked: win.studio.moveItem(modelData.id, 1) }
+                            GButton { compact: true; text: "\u2193"; Accessible.name: "Move " + modelData.name + " down"; ToolTip.visible: hovered; ToolTip.text: "Move down"; onClicked: win.studio.moveItem(modelData.id, -1) }
                             GButton {
                                 compact: true
                                 text: modelData.visible ? "Hide" : "Show"
@@ -709,7 +741,7 @@ Window {
                                 Accessible.name: (modelData.locked ? "Unlock " : "Lock ") + modelData.name
                                 onClicked: win.studio.setLocked(modelData.id, !modelData.locked)
                             }
-                            GButton { compact: true; text: "\u2715"; Accessible.name: "Remove " + modelData.name; onClicked: win.studio.removeItem(modelData.id) }
+                            GButton { compact: true; text: "\u2715"; Accessible.name: "Remove " + modelData.name; ToolTip.visible: hovered; ToolTip.text: "Remove from this scene"; onClicked: win.studio.removeItem(modelData.id) }
                         }
                     }
                 }

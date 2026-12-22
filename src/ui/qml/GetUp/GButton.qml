@@ -26,7 +26,7 @@ Button {
         color: root.primary ? Theme.accent : root.down ? Theme.surfaceSelected : root.hovered ? Theme.surfaceRaised : Theme.surface
         opacity: root.enabled ? 1.0 : 0.6
         border.width: root.visualFocus ? 2 : 1
-        border.color: root.visualFocus ? Theme.accent : Theme.borderSubtle
+        border.color: root.visualFocus ? Theme.accent : Theme.borderControl
     }
     Accessible.name: text
 }
