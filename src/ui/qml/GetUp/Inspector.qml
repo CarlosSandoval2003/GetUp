@@ -247,7 +247,7 @@ Flickable {
                         GButton {
                             compact: true
                             text: frow.modelData.enabled ? "On" : "Off"
-                            primary: frow.modelData.enabled
+                            selected: frow.modelData.enabled
                             Accessible.name: (frow.modelData.enabled ? "Turn off " : "Turn on ") + frow.modelData.name
                             onClicked: root.filterOp(() => root.studio.setFilterEnabled(frow.modelData.id, !frow.modelData.enabled))
                         }

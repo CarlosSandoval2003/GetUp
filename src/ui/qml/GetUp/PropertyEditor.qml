@@ -30,34 +30,14 @@ ColumnLayout {
             spacing: Theme.space1
             readonly property string t: modelData.type
 
-            CheckBox {
+            GCheck {
                 id: check
                 visible: row.t === "bool"
                 Layout.fillWidth: true
                 enabled: row.modelData.enabled
                 checked: row.modelData.value === "true"
                 text: row.modelData.label
-                font.pixelSize: Theme.fontControl
                 onToggled: root.edited(row.modelData.name, checked)
-                indicator: Rectangle {
-                    x: 0
-                    y: (check.height - height) / 2
-                    implicitWidth: 18
-                    implicitHeight: 18
-                    radius: 4
-                    color: check.checked ? Theme.accent : Theme.canvas
-                    border.width: check.visualFocus ? 2 : 1
-                    border.color: check.visualFocus ? Theme.accent : Theme.borderControl
-                    Text { anchors.centerIn: parent; visible: check.checked; text: "\u2713"; color: Theme.accentOn; font.pixelSize: Theme.fontCaption; font.weight: Font.Bold }
-                }
-                contentItem: Text {
-                    leftPadding: check.indicator.width + Theme.space2
-                    text: check.text
-                    font: check.font
-                    wrapMode: Text.WordWrap
-                    verticalAlignment: Text.AlignVCenter
-                    color: check.enabled ? Theme.textPrimary : Theme.textTertiary
-                }
             }
             GField {
                 visible: row.t === "int" || row.t === "float" || row.t === "text" || row.t === "path"
@@ -199,8 +179,8 @@ ColumnLayout {
                         value: fontRow.size
                         onCommitted: (v) => fontRow.send(fontRow.face, Number(v), fontRow.flags)
                     }
-                    GButton { text: "Bold"; primary: (fontRow.flags & 1) !== 0; Accessible.name: "Bold, " + ((fontRow.flags & 1) ? "on" : "off"); onClicked: fontRow.send(fontRow.face, fontRow.size, fontRow.flags ^ 1) }
-                    GButton { text: "Italic"; primary: (fontRow.flags & 2) !== 0; Accessible.name: "Italic, " + ((fontRow.flags & 2) ? "on" : "off"); onClicked: fontRow.send(fontRow.face, fontRow.size, fontRow.flags ^ 2) }
+                    GButton { text: "Bold"; selected: (fontRow.flags & 1) !== 0; Accessible.name: "Bold, " + ((fontRow.flags & 1) ? "on" : "off"); onClicked: fontRow.send(fontRow.face, fontRow.size, fontRow.flags ^ 1) }
+                    GButton { text: "Italic"; selected: (fontRow.flags & 2) !== 0; Accessible.name: "Italic, " + ((fontRow.flags & 2) ? "on" : "off"); onClicked: fontRow.send(fontRow.face, fontRow.size, fontRow.flags ^ 2) }
                 }
             }
             Text {

@@ -37,12 +37,11 @@ ComboBox {
         verticalAlignment: Text.AlignVCenter
         color: root.enabled ? Theme.textPrimary : Theme.textTertiary
     }
-    indicator: Text {
+    indicator: GIcon {
         x: root.width - width - Theme.space2
         anchors.verticalCenter: parent.verticalCenter
-        text: "\u25BE"
+        name: "chevron"
         color: Theme.textSecondary
-        font.pixelSize: Theme.fontControl
     }
     background: Rectangle {
         radius: Theme.radiusSm
@@ -80,11 +79,7 @@ ComboBox {
             currentIndex: root.highlightedIndex
             ScrollBar.vertical: ScrollBar {}
         }
-        background: Rectangle {
-            radius: Theme.radiusSm
-            color: Theme.surfaceRaised
-            border.width: 1
-            border.color: Theme.borderSubtle
-        }
+        background: GGlass { radius: Theme.radiusSm }
+        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.motionPopup; easing.type: Easing.OutCubic } }
     }
 }

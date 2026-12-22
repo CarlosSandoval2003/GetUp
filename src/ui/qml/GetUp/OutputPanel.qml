@@ -70,7 +70,7 @@ Flickable {
                     Layout.fillWidth: true
                     compact: true
                     text: String(index + 1)
-                    primary: on
+                    selected: on
                     enabled: !root.busy
                     Accessible.name: "Record audio track " + (index + 1) + ", " + (on ? "on" : "off")
                     onClicked: {

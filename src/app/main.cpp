@@ -9,6 +9,8 @@
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
+#include <QFont>
+#include <QJsonObject>
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QFileInfo>
@@ -905,6 +907,41 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		win->setProperty("rightTab", "sources");
 		win->setProperty("outputTab", "stream");
 	}
+	// P07-01: appearance preferences reach the theme, persist, reject junk, and the panel is keyboard operable.
+	{
+		auto saved = [&] {
+			QFile f(studio.dataFolder() + "/config/app.json");
+			return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object().value("appearance").toObject() : QJsonObject();
+		};
+		const int si = QCoreApplication::arguments().indexOf("--screenshot");
+		const QString base = si >= 0 && si + 1 < QCoreApplication::arguments().size() ? QCoreApplication::arguments().at(si + 1) : QString();
+		win->setProperty("choosingLook", true);
+		win->setProperty("rightTab", "sources");
+		const struct { const char *name, *theme; bool contrast; const char *canvas; } looks[] = {
+			{"dark", "dark", false, "#101116"}, {"light", "light", false, "#f4f4f7"}, {"hc-dark", "dark", true, "#000000"}, {"hc-light", "light", true, "#ffffff"}};
+		for (const auto &l : looks) {
+			studio.setAppearance("theme", l.theme);
+			studio.setAppearance("highContrast", l.contrast);
+			waitFor([] { return false; }, 300);
+			const bool forced = studio.appearance()["systemHighContrast"].toBool(); // Windows wins over the preference
+			check(forced || win->color() == QColor(l.canvas), qPrintable(QString("theme %1 reaches the window").arg(l.name)));
+			check(saved().value("theme").toString() == l.theme && saved().value("highContrast").toBool() == l.contrast, "appearance is saved in app.json");
+			if (!base.isEmpty())
+				check(win->grabWindow().save(QString(base).replace(".png", QString("-look-%1.png").arg(l.name))), l.name);
+		}
+		studio.setAppearance("theme", "neon");
+		check(!studio.message().isEmpty() && studio.appearance()["theme"].toString() == "light", "unknown theme refused");
+		studio.setAppearance("reducedMotion", "yes");
+		check(!studio.message().isEmpty() && !studio.appearance()["reducedMotion"].toBool(), "non-boolean flag refused");
+		for (const char *key : {"reducedMotion", "reducedTransparency", "performance"}) {
+			studio.setAppearance(key, true);
+			check(saved().value(key).toBool(), key);
+			studio.setAppearance(key, false);
+		}
+		studio.setAppearance("highContrast", false);
+		studio.setAppearance("theme", "system");
+		win->setProperty("choosingLook", false);
+	}
 	// Layout worst cases for review (only with --screenshot): both outputs busy, Studio Mode with a timed transition, the Record and Sources tabs,
 	// the transition options popup. Each state is grabbed at the current and at the smallest supported size.
 	if (const int ui = QCoreApplication::arguments().indexOf("--screenshot"); ui >= 0 && ui + 1 < QCoreApplication::arguments().size()) {
@@ -1191,6 +1228,9 @@ int main(int argc, char *argv[])
 {
 	QGuiApplication app(argc, argv);
 	QGuiApplication::setApplicationName("GetUp");
+	QFont font = QGuiApplication::font(); // DESIGN 3.2; Segoe UI where the variable font is missing
+	font.setFamilies({"Segoe UI Variable Text", "Segoe UI"});
+	QGuiApplication::setFont(font);
 	QQuickStyle::setStyle("Basic"); // customized with Theme tokens; native styles would fight the design system
 
 	const bool smoke = app.arguments().contains("--smoke");

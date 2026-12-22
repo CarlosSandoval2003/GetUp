@@ -12,6 +12,7 @@ Item {
     property var value: ""
     property bool numeric: false
     property bool secret: false // masks the entry (stream keys); the field never shows the stored value
+    property string error: "" // shown under the field; cleared by the next edit
     property int decimals: 0
     property real from: -1e9
     property real to: 1e9
@@ -19,7 +20,7 @@ Item {
     signal committed(var value)
     signal finished() // the entry ended: committed, unchanged, or abandoned with Escape
 
-    implicitHeight: caption.implicitHeight + Theme.space1 + Theme.controlHeight
+    implicitHeight: caption.implicitHeight + Theme.space1 + Theme.controlHeight + (error !== "" ? problem.implicitHeight + Theme.space1 : 0)
     implicitWidth: 120
     opacity: enabled ? 1.0 : 0.6
 
@@ -36,11 +37,13 @@ Item {
         if (numeric) {
             const n = Number(field.text.trim().replace(",", "."))
             if (field.text.trim() === "" || !isFinite(n)) {
+                error = "Enter a number. The previous value was kept."
                 revert()
                 return
             }
             out = Math.min(to, Math.max(from, decimals === 0 ? Math.round(n) : n))
         }
+        error = ""
         if (String(out) !== String(root.value))
             committed(out)
         revert() // show the model's answer: the engine may have rejected or adjusted the edit
@@ -83,9 +86,10 @@ Item {
             radius: Theme.radiusSm
             color: Theme.canvas
             border.width: field.activeFocus ? 2 : 1
-            border.color: field.activeFocus ? Theme.accent : Theme.borderControl
+            border.color: root.error !== "" ? Theme.danger : field.activeFocus ? Theme.accent : Theme.borderControl
         }
         onEditingFinished: root.commit()
+        onTextEdited: root.error = ""
         // A long entry (a folder path) shows its start when idle, not wherever the caret was left.
         onTextChanged: if (!activeFocus) cursorPosition = 0
         onActiveFocusChanged: if (!activeFocus) cursorPosition = 0
@@ -94,5 +98,19 @@ Item {
         Keys.onEscapePressed: { root.revert(); field.focus = false; root.finished() }
         Accessible.role: Accessible.EditableText
         Accessible.name: caption.text
+        Accessible.description: root.error
+    }
+    Text {
+        id: problem
+        visible: root.error !== ""
+        anchors.top: field.bottom
+        anchors.topMargin: Theme.space1
+        width: parent.width
+        wrapMode: Text.WordWrap
+        text: root.error
+        color: Theme.danger
+        font.pixelSize: Theme.fontCaption
+        Accessible.role: Accessible.AlertMessage
+        Accessible.name: text
     }
 }

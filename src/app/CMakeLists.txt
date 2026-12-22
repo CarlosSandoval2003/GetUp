@@ -26,6 +26,7 @@ set_tests_properties(app_preview_selftest PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT
 # E4: edits survive a crash and a normal restart (scripts/verify-persist.py runs three real launches on a private data folder).
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
+  add_test(NAME theme_contrast COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-theme.py")
   add_test(NAME persist_restart COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-persist.py" "${GETUP_STAGE_DIR}/bin/64bit/GetUp.exe" ${GETUP_FFMPEG_DIR})
   set_tests_properties(persist_restart PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 420 ENVIRONMENT_MODIFICATION "${_app_env}")
 endif()

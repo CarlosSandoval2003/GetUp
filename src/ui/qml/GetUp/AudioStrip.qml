@@ -67,7 +67,7 @@ Item {
                 visible: !root.off
                 text: root.info.muted ? "Unmute" : "Mute"
                 implicitHeight: 24
-                primary: root.info.muted
+                selected: root.info.muted
                 Accessible.name: (root.info.muted ? "Unmute " : "Mute ") + root.info.label
                 onClicked: root.studio.setAudioMuted(root.key, !root.info.muted)
             }
@@ -85,7 +85,7 @@ Item {
                     compact: true
                     implicitHeight: 24
                     text: String(index + 1)
-                    primary: on
+                    selected: on
                     Accessible.name: root.info.label + " in track " + (index + 1) + ", " + (on ? "on" : "off")
                     onClicked: { const next = on ? mask & ~(1 << index) : mask | (1 << index); if (next !== 0) root.studio.setAudioTracks(root.key, next) }
                 }

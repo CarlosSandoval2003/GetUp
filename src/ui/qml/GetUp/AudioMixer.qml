@@ -10,6 +10,8 @@ Rectangle {
     signal chooseDevice()
     radius: Theme.radiusLg
     color: Theme.surface
+    border.width: Theme.highContrast ? 1 : 0
+    border.color: Theme.borderSubtle
     implicitHeight: col.implicitHeight + Theme.space3 * 2
 
     ColumnLayout {

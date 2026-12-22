@@ -82,6 +82,7 @@ class StudioController : public QObject {
 	// Graphics adapter (a GetUp-wide setting, not per profile): {active, saved, activeName, choices:[{label,value}], restartNeeded}.
 	// libobs fixes the adapter at startup, so a change is saved now and used at the next launch. Game capture only works when the
 	// game and GetUp render on the same GPU.
+	Q_PROPERTY(QVariantMap appearance READ appearance NOTIFY appearanceChanged) // preferences + Windows accessibility flags
 	Q_PROPERTY(QVariantMap gpu READ gpu NOTIFY gpuChanged)
 	Q_PROPERTY(QVariantList videoFpsChoices READ videoFpsChoices CONSTANT)
 	Q_PROPERTY(QVariantList collections READ collections NOTIFY libraryChanged)
@@ -219,6 +220,9 @@ public:
 	int projectorCount() const { return int(projectors_.size()); }
 	Q_INVOKABLE quint64 projectorDraws(const QString &sceneId) const; // frames drawn by that window's display (tests, diagnostics)
 	Q_INVOKABLE void setGpuAdapter(int index);
+	QVariantMap appearance() const { return appearance_; }
+	Q_INVOKABLE void setAppearance(const QString &key, const QVariant &value);
+	void readSystemAppearance(); // Windows high contrast / animation / transparency settings
 	// producing | waiting (on air but no picture yet: target closed, device busy, game on another GPU) | inactive (not on air), or "" when the
 	// item is not a capture source. Cheap; the Inspector asks once a second while a capture source is selected.
 	Q_INVOKABLE QString captureStatus(const QString &itemId);
@@ -260,6 +264,7 @@ signals:
 	void replayChanged();
 	void virtualCamChanged();
 	void gpuChanged();
+	void appearanceChanged();
 	void projectorsChanged();
 	void libraryChanged();
 	void videoChanged();
@@ -340,8 +345,11 @@ private:
 	QTimer recTimer_, replayTimer_, vcamTimer_, streamTimer_, saveTimer_;
 	QString dataDir_, activeCollection_, activeProfile_, notice_;
 	QVariantList collectionList_, profileList_;
+	QVariantMap appearance_{{"theme", "system"}, {"highContrast", false}, {"reducedMotion", false}, {"reducedTransparency", false}, {"performance", false},
+				{"systemHighContrast", false}, {"systemReducedMotion", false}, {"systemReducedTransparency", false}};
 	QVariantMap gpu_{{"active", 0}, {"saved", 0}, {"activeName", ""}, {"choices", QVariantList{}}, {"restartNeeded", false}};
 	QString startupNote_; // shown with the first notice (e.g. the saved GPU could not be used)
+	bool applyAppearance(const QString &key, const QVariant &value); // false: unknown key or wrong value
 	QString appDocPath() const;
 	void saveAppDoc();
 	QVariantMap videoSettings_{{"width", 1920}, {"height", 1080}, {"fps", "60"}};

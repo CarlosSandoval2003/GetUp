@@ -23,8 +23,8 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         spacing: Theme.space1
-        GButton { Layout.fillWidth: true; text: "Scenes"; primary: root.kind === "collection"; Accessible.name: "Scene collections"; onClicked: root.kind = "collection" }
-        GButton { Layout.fillWidth: true; text: "Profiles"; primary: root.kind === "profile"; Accessible.name: "Profiles"; onClicked: root.kind = "profile" }
+        GButton { Layout.fillWidth: true; text: "Scenes"; selected: root.kind === "collection"; Accessible.name: "Scene collections"; onClicked: root.kind = "collection" }
+        GButton { Layout.fillWidth: true; text: "Profiles"; selected: root.kind === "profile"; Accessible.name: "Profiles"; onClicked: root.kind = "profile" }
     }
     Text {
         Layout.fillWidth: true

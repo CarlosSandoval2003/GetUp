@@ -1,10 +1,18 @@
 #include "StudioController.h"
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
 #include "PreviewHost.h"
 #include "SourceCatalog.h"
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QGuiApplication>
+#include <QJsonObject>
+#include <QSettings>
 #include <QFileInfo>
 #include <QUrl>
 #include <QQuickWindow>
@@ -94,6 +102,12 @@ bool StudioController::start()
 	cfg.stageRoot = std::filesystem::weakly_canonical(cfg.stageRoot);
 	if (dataDir_.isEmpty())
 		dataDir_ = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+	// Before the engine, so an engine failure is still shown in the chosen theme. Unknown or mistyped values keep the default.
+	const QJsonObject look = getup::storage::loadJson(appDocPath()).doc.value("appearance").toObject();
+	for (auto it = look.begin(); it != look.end(); ++it)
+		applyAppearance(it.key(), it.value().toVariant());
+	readSystemAppearance();
+	QObject::connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this] { readSystemAppearance(); });
 	const std::vector<GpuAdapter> adapters = listGpuAdapters();
 	const int savedGpu = getup::storage::loadJson(appDocPath()).doc.value("gpuAdapter").toInt(0);
 	auto known = [&](int i) { return std::any_of(adapters.begin(), adapters.end(), [&](const GpuAdapter &a) { return int(a.index) == i; }); };
@@ -546,7 +560,44 @@ QString StudioController::appDocPath() const { return QDir(dataDir_).filePath("c
 
 void StudioController::saveAppDoc()
 {
-	getup::storage::saveJson(appDocPath(), {{"activeCollection", activeCollection_}, {"activeProfile", activeProfile_}, {"gpuAdapter", gpu_["saved"].toInt()}});
+	getup::storage::saveJson(appDocPath(), {{"activeCollection", activeCollection_}, {"activeProfile", activeProfile_}, {"gpuAdapter", gpu_["saved"].toInt()},
+		{"appearance", QJsonObject{{"theme", appearance_["theme"].toString()}, {"highContrast", appearance_["highContrast"].toBool()},
+			{"reducedMotion", appearance_["reducedMotion"].toBool()}, {"reducedTransparency", appearance_["reducedTransparency"].toBool()},
+			{"performance", appearance_["performance"].toBool()}}}});
+}
+
+bool StudioController::applyAppearance(const QString &key, const QVariant &value)
+{
+	const bool flag = key == "highContrast" || key == "reducedMotion" || key == "reducedTransparency" || key == "performance";
+	if (key == "theme" ? !QStringList{"system", "dark", "light"}.contains(value.toString()) : !flag || value.typeId() != QMetaType::Bool)
+		return false;
+	appearance_[key] = value;
+	return true;
+}
+
+void StudioController::setAppearance(const QString &key, const QVariant &value)
+{
+	if (!applyAppearance(key, value))
+		return report(Status{Error{"config_invalid", "That appearance setting is not valid.", {}}});
+	if (persistReady_ && !shutDown_)
+		saveAppDoc();
+	emit appearanceChanged();
+	report({});
+}
+
+void StudioController::readSystemAppearance()
+{
+	HIGHCONTRASTW hc{sizeof(HIGHCONTRASTW), 0, nullptr};
+	const bool contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON);
+	BOOL animations = TRUE;
+	SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
+	const QSettings personalize("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", QSettings::NativeFormat);
+	const QVariantMap before = appearance_;
+	appearance_["systemHighContrast"] = contrast;
+	appearance_["systemReducedMotion"] = !animations;
+	appearance_["systemReducedTransparency"] = personalize.value("EnableTransparency", 1).toInt() == 0;
+	if (appearance_ != before)
+		emit appearanceChanged();
 }
 
 void StudioController::setGpuAdapter(int index)

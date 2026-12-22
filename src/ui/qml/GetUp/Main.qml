@@ -17,7 +17,23 @@ Window {
     visible: true
     title: "GetUp"
     color: Theme.canvas
-
+    // Controls without a GetUp wrapper (tooltips, scroll bars, spin box) take their colours from here.
+    palette {
+        window: Theme.surface; windowText: Theme.textPrimary
+        base: Theme.canvas; text: Theme.textPrimary
+        button: Theme.surfaceRaised; buttonText: Theme.textPrimary
+        highlight: Theme.accent; highlightedText: Theme.accentOn
+        toolTipBase: Theme.surfaceRaised; toolTipText: Theme.textPrimary
+        placeholderText: Theme.textTertiary
+        light: Theme.surfaceRaised; midlight: Theme.surfaceSelected; mid: Theme.borderControl; dark: Theme.textSecondary
+    }
+    readonly property var look: studio ? studio.appearance : ({})
+    Binding { target: Theme; property: "dark"; value: win.look.theme === "light" ? false : win.look.theme === "dark" ? true : Qt.styleHints.colorScheme !== Qt.ColorScheme.Light }
+    Binding { target: Theme; property: "highContrast"; value: win.look.highContrast === true || win.look.systemHighContrast === true }
+    Binding { target: Theme; property: "reducedMotion"; value: win.look.reducedMotion === true || win.look.systemReducedMotion === true }
+    Binding { target: Theme; property: "reducedTransparency"; value: win.look.reducedTransparency === true || win.look.systemReducedTransparency === true }
+    Binding { target: Theme; property: "performance"; value: win.look.performance === true }
+    property bool choosingLook: false // the scenes column shows appearance preferences instead
     // Set from C++ (main.cpp); null in the offscreen smoke test, which has no engine.
     property var studio: null
     // Right panel: the source list (with the add-source flow) or the inspector of the selected source.
@@ -62,6 +78,11 @@ Window {
     Shortcut { objectName: "shortcutSaveReplay"; sequence: "Ctrl+Shift+S"; enabled: win.studio !== null && win.studio.replay.state === "buffering"; onActivated: win.studio.saveReplay() }
     Shortcut { objectName: "shortcutRecord"; sequence: "Ctrl+Shift+R"; enabled: win.studio !== null; onActivated: win.toggleRecording() }
 
+    Rectangle {
+        id: appContent
+        anchors.fill: parent
+        color: Theme.canvas
+        Component.onCompleted: Theme.backdrop = appContent
     RowLayout {
         anchors.fill: parent
         anchors.margins: Theme.space3
@@ -73,12 +94,14 @@ Window {
             Layout.fillHeight: true
             radius: Theme.radiusLg
             color: Theme.surface
+            border.width: Theme.highContrast ? 1 : 0
+            border.color: Theme.borderSubtle
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: Theme.space3
                 spacing: Theme.space2
                 Text {
-                    text: "Scenes"
+                    text: win.choosingLook ? "Appearance" : "Scenes"
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontGroupTitle
                     font.weight: Font.DemiBold
@@ -86,6 +109,7 @@ Window {
                     Accessible.name: text
                 }
                 RowLayout {
+                    visible: !win.choosingLook
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GCombo {
@@ -103,14 +127,14 @@ Window {
                     }
                 }
                 LibraryPanel {
-                    visible: win.managingLibrary
+                    visible: win.managingLibrary && !win.choosingLook
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     studio: win.studio
                 }
                 ListView {
                     id: sceneList
-                    visible: !win.managingLibrary
+                    visible: !win.managingLibrary && !win.choosingLook
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -174,7 +198,7 @@ Window {
                     }
                 }
                 RowLayout {
-                    visible: !win.managingLibrary
+                    visible: !win.managingLibrary && !win.choosingLook
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GButton {
@@ -191,12 +215,13 @@ Window {
                     GButton {
                         Layout.fillWidth: true
                         text: "Delete"
+                        danger: true
                         enabled: win.studio && win.studio.scenes.length > 1
                         onClicked: win.studio.deleteScene(win.onAirScene().id)
                     }
                 }
                 RowLayout {
-                    visible: !win.managingLibrary && !win.renamingScene
+                    visible: !win.managingLibrary && !win.choosingLook && !win.renamingScene
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GButton {
@@ -221,7 +246,7 @@ Window {
                     }
                 }
                 RowLayout { // projectors: separate windows (F11 inside one toggles fullscreen)
-                    visible: !win.managingLibrary && !win.renamingScene
+                    visible: !win.managingLibrary && !win.choosingLook && !win.renamingScene
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GButton {
@@ -241,13 +266,24 @@ Window {
                 }
                 GField {
                     id: sceneName
-                    visible: !win.managingLibrary && win.renamingScene
+                    visible: !win.managingLibrary && !win.choosingLook && win.renamingScene
                     Layout.fillWidth: true
                     label: "Scene name"
                     value: win.onAirScene() ? win.onAirScene().name : ""
                     onCommitted: (v) => win.studio.renameScene(win.onAirScene().id, v)
                     onFinished: win.renamingScene = false
                     onVisibleChanged: if (visible) focusEntry()
+                }
+                AppearancePanel {
+                    visible: win.choosingLook
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    studio: win.studio
+                }
+                GButton {
+                    Layout.fillWidth: true
+                    text: win.choosingLook ? "Back to scenes" : "Appearance"
+                    onClicked: win.choosingLook = !win.choosingLook
                 }
             }
         }
@@ -374,7 +410,7 @@ Window {
                     text: "Studio Mode"
                     checkable: true
                     checked: win.studio !== null && win.studio.studioMode
-                    primary: checked
+                    selected: checked
                     enabled: win.studio !== null && win.studio.engineReady
                     Accessible.name: "Studio Mode"
                     Accessible.checkable: true
@@ -402,14 +438,15 @@ Window {
                     objectName: "transitionPopup"
                     property var props: []
                     parent: Overlay.overlay
-                    x: Math.round((parent.width - width) / 2)
-                    y: Math.round((parent.height - height) / 2)
-                    width: 340
+                    x: parent.width - width - Theme.space3 // over the side panel: the native preview paints over QML
+                    y: Theme.space3
+                    width: 300
                     padding: Theme.space3
                     modal: true
                     focus: true
                     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-                    background: Rectangle { radius: Theme.radiusLg; color: Theme.surfaceRaised; border.width: 1; border.color: Theme.borderSubtle }
+                    background: GGlass {}
+                    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.motionPopup; easing.type: Easing.OutCubic } }
                     contentItem: ColumnLayout {
                         spacing: Theme.space2
                         Text { text: "Transition options"; color: Theme.textPrimary; font.pixelSize: Theme.fontBody; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading; Accessible.name: text }
@@ -439,7 +476,7 @@ Window {
                 GButton {
                     readonly property string st: win.studio ? win.studio.virtualCam.state : "idle"
                     enabled: win.studio !== null && win.studio.engineReady && st !== "stopping"
-                    primary: st === "running"
+                    selected: st === "running"
                     text: st === "idle" ? "Start virtual camera" : "Stop virtual camera"
                     Accessible.description: "Shows the program as a webcam called by its Windows name in Zoom, browsers and other programs"
                     onClicked: st === "idle" ? win.studio.startVirtualCam() : win.studio.stopVirtualCam()
@@ -506,6 +543,7 @@ Window {
                     color: rec.state === "recording" ? Theme.danger : Theme.textSecondary
                     font.pixelSize: Theme.fontControl
                     font.weight: Font.DemiBold
+                    font.features: { "tnum": 1 }
                     text: (rec.state === "recording" ? "REC " : rec.state === "starting" ? "Starting " : "Finishing ") +
                           win.clock(rec.seconds) + "  " + (rec.bytes / 1048576).toFixed(1) + " MB" +
                           (rec.dropped > 0 ? "  dropped " + rec.dropped : "")
@@ -520,6 +558,7 @@ Window {
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontControl
                     font.weight: Font.DemiBold
+                    font.features: { "tnum": 1 }
                     text: (rb.state === "buffering" ? "REPLAY ready" : rb.state === "starting" ? "Replay starting" : "Replay ending") +
                           (rb.saving ? "  saving\u2026" : rb.saved > 0 ? "  saved " + rb.saved : "")
                     Accessible.role: Accessible.StaticText
@@ -533,6 +572,7 @@ Window {
                     color: str.state === "live" ? Theme.danger : Theme.warning
                     font.pixelSize: Theme.fontControl
                     font.weight: Font.DemiBold
+                    font.features: { "tnum": 1 }
                     text: (str.state === "live" ? "LIVE " : str.state === "connecting" ? "Connecting " : str.state === "reconnecting" ? "Reconnecting " : "Ending ") +
                           (str.state === "live" || str.state === "stopping" ? win.clock(str.seconds) + "  " + Math.round(str.kbps) + " kbps" : "") +
                           (str.dropped > 0 ? "  dropped " + str.dropped : "")
@@ -557,12 +597,16 @@ Window {
                     readonly property string st: win.studio ? win.studio.streaming.state : "idle"
                     enabled: win.studio !== null && win.studio.engineReady && st !== "stopping"
                     text: st === "idle" ? "Go live" : "Stop stream"
+                    danger: st !== "idle"
+                    busy: st === "connecting" || st === "reconnecting" || st === "stopping"
                     Accessible.description: st === "idle" ? "Starts sending video and audio to the server chosen in Output, Stream" : "Stops sending to " + win.studio.streaming.host
                     onClicked: st === "idle" ? win.studio.startStreaming() : win.studio.stopStreaming()
                 }
                 GButton {
                     readonly property string st: win.studio ? win.studio.recording.state : "idle"
                     primary: st === "idle"
+                    danger: st !== "idle"
+                    busy: st === "starting" || st === "stopping"
                     enabled: win.studio !== null && win.studio.engineReady && st !== "stopping"
                     text: st === "idle" ? "Record" : "Stop recording"
                     Accessible.description: "Shortcut Ctrl+Shift+R"
@@ -577,6 +621,8 @@ Window {
             Layout.fillHeight: true
             radius: Theme.radiusLg
             color: Theme.surface
+            border.width: Theme.highContrast ? 1 : 0
+            border.color: Theme.borderSubtle
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: Theme.space3
@@ -595,28 +641,28 @@ Window {
                     GButton {
                         Layout.fillWidth: true
                         text: "Sources"
-                        primary: win.rightTab === "sources"
+                        selected: win.rightTab === "sources"
                         Accessible.description: win.rightTab === "sources" ? "Selected" : ""
                         onClicked: win.rightTab = "sources"
                     }
                     GButton {
                         Layout.fillWidth: true
                         text: "Inspector"
-                        primary: win.rightTab === "inspector"
+                        selected: win.rightTab === "inspector"
                         Accessible.description: win.rightTab === "inspector" ? "Selected" : ""
                         onClicked: win.rightTab = "inspector"
                     }
                     GButton {
                         Layout.fillWidth: true
                         text: "Output"
-                        primary: win.rightTab === "output"
+                        selected: win.rightTab === "output"
                         Accessible.description: win.rightTab === "output" ? "Selected" : ""
                         onClicked: win.rightTab = "output"
                     }
                     GButton {
                         Layout.fillWidth: true
                         text: "Audio"
-                        primary: win.rightTab === "audio"
+                        selected: win.rightTab === "audio"
                         Accessible.description: win.rightTab === "audio" ? "Selected" : ""
                         onClicked: win.rightTab = "audio"
                     }
@@ -634,21 +680,21 @@ Window {
                     GButton {
                         Layout.fillWidth: true
                         text: "Stream"
-                        primary: win.outputTab === "stream"
+                        selected: win.outputTab === "stream"
                         Accessible.description: win.outputTab === "stream" ? "Selected" : ""
                         onClicked: win.outputTab = "stream"
                     }
                     GButton {
                         Layout.fillWidth: true
                         text: "Record"
-                        primary: win.outputTab === "record"
+                        selected: win.outputTab === "record"
                         Accessible.description: win.outputTab === "record" ? "Selected" : ""
                         onClicked: win.outputTab = "record"
                     }
                     GButton {
                         Layout.fillWidth: true
                         text: "Video"
-                        primary: win.outputTab === "video"
+                        selected: win.outputTab === "video"
                         Accessible.description: win.outputTab === "video" ? "Selected" : ""
                         onClicked: win.outputTab = "video"
                     }
@@ -727,21 +773,20 @@ Window {
                                 color: modelData.visible ? Theme.textPrimary : Theme.textTertiary
                                 font.pixelSize: Theme.fontBody
                             }
-                            GButton { compact: true; text: "\u2191"; Accessible.name: "Move " + modelData.name + " up"; ToolTip.visible: hovered; ToolTip.text: "Move up"; onClicked: win.studio.moveItem(modelData.id, 1) }
-                            GButton { compact: true; text: "\u2193"; Accessible.name: "Move " + modelData.name + " down"; ToolTip.visible: hovered; ToolTip.text: "Move down"; onClicked: win.studio.moveItem(modelData.id, -1) }
+                            GButton { glyph: "up"; Accessible.name: "Move " + modelData.name + " up"; onClicked: win.studio.moveItem(modelData.id, 1) }
+                            GButton { glyph: "down"; Accessible.name: "Move " + modelData.name + " down"; onClicked: win.studio.moveItem(modelData.id, -1) }
                             GButton {
-                                compact: true
-                                text: modelData.visible ? "Hide" : "Show"
+                                glyph: modelData.visible ? "eye" : "eyeOff"
                                 Accessible.name: (modelData.visible ? "Hide " : "Show ") + modelData.name
                                 onClicked: win.studio.setVisible(modelData.id, !modelData.visible)
                             }
                             GButton {
-                                compact: true
-                                text: modelData.locked ? "Unlock" : "Lock"
+                                glyph: modelData.locked ? "lock" : "unlock"
+                                selected: modelData.locked
                                 Accessible.name: (modelData.locked ? "Unlock " : "Lock ") + modelData.name
                                 onClicked: win.studio.setLocked(modelData.id, !modelData.locked)
                             }
-                            GButton { compact: true; text: "\u2715"; Accessible.name: "Remove " + modelData.name; ToolTip.visible: hovered; ToolTip.text: "Remove from this scene"; onClicked: win.studio.removeItem(modelData.id) }
+                            GButton { glyph: "close"; danger: true; Accessible.name: "Remove " + modelData.name; onClicked: win.studio.removeItem(modelData.id) }
                         }
                     }
                 }
@@ -820,5 +865,6 @@ Window {
                 }
             }
         }
+    }
     }
 }
