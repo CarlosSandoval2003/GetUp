@@ -74,8 +74,10 @@ void PreviewHost::attach(QQuickWindow *w)
 	child_->setParent(w); // native child HWND of the Qt Quick window
 	child_->installEventFilter(this); // pointer input for the editing overlay
 	child_->create();
-	// Parents can move without this item's own geometry changing (scrolling, layout): re-sync each frame.
+	// Parents can move without this item's own geometry changing (scrolling, layout): re-sync each frame. afterAnimating runs
+	// before layouts are polished, so frameSwapped (after polish and render) catches what that pass moved.
 	connect(w, &QQuickWindow::afterAnimating, this, &PreviewHost::sync);
+	connect(w, &QQuickWindow::frameSwapped, this, &PreviewHost::sync);
 	connect(w, &QWindow::visibilityChanged, this, &PreviewHost::sync);
 	sync();
 }

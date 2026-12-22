@@ -4,6 +4,9 @@
 #include "Redact.h"
 
 #include <obs.h>
+
+#include <dxgi.h>
+#include <wrl/client.h>
 #include <util/base.h>
 #include <util/bmem.h>
 
@@ -305,6 +308,25 @@ std::string ObsRuntime::capabilitiesJson() const
 	}
 	j += "]\n}\n";
 	return j;
+}
+
+std::vector<GpuAdapter> listGpuAdapters()
+{
+	std::vector<GpuAdapter> out;
+	Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+	if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
+		return out;
+	Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+	for (UINT i = 0; factory->EnumAdapters1(i, &adapter) == S_OK; ++i, adapter.Reset()) {
+		DXGI_ADAPTER_DESC1 d{};
+		adapter->GetDesc1(&d);
+		if (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+			continue;
+		char name[256]{};
+		WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, name, int(sizeof name) - 1, nullptr, nullptr);
+		out.push_back({i, name, uint64_t(d.DedicatedVideoMemory) >> 20});
+	}
+	return out;
 }
 
 } // namespace getup::obs

@@ -728,7 +728,7 @@ Window {
                         // Offered once the class has a complete workflow; the rest wait for their own target UI.
                         delegate: GButton {
                             required property var modelData
-                            readonly property bool picks: modelData.key === "display" || modelData.key === "window" || modelData.key === "video_device"
+                            readonly property bool picks: modelData.key === "display" || modelData.key === "window" || modelData.key === "video_device" || modelData.key === "game"
                             readonly property bool files: modelData.key === "image" || modelData.key === "media"
                             readonly property bool offered: modelData.key === "color" || modelData.key === "text" || picks || files
                             text: modelData.key === "display" ? "Full screen" : modelData.key === "window" ? "Program window"
@@ -737,7 +737,7 @@ Window {
                             ToolTip.visible: hovered
                             ToolTip.text: !modelData.available ? modelData.reason
                                          : !offered ? "Target selection for this source class is not implemented yet."
-                                         : picks ? "Choose what to capture. It is captured live; GetUp's own window can appear inside a full-screen capture."
+                                         : picks ? (modelData.key === "game" ? "Choose the running game. It must run on the same GPU as GetUp (Output > Video > Graphics adapter)." : "Choose what to capture. It is captured live; GetUp's own window can appear inside a full-screen capture.")
                                          : files ? "Choose a file on this computer"
                                          : modelData.key === "text" ? "Adds text; edit the words, font and colour in the Inspector"
                                          : "Adds a solid color"
@@ -771,6 +771,7 @@ Window {
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontCaption
                         text: picker.kind === "window" ? "No visible window found. Open the program (not minimized), then Refresh."
+                            : picker.kind === "game" ? "No game window found. Start the game, then Refresh."
                             : picker.kind === "video_device" ? "No camera or capture device found. Connect it, then Refresh."
                             : "No display found."
                     }

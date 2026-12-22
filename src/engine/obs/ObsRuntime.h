@@ -36,6 +36,14 @@ struct RuntimeConfig {
 	std::vector<std::string> extraOptionalModules;
 };
 
+// A DXGI graphics adapter; `index` is what RuntimeConfig::adapter and libobs use (IDXGIFactory1::EnumAdapters1 order).
+struct GpuAdapter {
+	uint32_t index = 0;
+	std::string name;
+	uint64_t vramMb = 0;
+};
+std::vector<GpuAdapter> listGpuAdapters(); // software adapters (Microsoft Basic Render Driver) are not listed
+
 struct ModuleStatus {
 	std::string name;
 	bool required = false;

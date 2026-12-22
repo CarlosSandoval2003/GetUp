@@ -233,11 +233,12 @@ void StudioController::initPersistence()
 	if (last.ok && last.doc.value("running").toBool())
 		notes << "GetUp did not close normally last time. Your scenes and settings were restored from the last autosave.";
 	getup::storage::saveJson(marker, {{"running", true}, {"startedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}});
+	if (!startupNote_.isEmpty())
+		notes << startupNote_;
 	loadActive(notes);
 	loading_ = false;
 	persistReady_ = true;
-	QJsonObject app{{"activeCollection", activeCollection_}, {"activeProfile", activeProfile_}};
-	getup::storage::saveJson(QDir(dataDir_).filePath("config/app.json"), app);
+	saveAppDoc();
 	refreshLibraries();
 	setNotice(notes);
 	emit streamChanged();
@@ -346,7 +347,7 @@ void StudioController::librarySwitch(const QString &kind, const QString &id)
 		applyCollection(id, notes);
 	}
 	loading_ = false;
-	getup::storage::saveJson(QDir(dataDir_).filePath("config/app.json"), {{"activeCollection", activeCollection_}, {"activeProfile", activeProfile_}});
+	saveAppDoc();
 	refreshLibraries();
 	setNotice(notes);
 	report({});
@@ -367,7 +368,7 @@ void StudioController::libraryCreate(const QString &kind, const QString &name)
 		return report(fail(err));
 	librarySwitch(kind, id); // like OBS, a new one becomes the active one
 	if (kind == "profile") { // a new profile starts from defaults, so it has no key; make that explicit on disk
-		getup::storage::saveJson(QDir(dataDir_).filePath("config/app.json"), {{"activeCollection", activeCollection_}, {"activeProfile", activeProfile_}});
+		saveAppDoc();
 	}
 	refreshLibraries();
 }

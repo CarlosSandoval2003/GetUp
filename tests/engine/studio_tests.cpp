@@ -347,9 +347,9 @@ int main()
 				CHECK_OK(studio.undo());
 				CHECK(nearly(get().transform.posX, 100), "an unchanged gesture left no entry: the next undo is the drag");
 				CHECK_OK(studio.deleteScene(*sc.value));
-				CHECK_OK(studio.deleteSource(*box.value));
+				CHECK(studio.deleteSource(*box.value).error.code == "not_found", "a source only that scene used is freed with it");
 				if (win)
-					CHECK_OK(studio.deleteSource(*win.value));
+					CHECK(studio.deleteSource(*win.value).error.code == "not_found", "the window source (item already removed) is freed too");
 			}
 		}
 
@@ -600,7 +600,7 @@ int main()
 		CHECK(sourceActive(studio, *pat.value), "pattern is in both scenes and stays active");
 		CHECK(studio.deleteScene(*sb.value).error.code == "scene_active", "cannot delete the program scene");
 		CHECK_OK(studio.deleteScene(*sa.value));
-		CHECK(studio.sources().size() == 2, "deleting a scene keeps its sources");
+		CHECK(studio.sources().size() == 1, "deleting a scene keeps the sources other scenes use and frees the rest (%zu)", studio.sources().size());
 		CHECK(studio.undo().error.code == "nothing_to_undo", "history cleared by scene delete");
 
 		// source deletion while active: its items disappear, program keeps rendering
@@ -818,6 +818,28 @@ int main()
 			CHECK(line.find("SECRETKEY") == std::string::npos, "the key is not in the engine log: %s", line.c_str());
 	} // streamer destroyed before the runtime
 	} // Studio destroyed before the runtime
+
+	// ---- orphan sources: a source whose last item was removed lives only while undo/redo can bring it back ----
+	{
+		Studio o(rt);
+		auto sc = o.createScene("Orphans");
+		auto keep = o.createSource("color_source_v3", "Keep", R"({"color":4278190335,"width":64,"height":64})");
+		auto gone = o.createSource("color_source_v3", "Gone", R"({"color":4278190335,"width":64,"height":64})");
+		CHECK(sc && keep && gone, "orphan fixture");
+		auto ik = o.addItem(*sc.value, *keep.value), ig = o.addItem(*sc.value, *gone.value);
+		CHECK(ik && ig && o.sources().size() == 2, "two sources in the scene");
+		CHECK_OK(o.removeItem(*ig.value));
+		CHECK(o.sources().size() == 2, "removed source is kept while undo can restore it");
+		CHECK_OK(o.undo());
+		CHECK(o.sources().size() == 2 && findScene(o.scenes(), *sc.value)->items.size() == 2, "undo brings it back");
+		CHECK_OK(o.removeItem(*ig.value));
+		for (int i = 0; i < 101; ++i) // 101 newer entries push the removal out of the 100-step history
+			CHECK_OK(o.setVisible(*ik.value, i % 2 == 1));
+		const auto left = o.sources();
+		CHECK(left.size() == 1 && left[0].id == *keep.value, "the orphan is freed once history cannot restore it (%zu left)", left.size());
+		auto fresh = o.createSource("color_source_v3", "Fresh", R"({"color":255,"width":64,"height":64})");
+		CHECK(fresh && o.sources().size() == 2, "a source created but not yet added is not dropped");
+	}
 
 	// ---- E4 collection JSON (own Studios: every Studio owns the single program channel, so this runs after the main one is gone): round trip, validation before any change, missing type / file ----
 	{

@@ -24,6 +24,7 @@ QVariantMap selectionMap(const ItemInfo &i, const SourceInfo &s)
 	const bool known = s.width > 0 && s.height > 0;
 	return {{"id", QString::fromStdString(i.id)},
 		{"name", QString::fromStdString(i.sourceName)},
+		{"typeId", QString::fromStdString(s.typeId)},
 		{"locked", i.locked},
 		{"sizeKnown", known},
 		{"sourceWidth", int(s.width)},
@@ -91,7 +92,18 @@ bool StudioController::start()
 	// <stage>/bin/64bit/GetUp.exe -> <stage>
 	cfg.stageRoot = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../..").toStdString();
 	cfg.stageRoot = std::filesystem::weakly_canonical(cfg.stageRoot);
+	if (dataDir_.isEmpty())
+		dataDir_ = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+	const std::vector<GpuAdapter> adapters = listGpuAdapters();
+	const int savedGpu = getup::storage::loadJson(appDocPath()).doc.value("gpuAdapter").toInt(0);
+	auto known = [&](int i) { return std::any_of(adapters.begin(), adapters.end(), [&](const GpuAdapter &a) { return int(a.index) == i; }); };
+	cfg.adapter = known(savedGpu) ? uint32_t(savedGpu) : 0;
 	auto rt = ObsRuntime::create(cfg);
+	if (!rt && cfg.adapter != 0) { // a GPU that was removed or disabled must not stop GetUp from opening
+		startupNote_ = "The saved graphics adapter could not be used, so GetUp started on the first one. Choose another in Settings > Video.";
+		cfg.adapter = 0;
+		rt = ObsRuntime::create(cfg);
+	}
 	if (!rt) {
 		engineError_ = QString::fromStdString(rt.error.message);
 		if (rt.error.code == "graphics_unsupported")
@@ -100,6 +112,14 @@ bool StudioController::start()
 		return false;
 	}
 	runtime_ = std::move(*rt.value);
+	QVariantList gpuChoices;
+	QString activeName;
+	for (const GpuAdapter &a : adapters) {
+		gpuChoices.append(QVariantMap{{"label", QString("%1 (%2 MB)").arg(QString::fromStdString(a.name)).arg(a.vramMb)}, {"value", int(a.index)}});
+		if (a.index == cfg.adapter)
+			activeName = QString::fromStdString(a.name);
+	}
+	gpu_ = {{"active", int(cfg.adapter)}, {"saved", int(cfg.adapter)}, {"activeName", activeName}, {"choices", gpuChoices}, {"restartNeeded", false}};
 	studio_ = std::make_unique<Studio>(*runtime_);
 	recorder_ = std::make_unique<Recorder>(*runtime_);
 	replayBuffer_ = std::make_unique<ReplayBuffer>(*runtime_);
@@ -520,6 +540,49 @@ void StudioController::pollVirtualCam()
 	if (i.state == VirtualCamState::Idle)
 		vcamTimer_.stop();
 	emit virtualCamChanged();
+}
+
+QString StudioController::appDocPath() const { return QDir(dataDir_).filePath("config/app.json"); }
+
+void StudioController::saveAppDoc()
+{
+	getup::storage::saveJson(appDocPath(), {{"activeCollection", activeCollection_}, {"activeProfile", activeProfile_}, {"gpuAdapter", gpu_["saved"].toInt()}});
+}
+
+void StudioController::setGpuAdapter(int index)
+{
+	bool listed = false;
+	for (const QVariant &c : gpu_["choices"].toList())
+		listed |= c.toMap()["value"].toInt() == index;
+	if (!listed)
+		return report(Status{Error{"config_invalid", "That graphics adapter is not available.", {}}});
+	gpu_["saved"] = index;
+	gpu_["restartNeeded"] = index != gpu_["active"].toInt();
+	if (persistReady_ && !shutDown_)
+		saveAppDoc();
+	emit gpuChanged();
+	report({});
+}
+
+QString StudioController::captureStatus(const QString &itemId)
+{
+	if (!studio_)
+		return {};
+	for (const SceneInfo &sc : studio_->scenes())
+		for (const ItemInfo &i : sc.items)
+			if (i.id == itemId.toStdString())
+				for (const SourceInfo &src : studio_->sources())
+					if (src.id == i.sourceId) {
+						static const char *const kinds[] = {"monitor_capture", "display_capture", "window_capture", "game_capture", "dshow_input"};
+						if (std::find(std::begin(kinds), std::end(kinds), src.typeId) == std::end(kinds))
+							return {};
+						switch (captureHealth(*studio_, src.id)) {
+						case CaptureHealth::Producing: return "producing";
+						case CaptureHealth::NoFrames: return "waiting";
+						default: return "inactive";
+						}
+					}
+	return {};
 }
 
 void StudioController::startVirtualCam()
@@ -1193,7 +1256,7 @@ namespace {
 const char *targetProperty(const std::string &key)
 {
 	if (key == "display") return "monitor_id";
-	if (key == "window") return "window";
+	if (key == "window" || key == "game") return "window"; // game_capture lists the same kind of target
 	if (key == "video_device") return "video_device_id";
 	return nullptr;
 }
@@ -1230,6 +1293,10 @@ void StudioController::addCapture(const QString &kindKey, const QString &value, 
 		return report(Status{Error{"source_unsupported", "This capture class or target is not available.", {}}});
 	DataRef d(obs_data_create());
 	obs_data_set_string(d.get(), prop, value.toUtf8().constData());
+	if (key == "game") { // hook this one game (by executable), not "any fullscreen game"
+		obs_data_set_string(d.get(), "capture_mode", "window");
+		obs_data_set_int(d.get(), "priority", 1);
+	}
 	auto src = studio_->createSource(k->upstreamId, label.toStdString().empty() ? k->label : label.toStdString(), obs_data_get_json(d.get()));
 	if (!src)
 		return report(Status{src.error});

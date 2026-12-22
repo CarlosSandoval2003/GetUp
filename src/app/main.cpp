@@ -205,6 +205,15 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			if (w->isVisible()) // the program display's window exists too but is hidden outside Studio Mode
 				surface = w;
 		check(host && surface && host->surfaceIsReady(), "preview host and its native child window exist");
+		if (host && surface && host->surfaceIsReady()) { // the native child follows an ANCESTOR that moves while the host's own geometry is unchanged
+			QQuickItem *parent = host->parentItem();
+			const qreal oldY = parent->y();
+			parent->setY(oldY + 9);
+			const bool followed = waitFor([&] { return surface->geometry() == QRectF(host->mapToScene(QPointF(0, 0)), host->size()).toAlignedRect(); }, 2000);
+			check(followed, "native preview child follows a moved ancestor");
+			parent->setY(oldY);
+			waitFor([&] { return surface->geometry() == QRectF(host->mapToScene(QPointF(0, 0)), host->size()).toAlignedRect(); }, 2000);
+		}
 		if (host && surface && host->surfaceIsReady()) {
 			const QSize px = host->physicalSize();
 			const getup::obs::PreviewFit fit = getup::obs::fitCanvas(1920, 1080, uint32_t(px.width()), uint32_t(px.height()));
@@ -471,6 +480,22 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		const QString flv = studio.recording()["path"].toString();
 		check(flv.endsWith("fmt.flv") && QFileInfo(flv).size() > 10000 && studio.recording()["error"].toString().isEmpty(), "FLV file written and clean");
 		studio.setRecordingSetting("container", "mkv");
+	}
+
+	// Graphics adapter setting: listed from DXGI, saved for the next launch, refused when unknown; capture status of a non-capture source is empty.
+	{
+		const QVariantMap g = studio.gpu();
+		check(!g["choices"].toList().isEmpty() && !g["activeName"].toString().isEmpty() && !g["restartNeeded"].toBool(), "graphics adapters are listed and the active one is named");
+		studio.setGpuAdapter(99);
+		check(!studio.message().isEmpty() && studio.gpu()["saved"].toInt() == g["active"].toInt(), "an unknown adapter is refused");
+		check(studio.captureStatus(studio.items().isEmpty() ? QString() : studio.items().first().toMap()["id"].toString()).isEmpty(), "a colour source has no capture status");
+		const int other = g["choices"].toList().size() > 1 ? g["choices"].toList().last().toMap()["value"].toInt() : g["active"].toInt();
+		studio.setGpuAdapter(other);
+		check(studio.gpu()["saved"].toInt() == other && studio.gpu()["restartNeeded"].toBool() == (other != g["active"].toInt()), "the chosen adapter is saved and flagged for the next launch");
+		const QString appJson = studio.dataFolder() + "/config/app.json";
+		QFile f(appJson);
+		check(f.open(QIODevice::ReadOnly) && QJsonDocument::fromJson(f.readAll()).object().value("gpuAdapter").toInt(-1) == other, "app.json carries the adapter");
+		studio.setGpuAdapter(g["active"].toInt()); // leave the machine as found
 	}
 
 	// Virtual camera through the controller (the Start virtual camera button).
@@ -768,6 +793,10 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		const QVariantMap m = monitors.first().toMap();
 		studio.addCapture("display", m["value"].toString(), m["label"].toString());
 		check(studio.items().size() == before + 1 && studio.message().isEmpty(), "full-screen capture added from the listed targets");
+		if (studio.items().size() == before + 1) {
+			const QString cid = studio.items().last().toMap()["id"].toString();
+			check(waitFor([&] { return studio.captureStatus(cid) == "producing"; }, 5000), "a display capture on air reports that it receives a picture");
+		}
 	}
 	studio.addSource("display", "x"); // a capture without a target is refused, not added blind
 	check(studio.message().startsWith("Choose a target") && studio.items().size() == before + (monitors.isEmpty() ? 0 : 1), "capture without a target is refused");
@@ -786,6 +815,33 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			studio.addCapture("window", pick["value"].toString(), "Program window");
 			check(studio.items().size() == n + 1 && studio.message().isEmpty(), "program window capture added from the selector");
 			waitFor([] { return false; }, 1500);
+			studio.undo();
+		}
+	}
+	// Optional manual check of game capture inside the app: GetUp.exe --selftest --game-exe "pro evolution soccer 2013.exe" [--data-dir <dir>]
+	// (a --data-dir whose config/app.json holds {"gpuAdapter": N} runs it on adapter N; the game must run on the same GPU to show a picture)
+	const int gi = QCoreApplication::arguments().indexOf("--game-exe");
+	if (gi >= 0 && gi + 1 < QCoreApplication::arguments().size()) {
+		const QString exe = QCoreApplication::arguments().at(gi + 1).toLower();
+		QVariantMap pick;
+		for (const QVariant &t : studio.targets("game"))
+			if (t.toMap()["value"].toString().toLower().endsWith(":" + exe)) { pick = t.toMap(); break; }
+		if (pick.isEmpty()) {
+			const QVariantList all = studio.targets("game");
+			std::printf("INFO %d game targets listed\n", int(all.size()));
+			for (const QVariant &t : all)
+				std::printf("INFO   %s\n", qPrintable(t.toMap()["value"].toString()));
+		}
+		check(!pick.isEmpty(), "game found in the selector list");
+		if (!pick.isEmpty()) {
+			const int n = studio.items().size();
+			studio.addCapture("game", pick["value"].toString(), "Game");
+			check(studio.items().size() == n + 1 && studio.message().isEmpty(), "game capture added from the selector");
+			const QString cid = studio.items().last().toMap()["id"].toString();
+			const bool got = waitFor([&] { return studio.captureStatus(cid) == "producing"; }, 20000);
+			std::printf("INFO game capture on %s: %s\n", qPrintable(studio.gpu()["activeName"].toString()), got ? "picture received" : "no picture within 20 s");
+			std::fflush(stdout);
+			check(got, "game capture receives a picture");
 			studio.undo();
 		}
 	}

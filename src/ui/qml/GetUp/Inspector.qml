@@ -23,7 +23,7 @@ Flickable {
     function reload() { props = itemId !== "" && studio ? studio.properties(itemId) : [] }
     function geo(key, v) { const g = {}; g[key] = v; studio.setGeometry(itemId, g) }
     function setProp(name, v) { studio.setSourceProperty(itemId, name, String(v)); reload() }
-    onItemIdChanged: { openFilter = ""; reload(); reloadFilters() }
+    onItemIdChanged: { captureLine.status = ""; openFilter = ""; reload(); reloadFilters() }
     onVisibleChanged: if (visible) { reload(); reloadFilters() }
 
     clip: true
@@ -54,6 +54,26 @@ Flickable {
             onCommitted: (v) => root.studio.renameSource(root.itemId, v)
         }
 
+        Text { // live state of a capture source: a closed window or a game on another GPU shows no picture
+            id: captureLine
+            property string status: ""
+            visible: status !== ""
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            font.pixelSize: Theme.fontCaption
+            color: status === "waiting" ? Theme.warning : Theme.textSecondary
+            readonly property bool game: root.sel.typeId === "game_capture"
+            text: status === "producing" ? "Capturing: picture received."
+                : status === "inactive" ? "Not on air, so nothing is captured. Switch to this scene to start it."
+                : "No picture yet. Check that the target is open and visible (not minimized)." + (game ? " If it is a game, it must run on the same GPU as GetUp: see Graphics adapter in Output > Video." : "")
+            Accessible.role: Accessible.StaticText
+            Accessible.name: "Capture status: " + text
+            Timer {
+                interval: 1000; repeat: true; triggeredOnStart: true
+                running: root.visible && root.itemId !== "" && root.studio !== null
+                onTriggered: captureLine.status = root.studio.captureStatus(root.itemId)
+            }
+        }
         Text {
             text: "Position and size"
             color: Theme.textPrimary

@@ -79,6 +79,10 @@ class StudioController : public QObject {
 	// Canvas and frame rate of this profile: {width, height, fps} (fps is one of videoFpsChoices' values). Applied immediately
 	// when nothing is recording or streaming; libobs rescales every scene item with the canvas height, so layouts keep their proportions.
 	Q_PROPERTY(QVariantMap videoSettings READ videoSettings NOTIFY videoChanged)
+	// Graphics adapter (a GetUp-wide setting, not per profile): {active, saved, activeName, choices:[{label,value}], restartNeeded}.
+	// libobs fixes the adapter at startup, so a change is saved now and used at the next launch. Game capture only works when the
+	// game and GetUp render on the same GPU.
+	Q_PROPERTY(QVariantMap gpu READ gpu NOTIFY gpuChanged)
 	Q_PROPERTY(QVariantList videoFpsChoices READ videoFpsChoices CONSTANT)
 	Q_PROPERTY(QVariantList collections READ collections NOTIFY libraryChanged)
 	Q_PROPERTY(QVariantList profiles READ profiles NOTIFY libraryChanged)
@@ -129,6 +133,7 @@ public:
 	QVariantMap replay() const { return replay_; }
 	QVariantMap virtualCam() const { return vcam_; }
 	QVariantMap videoSettings() const { return videoSettings_; }
+	QVariantMap gpu() const { return gpu_; }
 	QVariantList videoFpsChoices() const;
 	QVariantList collections() const { return collectionList_; }
 	QVariantList profiles() const { return profileList_; }
@@ -213,6 +218,10 @@ public:
 	Q_PROPERTY(int projectorCount READ projectorCount NOTIFY projectorsChanged)
 	int projectorCount() const { return int(projectors_.size()); }
 	Q_INVOKABLE quint64 projectorDraws(const QString &sceneId) const; // frames drawn by that window's display (tests, diagnostics)
+	Q_INVOKABLE void setGpuAdapter(int index);
+	// producing | waiting (on air but no picture yet: target closed, device busy, game on another GPU) | inactive (not on air), or "" when the
+	// item is not a capture source. Cheap; the Inspector asks once a second while a capture source is selected.
+	Q_INVOKABLE QString captureStatus(const QString &itemId);
 	Q_INVOKABLE void startVirtualCam();
 	Q_INVOKABLE void stopVirtualCam();
 	Q_INVOKABLE void startReplay();
@@ -250,6 +259,7 @@ signals:
 	void recordingChanged();
 	void replayChanged();
 	void virtualCamChanged();
+	void gpuChanged();
 	void projectorsChanged();
 	void libraryChanged();
 	void videoChanged();
@@ -330,6 +340,10 @@ private:
 	QTimer recTimer_, replayTimer_, vcamTimer_, streamTimer_, saveTimer_;
 	QString dataDir_, activeCollection_, activeProfile_, notice_;
 	QVariantList collectionList_, profileList_;
+	QVariantMap gpu_{{"active", 0}, {"saved", 0}, {"activeName", ""}, {"choices", QVariantList{}}, {"restartNeeded", false}};
+	QString startupNote_; // shown with the first notice (e.g. the saved GPU could not be used)
+	QString appDocPath() const;
+	void saveAppDoc();
 	QVariantMap videoSettings_{{"width", 1920}, {"height", 1080}, {"fps", "60"}};
 	std::unique_ptr<getup::storage::Library> collectionsLib_, profilesLib_;
 	std::unique_ptr<getup::storage::Vault> vault_;

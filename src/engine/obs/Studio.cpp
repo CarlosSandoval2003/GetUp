@@ -193,6 +193,7 @@ Status Studio::deleteScene(const Id &id)
 		preview_.clear();
 	scenes_.erase(it);
 	sceneOrder_.erase(std::remove(sceneOrder_.begin(), sceneOrder_.end(), id), sceneOrder_.end());
+	dropOrphans();
 	return {};
 }
 
@@ -420,6 +421,8 @@ Id Studio::registerItem(const Id &scene, const Id &source, obs_sceneitem_t *obsI
 {
 	const Id id = newUuid();
 	items_[id] = ItemRec{scene, source, obs_sceneitem_get_id(obsItem)};
+	if (auto src = sources_.find(source); src != sources_.end())
+		src->second.attached = true;
 	return id;
 }
 
@@ -447,6 +450,27 @@ void Studio::push(Command c)
 	if (undo_.size() > kMaxUndo)
 		undo_.erase(undo_.begin());
 	redo_.clear();
+	dropOrphans();
+}
+
+void Studio::dropOrphans()
+{
+	std::set<Id> keep;
+	for (const auto &[id, item] : items_)
+		keep.insert(item.source);
+	for (const Command &c : undo_)
+		keep.insert(c.source);
+	for (const Command &c : redo_)
+		keep.insert(c.source);
+	for (auto it = sources_.begin(); it != sources_.end();) {
+		if (!it->second.attached || keep.count(it->first)) {
+			++it;
+			continue;
+		}
+		for (auto f = filters_.begin(); f != filters_.end();)
+			f = f->second.parent == it->first ? filters_.erase(f) : std::next(f);
+		it = sources_.erase(it);
+	}
 }
 
 Result<Id> Studio::addItem(const Id &sceneId, const Id &sourceId)
@@ -459,7 +483,7 @@ Result<Id> Studio::addItem(const Id &sceneId, const Id &sourceId)
 		return R{std::nullopt, s.error};
 	auto state = std::make_shared<ItemState>(readState(itemPtr(id)));
 	push({[this, id, state] { return detachItem(id, state.get()); },
-	      [this, id, sceneId, sourceId, state] { return attachItem(id, sceneId, sourceId, state.get()); }});
+	      [this, id, sceneId, sourceId, state] { return attachItem(id, sceneId, sourceId, state.get()); }, sourceId});
 	return R{id, {}};
 }
 
@@ -474,7 +498,7 @@ Status Studio::removeItem(const Id &id)
 	if (Status s = detachItem(id, state.get()); !s.ok())
 		return s;
 	push({[this, id, sceneId, sourceId, state] { return attachItem(id, sceneId, sourceId, state.get()); },
-	      [this, id, state] { return detachItem(id, state.get()); }});
+	      [this, id, state] { return detachItem(id, state.get()); }, sourceId});
 	return {};
 }
 
@@ -489,6 +513,7 @@ Status Studio::attachItem(const Id &id, const Id &sceneId, const Id &sourceId, c
 	if (!p)
 		return err("scene_failed", "libobs could not add the source to the scene.");
 	items_[id] = ItemRec{sceneId, sourceId, obs_sceneitem_get_id(p)};
+	src->second.attached = true;
 	if (state) {
 		writeTransform(p, state->transform);
 		obs_sceneitem_set_visible(p, state->visible);

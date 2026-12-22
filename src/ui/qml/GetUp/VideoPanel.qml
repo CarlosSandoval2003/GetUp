@@ -66,5 +66,21 @@ ColumnLayout {
         font.pixelSize: Theme.fontCaption
         text: "Recording and streaming use this size. Sizes must be even. Scenes are rescaled in proportion to the canvas height; changing the aspect ratio can crop or letterbox sources."
     }
+    Text { text: "Graphics adapter"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption; Layout.topMargin: Theme.space2 }
+    GCombo {
+        Layout.fillWidth: true
+        Accessible.name: "Graphics adapter"
+        model: root.studio ? root.studio.gpu.choices : []
+        current: root.studio ? root.studio.gpu.saved : 0
+        onPicked: (val) => root.studio.setGpuAdapter(val)
+    }
+    Text {
+        Layout.fillWidth: true
+        wrapMode: Text.WordWrap
+        color: root.studio && root.studio.gpu.restartNeeded ? Theme.warning : Theme.textTertiary
+        font.pixelSize: Theme.fontCaption
+        text: root.studio && root.studio.gpu.restartNeeded ? "Restart GetUp to render on " + (root.studio.gpu.choices.find(c => c.value === root.studio.gpu.saved) || { label: "the new adapter" }).label + "."
+            : "GetUp renders on " + (root.studio ? root.studio.gpu.activeName : "") + ". Game capture only works when the game runs on the same GPU: on a laptop with two GPUs, pick the one the game uses, or set the game to the other in Windows graphics settings."
+    }
     Item { Layout.fillHeight: true }
 }

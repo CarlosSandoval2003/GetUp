@@ -173,11 +173,12 @@ public:
 
 private:
 	struct SceneRec { SceneRef scene; std::string name; std::vector<Id> items; };
-	struct SourceRec { SourceRef source; std::string typeId; };
+	struct SourceRec { SourceRef source; std::string typeId; bool attached = false; }; // attached: has been in a scene (never drop a source still being set up)
 	struct FilterRec { SourceRef filter; Id parent; std::string typeId; };
 	struct ItemRec { Id scene, source; int64_t obsId = 0; };
 	struct Command {
 		std::function<Status()> undo, redo;
+		Id source; // set when undo/redo can re-attach this source: it must stay alive while the command is in the history
 	};
 
 	obs_sceneitem_t *itemPtr(const Id &item) const;
@@ -189,6 +190,7 @@ private:
 	void syncItems(const Id &scene); // rebuild item records of a scene after libobs-side copy
 	ItemInfo describe(const Id &itemId) const;
 	void push(Command c);
+	void dropOrphans(); // frees attached sources that no scene uses and no history entry can bring back (a camera would stay open otherwise)
 	void clearAll();
 	Status err(const char *code, std::string msg) const;
 
