@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Window
+import QtQuick.Dialogs
 import GetUp
 
 Window {
@@ -21,6 +22,15 @@ Window {
     property var studio: null
     // Right panel: the source list (with the add-source flow) or the inspector of the selected source.
     property string rightTab: "sources"
+    FileDialog {
+        id: sourceFile
+        property string kind: "image"
+        title: kind === "image" ? "Choose an image" : "Choose a video or audio file"
+        nameFilters: kind === "image" ? ["Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tga *.jxr)", "All files (*)"]
+                                      : ["Media (*.mp4 *.mkv *.mov *.avi *.webm *.flv *.ts *.mp3 *.wav *.ogg *.aac *.flac)", "All files (*)"]
+        onAccepted: win.studio.addFileSource(kind, selectedFile.toString())
+    }
+    property bool renamingScene: false // the scene buttons give way to a name field for the on-air scene
     property bool managingLibrary: false // the scenes column shows collections/profiles instead of the scene list
     property string outputTab: "stream" // which output the Output tab edits: stream | record | video
     function clock(sec) {
@@ -28,6 +38,11 @@ Window {
         return p(Math.floor(s / 3600)) + ":" + p(Math.floor(s / 60) % 60) + ":" + p(s % 60)
     }
 
+    // The scene the lists and the preview edit: the one on air, or Preview in Studio Mode.
+    function onAirScene() {
+        if (studio) for (const s of studio.scenes) if (s.editing) return s
+        return null
+    }
     function toggleRecording() {
         if (!studio || !studio.engineReady) return
         const st = studio.recording.state
@@ -38,6 +53,13 @@ Window {
     // a stray key must never start a broadcast.
     Shortcut { objectName: "shortcutUndo"; sequences: [StandardKey.Undo]; enabled: win.studio !== null && win.studio.canUndo; onActivated: win.studio.undo() }
     Shortcut { objectName: "shortcutRedo"; sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: win.studio !== null && win.studio.canRedo; onActivated: win.studio.redo() }
+    function toggleReplay() {
+        if (!studio) return
+        const st = studio.replay.state
+        if (st === "idle") studio.startReplay()
+        else if (st !== "stopping") studio.stopReplay()
+    }
+    Shortcut { objectName: "shortcutSaveReplay"; sequence: "Ctrl+Shift+S"; enabled: win.studio !== null && win.studio.replay.state === "buffering"; onActivated: win.studio.saveReplay() }
     Shortcut { objectName: "shortcutRecord"; sequence: "Ctrl+Shift+R"; enabled: win.studio !== null; onActivated: win.toggleRecording() }
 
     RowLayout {
@@ -100,12 +122,16 @@ Window {
                         width: sceneList.width
                         height: Theme.controlHeight + Theme.space1
                         radius: Theme.radiusMd
-                        color: modelData.program ? Theme.surfaceSelected : sceneMouse.containsMouse ? Theme.surfaceRaised : "transparent"
+                        color: modelData.editing ? Theme.surfaceSelected : sceneMouse.containsMouse ? Theme.surfaceRaised : "transparent"
                         border.width: activeFocus ? 2 : 0
                         border.color: Theme.accent
                         activeFocusOnTab: true
                         Keys.onReturnPressed: win.studio.selectScene(modelData.id)
                         Keys.onSpacePressed: win.studio.selectScene(modelData.id)
+                        Keys.onPressed: (e) => {
+                            if (e.key === Qt.Key_F2) { win.studio.selectScene(modelData.id); win.renamingScene = true; e.accepted = true }
+                            else if ((e.modifiers & Qt.AltModifier) && (e.key === Qt.Key_Up || e.key === Qt.Key_Down)) { win.studio.moveScene(modelData.id, e.key === Qt.Key_Up ? -1 : 1); e.accepted = true }
+                        }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left
@@ -118,12 +144,12 @@ Window {
                         }
                         Text {
                             id: liveTag
-                            visible: modelData.program
+                            visible: modelData.program || modelData.preview
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.right: parent.right
                             anchors.margins: Theme.space2
-                            text: "On air"
-                            color: Theme.accent
+                            text: modelData.program ? "On air" : "Preview"
+                            color: modelData.program ? Theme.danger : Theme.accent
                             font.pixelSize: Theme.fontCaption
                         }
                         MouseArea {
@@ -133,8 +159,8 @@ Window {
                             onClicked: win.studio.selectScene(modelData.id)
                         }
                         Accessible.role: Accessible.RadioButton
-                        Accessible.name: modelData.name + (modelData.program ? ", on air" : "")
-                        Accessible.checked: modelData.program
+                        Accessible.name: modelData.name + (modelData.program ? ", on air" : modelData.preview ? ", in preview" : "")
+                        Accessible.checked: modelData.editing
                         Accessible.onPressAction: win.studio.selectScene(modelData.id)
                     }
                 }
@@ -151,22 +177,68 @@ Window {
                         Layout.fillWidth: true
                         text: "Copy"
                         enabled: win.studio && win.studio.scenes.length > 0
-                        onClicked: {
-                            for (const s of win.studio.scenes)
-                                if (s.program) win.studio.duplicateScene(s.id)
-                        }
+                        onClicked: win.studio.duplicateScene(win.onAirScene().id)
                     }
                     GButton {
                         Layout.fillWidth: true
                         text: "Delete"
                         enabled: win.studio && win.studio.scenes.length > 1
-                        onClicked: {
-                            // the program scene cannot be deleted: cut to the next one first, then delete the old one
-                            let cur = null, other = null
-                            for (const s of win.studio.scenes) { if (s.program) cur = s.id; else if (!other) other = s.id }
-                            if (cur && other) { win.studio.selectScene(other); win.studio.deleteScene(cur) }
-                        }
+                        onClicked: win.studio.deleteScene(win.onAirScene().id)
                     }
+                }
+                RowLayout {
+                    visible: !win.managingLibrary && !win.renamingScene
+                    Layout.fillWidth: true
+                    spacing: Theme.space1
+                    GButton {
+                        Layout.fillWidth: true
+                        text: "Rename"
+                        enabled: win.onAirScene() !== null
+                        onClicked: { win.renamingScene = true; sceneName.focusEntry() }
+                    }
+                    GButton {
+                        Layout.fillWidth: true
+                        text: "Up"
+                        Accessible.name: "Move scene up"
+                        enabled: win.onAirScene() !== null && win.studio.scenes.length > 1 && win.studio.scenes[0].id !== win.onAirScene().id
+                        onClicked: win.studio.moveScene(win.onAirScene().id, -1)
+                    }
+                    GButton {
+                        Layout.fillWidth: true
+                        text: "Down"
+                        Accessible.name: "Move scene down"
+                        enabled: win.onAirScene() !== null && win.studio.scenes.length > 1 && win.studio.scenes[win.studio.scenes.length - 1].id !== win.onAirScene().id
+                        onClicked: win.studio.moveScene(win.onAirScene().id, 1)
+                    }
+                }
+                RowLayout { // projectors: separate windows (F11 inside one toggles fullscreen)
+                    visible: !win.managingLibrary && !win.renamingScene
+                    Layout.fillWidth: true
+                    spacing: Theme.space1
+                    GButton {
+                        Layout.fillWidth: true
+                        text: "Show program"
+                        enabled: win.studio !== null && win.studio.engineReady
+                        Accessible.description: "Opens the program in its own window; F11 in that window toggles fullscreen"
+                        onClicked: win.studio.openProjector("")
+                    }
+                    GButton {
+                        Layout.fillWidth: true
+                        text: "Show scene"
+                        enabled: win.onAirScene() !== null
+                        Accessible.description: "Opens the selected scene in its own window; F11 in that window toggles fullscreen"
+                        onClicked: win.studio.openProjector(win.onAirScene().id)
+                    }
+                }
+                GField {
+                    id: sceneName
+                    visible: !win.managingLibrary && win.renamingScene
+                    Layout.fillWidth: true
+                    label: "Scene name"
+                    value: win.onAirScene() ? win.onAirScene().name : ""
+                    onCommitted: (v) => win.studio.renameScene(win.onAirScene().id, v)
+                    onFinished: win.renamingScene = false
+                    onVisibleChanged: if (visible) focusEntry()
                 }
             }
         }
@@ -202,35 +274,171 @@ Window {
                     GButton { text: "Dismiss"; onClicked: win.studio.dismissNotice() }
                 }
             }
-            Rectangle {
+            RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                radius: Theme.radiusLg
-                color: Theme.canvas
-                border.width: 1
-                border.color: Theme.borderSubtle
-                clip: true
+                spacing: Theme.space2
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 100 // equal shares with the program column
+                    spacing: Theme.space1
+                    Text {
+                        visible: win.studio !== null && win.studio.studioMode
+                        text: "Preview"
+                        color: Theme.accent
+                        font.pixelSize: Theme.fontCaption
+                        font.weight: Font.DemiBold
+                        Accessible.role: Accessible.Heading
+                        Accessible.name: "Preview: the scene being edited"
+                    }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    radius: Theme.radiusLg
+                    color: Theme.canvas
+                    border.width: 1
+                    border.color: Theme.borderSubtle
+                    clip: true
 
-                PreviewHost {
-                    id: preview
-                    objectName: "previewHost"
-                    // The native child window paints above QML, so it must be hidden for the error text below to show.
-                    visible: win.studio !== null && win.studio.engineReady
-                    anchors.fill: parent
-                    anchors.margins: 1
+                    PreviewHost {
+                        id: preview
+                        objectName: "previewHost"
+                        // The native child window paints above QML, so it must be hidden for the error text below to show.
+                        visible: win.studio !== null && win.studio.engineReady
+                        anchors.fill: parent
+                        anchors.margins: 1
+                    }
+                    Text {
+                        anchors.centerIn: parent
+                        visible: win.studio === null || !win.studio.engineReady
+                        width: parent.width - Theme.space6 * 2
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
+                        color: win.studio && win.studio.engineError.length > 0 ? Theme.danger : Theme.textSecondary
+                        font.pixelSize: Theme.fontBody
+                        text: win.studio === null ? "Engine not connected (development shell)"
+                                                  : win.studio.engineError.length > 0 ? "Engine unavailable: " + win.studio.engineError
+                                                                                      : "Starting engine..."
+                        Accessible.name: text
+                    }
                 }
-                Text {
-                    anchors.centerIn: parent
-                    visible: win.studio === null || !win.studio.engineReady
-                    width: parent.width - Theme.space6 * 2
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    color: win.studio && win.studio.engineError.length > 0 ? Theme.danger : Theme.textSecondary
-                    font.pixelSize: Theme.fontBody
-                    text: win.studio === null ? "Engine not connected (development shell)"
-                                              : win.studio.engineError.length > 0 ? "Engine unavailable: " + win.studio.engineError
-                                                                                  : "Starting engine..."
-                    Accessible.name: text
+
+                }
+                ColumnLayout {
+                    visible: win.studio !== null && win.studio.studioMode
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 100
+                    spacing: Theme.space1
+                    Text {
+                        text: "Program"
+                        color: Theme.danger
+                        font.pixelSize: Theme.fontCaption
+                        font.weight: Font.DemiBold
+                        Accessible.role: Accessible.Heading
+                        Accessible.name: "Program: what is on air"
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        radius: Theme.radiusLg
+                        color: Theme.canvas
+                        border.width: 1
+                        border.color: Theme.borderSubtle
+                        clip: true
+                        PreviewHost {
+                            objectName: "programHost"
+                            visible: win.studio !== null && win.studio.engineReady && win.studio.studioMode
+                            anchors.fill: parent
+                            anchors.margins: 1
+                        }
+                    }
+                }
+            }
+
+            RowLayout { // transitions and Studio Mode
+                Layout.fillWidth: true
+                spacing: Theme.space2
+                GButton {
+                    text: "Studio Mode"
+                    checkable: true
+                    checked: win.studio !== null && win.studio.studioMode
+                    primary: checked
+                    enabled: win.studio !== null && win.studio.engineReady
+                    Accessible.name: "Studio Mode"
+                    Accessible.checkable: true
+                    Accessible.checked: checked
+                    onClicked: win.studio.setStudioMode(!win.studio.studioMode)
+                }
+                GCombo {
+                    Layout.preferredWidth: 170
+                    Accessible.name: "Transition"
+                    enabled: win.studio !== null && win.studio.engineReady
+                    model: win.studio ? win.studio.transitionTypes.map(t => ({ label: t.name, value: t.id })) : []
+                    current: win.studio ? win.studio.transition.type : ""
+                    onPicked: (v) => win.studio.setTransition(v, -1)
+                }
+                GButton {
+                    id: transitionOptions
+                    visible: win.studio !== null && !win.studio.transition.cut
+                    text: "Options"
+                    Accessible.description: "Settings of this transition, such as direction or stinger file"
+                    onClicked: { transitionPopup.props = win.studio.transitionProperties(); transitionPopup.open() }
+                }
+                Popup {
+                    id: transitionPopup
+                    property var props: []
+                    parent: Overlay.overlay
+                    x: Math.round((parent.width - width) / 2)
+                    y: Math.round((parent.height - height) / 2)
+                    width: 340
+                    padding: Theme.space3
+                    modal: true
+                    focus: true
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                    background: Rectangle { radius: Theme.radiusLg; color: Theme.surfaceRaised; border.width: 1; border.color: Theme.borderSubtle }
+                    contentItem: ColumnLayout {
+                        spacing: Theme.space2
+                        Text { text: "Transition options"; color: Theme.textPrimary; font.pixelSize: Theme.fontBody; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading; Accessible.name: text }
+                        PropertyEditor {
+                            Layout.fillWidth: true
+                            emptyText: "This transition has no options."
+                            props: transitionPopup.props
+                            onEdited: (name, value) => { win.studio.setTransitionProperty(name, String(value)); transitionPopup.props = win.studio.transitionProperties() }
+                        }
+                        GButton { Layout.alignment: Qt.AlignRight; text: "Close"; onClicked: transitionPopup.close() }
+                    }
+                }
+                RowLayout {
+                    spacing: Theme.space1
+                    visible: win.studio !== null && !win.studio.transition.cut
+                    Text { text: "Duration"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption; Layout.alignment: Qt.AlignVCenter }
+                    SpinBox {
+                        id: durationBox
+                        from: 50; to: 20000; stepSize: 50; editable: true
+                        value: win.studio ? win.studio.transition.durationMs : 300
+                        Layout.preferredWidth: 110
+                        Accessible.name: "Transition duration in milliseconds"
+                        onValueModified: win.studio.setTransition("", value)
+                    }
+                    Text { text: "ms"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption; Layout.alignment: Qt.AlignVCenter }
+                }
+                Item { Layout.fillWidth: true }
+                GButton {
+                    readonly property string st: win.studio ? win.studio.virtualCam.state : "idle"
+                    enabled: win.studio !== null && win.studio.engineReady && st !== "stopping"
+                    primary: st === "running"
+                    text: st === "idle" ? "Start virtual camera" : "Stop virtual camera"
+                    Accessible.description: "Shows the program as a webcam called by its Windows name in Zoom, browsers and other programs"
+                    onClicked: st === "idle" ? win.studio.startVirtualCam() : win.studio.stopVirtualCam()
+                }
+                GButton {
+                    visible: win.studio !== null && win.studio.studioMode
+                    primary: true
+                    text: "Transition"
+                    Accessible.name: "Transition: send Preview to Program"
+                    onClicked: win.studio.transitionToProgram()
                 }
             }
 
@@ -277,6 +485,17 @@ Window {
                     Accessible.name: text
                 }
                 Text {
+                    readonly property var rb: win.studio ? win.studio.replay : ({ state: "idle" })
+                    visible: rb.state !== "idle"
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontControl
+                    font.weight: Font.DemiBold
+                    text: (rb.state === "buffering" ? "REPLAY ready" : rb.state === "starting" ? "Replay starting" : "Replay ending") +
+                          (rb.saving ? "  saving\u2026" : rb.saved > 0 ? "  saved " + rb.saved : "")
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                }
+                Text {
                     readonly property var str: win.studio ? win.studio.streaming : ({ state: "idle" })
                     visible: str.state !== "idle"
                     color: str.state === "live" ? Theme.danger : Theme.warning
@@ -287,6 +506,20 @@ Window {
                           (str.dropped > 0 ? "  dropped " + str.dropped : "")
                     Accessible.role: Accessible.StaticText
                     Accessible.name: text + " to " + str.host
+                }
+                GButton {
+                    readonly property string st: win.studio ? win.studio.replay.state : "idle"
+                    enabled: win.studio !== null && win.studio.engineReady && st !== "stopping"
+                    text: st === "idle" ? "Start replay" : "Stop replay"
+                    Accessible.description: "Keeps the last seconds of the program in memory so they can be saved"
+                    onClicked: win.toggleReplay()
+                }
+                GButton {
+                    visible: win.studio !== null && win.studio.replay.state !== "idle"
+                    enabled: win.studio !== null && win.studio.replay.state === "buffering" && !win.studio.replay.saving
+                    text: "Save replay"
+                    Accessible.description: "Shortcut Ctrl+Shift+S"
+                    onClicked: win.studio.saveReplay()
                 }
                 GButton {
                     readonly property string st: win.studio ? win.studio.streaming.state : "idle"
@@ -407,6 +640,7 @@ Window {
                     studio: win.studio
                 }
                 Inspector {
+                    objectName: "inspector"
                     visible: win.rightTab === "inspector"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -461,19 +695,21 @@ Window {
                                 color: modelData.visible ? Theme.textPrimary : Theme.textTertiary
                                 font.pixelSize: Theme.fontBody
                             }
-                            GButton { text: "\u2191"; Accessible.name: "Move " + modelData.name + " up"; onClicked: win.studio.moveItem(modelData.id, 1) }
-                            GButton { text: "\u2193"; Accessible.name: "Move " + modelData.name + " down"; onClicked: win.studio.moveItem(modelData.id, -1) }
+                            GButton { compact: true; text: "\u2191"; Accessible.name: "Move " + modelData.name + " up"; onClicked: win.studio.moveItem(modelData.id, 1) }
+                            GButton { compact: true; text: "\u2193"; Accessible.name: "Move " + modelData.name + " down"; onClicked: win.studio.moveItem(modelData.id, -1) }
                             GButton {
+                                compact: true
                                 text: modelData.visible ? "Hide" : "Show"
                                 Accessible.name: (modelData.visible ? "Hide " : "Show ") + modelData.name
                                 onClicked: win.studio.setVisible(modelData.id, !modelData.visible)
                             }
                             GButton {
+                                compact: true
                                 text: modelData.locked ? "Unlock" : "Lock"
                                 Accessible.name: (modelData.locked ? "Unlock " : "Lock ") + modelData.name
                                 onClicked: win.studio.setLocked(modelData.id, !modelData.locked)
                             }
-                            GButton { text: "\u2715"; Accessible.name: "Remove " + modelData.name; onClicked: win.studio.removeItem(modelData.id) }
+                            GButton { compact: true; text: "\u2715"; Accessible.name: "Remove " + modelData.name; onClicked: win.studio.removeItem(modelData.id) }
                         }
                     }
                 }
@@ -493,7 +729,8 @@ Window {
                         delegate: GButton {
                             required property var modelData
                             readonly property bool picks: modelData.key === "display" || modelData.key === "window" || modelData.key === "video_device"
-                            readonly property bool offered: modelData.key === "color" || picks
+                            readonly property bool files: modelData.key === "image" || modelData.key === "media"
+                            readonly property bool offered: modelData.key === "color" || modelData.key === "text" || picks || files
                             text: modelData.key === "display" ? "Full screen" : modelData.key === "window" ? "Program window"
                                   : modelData.key === "video_device" ? "Camera" : modelData.label
                             enabled: modelData.available && offered
@@ -501,9 +738,12 @@ Window {
                             ToolTip.text: !modelData.available ? modelData.reason
                                          : !offered ? "Target selection for this source class is not implemented yet."
                                          : picks ? "Choose what to capture. It is captured live; GetUp's own window can appear inside a full-screen capture."
+                                         : files ? "Choose a file on this computer"
+                                         : modelData.key === "text" ? "Adds text; edit the words, font and colour in the Inspector"
                                          : "Adds a solid color"
                             onClicked: {
                                 if (picks) picker.open(modelData.key)
+                                else if (files) { sourceFile.kind = modelData.key; sourceFile.open() }
                                 else win.studio.addSource(modelData.key, modelData.label)
                             }
                         }

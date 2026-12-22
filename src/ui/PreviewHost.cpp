@@ -1,5 +1,6 @@
 #include "PreviewHost.h"
 
+#include <QMouseEvent>
 #include <QQuickWindow>
 
 PreviewHost::PreviewHost(QQuickItem *parent) : QQuickItem(parent)
@@ -14,6 +15,37 @@ quintptr PreviewHost::nativeHandle() const { return child_ ? quintptr(child_->wi
 QSize PreviewHost::physicalSize() const
 {
 	return child_ ? child_->size() * child_->devicePixelRatio() : QSize();
+}
+
+qreal PreviewHost::pixelRatio() const { return child_ ? child_->devicePixelRatio() : 1.0; }
+
+void PreviewHost::setPointerCursor(Qt::CursorShape shape)
+{
+	if (child_)
+		child_->setCursor(shape);
+}
+
+bool PreviewHost::eventFilter(QObject *watched, QEvent *event)
+{
+	if (watched != child_)
+		return QQuickItem::eventFilter(watched, event);
+	switch (event->type()) {
+	case QEvent::MouseButtonPress:
+	case QEvent::MouseMove:
+	case QEvent::MouseButtonRelease: {
+		auto *e = static_cast<QMouseEvent *>(event);
+		const qreal r = child_->devicePixelRatio();
+		const QPointF p = e->position() * r;
+		const int mods = int(e->modifiers());
+		if (event->type() == QEvent::MouseMove)
+			emit pointerMoved(p.x(), p.y(), mods, e->buttons() & Qt::LeftButton);
+		else if (e->button() == Qt::LeftButton)
+			event->type() == QEvent::MouseButtonPress ? emit pointerPressed(p.x(), p.y(), mods) : emit pointerReleased(p.x(), p.y(), mods);
+		return true;
+	}
+	default:
+		return false;
+	}
 }
 
 void PreviewHost::itemChange(ItemChange change, const ItemChangeData &data)
@@ -38,8 +70,9 @@ void PreviewHost::attach(QQuickWindow *w)
 {
 	host_ = w;
 	child_ = new QWindow;
-	child_->setFlags(Qt::FramelessWindowHint);
+	child_->setFlags(Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus); // pointer only: keyboard shortcuts stay with the main window
 	child_->setParent(w); // native child HWND of the Qt Quick window
+	child_->installEventFilter(this); // pointer input for the editing overlay
 	child_->create();
 	// Parents can move without this item's own geometry changing (scrolling, layout): re-sync each frame.
 	connect(w, &QQuickWindow::afterAnimating, this, &PreviewHost::sync);

@@ -3,6 +3,9 @@
 #include "ObsRuntime.h"
 #include "Preview.h"
 #include "Recorder.h"
+#include "ReplayBuffer.h"
+#include "Projector.h"
+#include "VirtualCam.h"
 #include "Storage.h"
 #include "Streamer.h"
 #include "Vault.h"
@@ -11,6 +14,7 @@
 #include <QDir>
 #include <QLockFile>
 #include <QObject>
+#include <QPointer>
 #include <QTimer>
 #include <QVariantList>
 #include <QStringList>
@@ -19,6 +23,9 @@
 #include <memory>
 
 class PreviewHost;
+
+// {id, name, locked, sizeKnown, sourceWidth/Height, x, y, width, height, rotation, flipX/Y, crop*} of an item, canvas pixels.
+QVariantMap selectionMap(const getup::obs::ItemInfo &item, const getup::obs::SourceInfo &source);
 
 // Typed adapter between the engine and QML (PLAN 2.2 AppController). Runs on the Qt main thread,
 // which is the engine's single owner thread for now. QML sees only DTO snapshots (ids, names,
@@ -33,8 +40,14 @@ class StudioController : public QObject {
 	Q_PROPERTY(QVariantList items READ items NOTIFY stateChanged)
 	// Selected item of the on-air scene as {id, name, locked, sizeKnown, x, y, width, height, rotation,
 	// cropLeft/Top/Right/Bottom}; empty map when nothing is selected. Size is in canvas pixels (after crop).
-	Q_PROPERTY(QVariantMap selection READ selection NOTIFY stateChanged)
+	Q_PROPERTY(QVariantMap selection READ selection NOTIFY selectionChanged)
 	Q_PROPERTY(QVariantList sourceKinds READ sourceKinds NOTIFY stateChanged)
+	// Transitions and Studio Mode. transition = {type, durationMs, cut (bool: duration does not apply)}; transitionTypes =
+	// [{id, name}]. In Studio Mode a click on a scene puts it in Preview (not on air) and everything is edited there; the
+	// Transition button sends Preview to Program with the transition and swaps them. scenes[] carry `preview` next to `program`.
+	Q_PROPERTY(QVariantMap transition READ transition NOTIFY stateChanged)
+	Q_PROPERTY(QVariantList transitionTypes READ transitionTypes NOTIFY stateChanged)
+	Q_PROPERTY(bool studioMode READ studioMode NOTIFY stateChanged)
 	Q_PROPERTY(bool canUndo READ canUndo NOTIFY stateChanged)
 	Q_PROPERTY(bool canRedo READ canRedo NOTIFY stateChanged)
 	Q_PROPERTY(bool previewActive READ previewActive NOTIFY stateChanged)
@@ -44,6 +57,12 @@ class StudioController : public QObject {
 	// audioEncoder, videoBitrate, audioBitrate}.
 	Q_PROPERTY(QVariantMap recording READ recording NOTIFY recordingChanged)
 	Q_PROPERTY(QVariantMap recordingSettings READ recordingSettings NOTIFY recordingChanged)
+	// Replay buffer: keeps the last recordingSettings.replaySeconds of what is on air in memory; saveReplay() writes them to a
+	// file in the recording folder. replay = {state: idle|starting|buffering|stopping, saved, saving, lastSaved, error}.
+	Q_PROPERTY(QVariantMap replay READ replay NOTIFY replayChanged)
+	// Virtual camera: the program as a webcam for other programs. virtualCam = {state: idle|running|stopping, installed, error}.
+	// `installed` is false until the DirectShow filter is registered once as administrator (virtualcam-install.bat in the runtime).
+	Q_PROPERTY(QVariantMap virtualCam READ virtualCam NOTIFY virtualCamChanged)
 	// Not CONSTANT: QML gets `studio` before start() fills them, and a constant property never notifies.
 	// Streaming to one RTMP(S) server. streaming = {state: idle|connecting|live|reconnecting|stopping, seconds, bytes, kbps,
 	// frames, dropped, congestion, reconnects, error, host}; streamSettings = {service, server, hasKey, videoEncoder,
@@ -66,6 +85,7 @@ class StudioController : public QObject {
 	Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
 	Q_PROPERTY(QString dataFolder READ dataFolder CONSTANT)
 	Q_PROPERTY(QVariantList videoEncoders READ videoEncoders NOTIFY recordingChanged)
+	Q_PROPERTY(QVariantList containers READ containers CONSTANT) // recording formats: [{key, label, multiTrack}]
 	Q_PROPERTY(QVariantList audioEncoders READ audioEncoders NOTIFY recordingChanged)
 	// Global audio inputs (desktop, microphone). audioKeys is fixed after start(); audio = {key: {label, deviceId,
 	// state: off|present|missing, muted, volumeDb (<= -60 means -inf)}} is a map so a fader drag never rebuilds delegates. audioLevels = {key: {magL, magR, peakL, peakR, channels,
@@ -81,6 +101,22 @@ public:
 	// Starts the engine from the staged runtime next to the executable. False = engineError() says why.
 	bool start();
 	void attachPreview(PreviewHost *host);
+	void attachProgram(PreviewHost *host); // second display, shown in Studio Mode: always the program (what is on air)
+	QVariantMap transition() const { return transition_; }
+	QVariantList transitionTypes() const { return transitionTypes_; }
+	bool studioMode() const { return studioMode_; }
+	Q_INVOKABLE void setStudioMode(bool on);
+	Q_INVOKABLE void setTransition(const QString &typeId, int durationMs); // "" / -1 keep the current value
+	Q_INVOKABLE void transitionToProgram();
+	// Settings of the current transition type (swipe direction, stinger file, fade colour...): same property editor as sources.
+	Q_INVOKABLE QVariantList transitionProperties();
+	Q_INVOKABLE void setTransitionProperty(const QString &name, const QString &value); // Studio Mode: Preview -> Program with the transition, then swap
+	// Pointer input on the native preview (device pixels of the surface, Qt::KeyboardModifiers as int): click selects the topmost
+	// item under the pointer, drag moves it, a handle of the selected unrotated item resizes it (corners keep the aspect ratio,
+	// Shift frees it), Ctrl turns snapping off. One undo step per gesture. Public so the self-test can drive it.
+	void previewPress(double x, double y, int modifiers);
+	void previewMove(double x, double y, int modifiers, bool pressed);
+	void previewRelease(double x, double y, int modifiers);
 
 	bool engineReady() const { return studio_ != nullptr; }
 	QString engineError() const { return engineError_; }
@@ -90,6 +126,8 @@ public:
 	QVariantMap selection() const { return selection_; }
 	QVariantMap recording() const { return recording_; }
 	QVariantMap recordingSettings() const { return recSettings_; }
+	QVariantMap replay() const { return replay_; }
+	QVariantMap virtualCam() const { return vcam_; }
 	QVariantMap videoSettings() const { return videoSettings_; }
 	QVariantList videoFpsChoices() const;
 	QVariantList collections() const { return collectionList_; }
@@ -101,6 +139,13 @@ public:
 	QStringList streamServices() const { return streamServices_; }
 	QVariantList streamServers() const { return streamServers_; }
 	QVariantList videoEncoders() const { return videoEncoders_; }
+	QVariantList containers() const
+	{
+		QVariantList l;
+		for (const auto &c : getup::obs::containers())
+			l.append(QVariantMap{{"key", c.key}, {"label", c.label}, {"multiTrack", c.multiTrack}});
+		return l;
+	}
 	QVariantList audioEncoders() const { return audioEncoders_; }
 	QVariantList sourceKinds() const { return kinds_; }
 	QStringList audioKeys() const { return audioKeys_; }
@@ -117,7 +162,12 @@ public:
 	Q_INVOKABLE void selectScene(const QString &id);
 	Q_INVOKABLE void duplicateScene(const QString &id);
 	Q_INVOKABLE void deleteScene(const QString &id);
-	Q_INVOKABLE void addSource(const QString &kindKey, const QString &name); // classes without a target (color)
+	Q_INVOKABLE void renameScene(const QString &id, const QString &name);
+	Q_INVOKABLE void moveScene(const QString &id, int direction); // -1 earlier, +1 later in the list
+	// how: flipH | flipV | fit | stretch | center | centerH | centerV. One undo step; the reason is in `message` when refused.
+	Q_INVOKABLE void arrange(const QString &itemId, const QString &how);
+	Q_INVOKABLE void addSource(const QString &kindKey, const QString &name); // classes without a target (color, text)
+	Q_INVOKABLE void addFileSource(const QString &kindKey, const QString &fileUrl); // image | media, from a local file (path or file: URL)
 	// Current targets of a capture class (display / window / video_device) as [{label, value}]; placeholders
 	// removed. Synchronous on the owner thread: DirectShow can take a moment.
 	Q_INVOKABLE QVariantList targets(const QString &kindKey);
@@ -135,17 +185,41 @@ public:
 	// Editable settings of the item's source as [{name,label,description,type,visible,enabled,min,max,step,
 	// value,editableList,choices:[{label,value,disabled,placeholder}]}]. Queries the module: may be slow for devices.
 	Q_INVOKABLE QVariantList properties(const QString &itemId);
+	// Filters of the source behind an item, in application order (first = applied first). Filters belong to the source:
+	// every scene that shows it gets them. Their settings use the same property editor.
+	Q_INVOKABLE QVariantList filters(const QString &itemId);
+	Q_INVOKABLE QVariantList filterTypes(const QString &itemId);
+	Q_INVOKABLE void addFilter(const QString &itemId, const QString &typeId, const QString &name);
+	Q_INVOKABLE void removeFilter(const QString &filterId);
+	Q_INVOKABLE void moveFilter(const QString &filterId, int direction); // -1 = applied earlier, +1 = later
+	Q_INVOKABLE void setFilterEnabled(const QString &filterId, bool on);
+	Q_INVOKABLE void renameFilter(const QString &filterId, const QString &name);
+	Q_INVOKABLE QVariantList filterProperties(const QString &filterId);
+	Q_INVOKABLE void setFilterProperty(const QString &filterId, const QString &name, const QString &value);
 	Q_INVOKABLE void setSourceProperty(const QString &itemId, const QString &name, const QString &value);
 	// Devices the module lists now for a strip, as [{label, value}] ("default" first). Also refreshes the missing-device state.
 	Q_INVOKABLE QVariantList audioDevices(const QString &key);
 	Q_INVOKABLE void setAudioDevice(const QString &key, const QString &deviceId); // "" = off: nothing is captured
 	Q_INVOKABLE void setAudioMuted(const QString &key, bool muted);
 	Q_INVOKABLE void setAudioVolume(const QString &key, double db);
+	Q_INVOKABLE void setAudioTracks(const QString &key, int mask); // bit i = mixed into recording track i+1 (1-63)
 	Q_INVOKABLE void restartAudio(const QString &key); // manual retry: reopens the device
 	Q_INVOKABLE void startRecording(); // records the on-air scene with recordingSettings
 	Q_INVOKABLE void stopRecording();
-	// key: directory | filenameFormat | container | videoEncoder | audioEncoder | videoBitrate | audioBitrate.
-	// Refused while recording (the running output keeps its own settings).
+	// Projectors: a separate window showing the program (sceneId empty) or one scene, windowed or fullscreen (F11 / Esc in the
+	// window). One window per target; opening it again brings it forward. Windows of a deleted scene close by themselves.
+	Q_INVOKABLE void openProjector(const QString &sceneId, bool fullscreen = false);
+	Q_INVOKABLE void closeProjectors();
+	Q_PROPERTY(int projectorCount READ projectorCount NOTIFY projectorsChanged)
+	int projectorCount() const { return int(projectors_.size()); }
+	Q_INVOKABLE quint64 projectorDraws(const QString &sceneId) const; // frames drawn by that window's display (tests, diagnostics)
+	Q_INVOKABLE void startVirtualCam();
+	Q_INVOKABLE void stopVirtualCam();
+	Q_INVOKABLE void startReplay();
+	Q_INVOKABLE void saveReplay();
+	Q_INVOKABLE void stopReplay();
+	// key: directory | filenameFormat | container | videoEncoder | audioEncoder | videoBitrate | audioBitrate | tracks | replaySeconds.
+	// Refused while recording or buffering (the running output keeps its own settings).
 	Q_INVOKABLE void setRecordingSetting(const QString &key, const QVariant &value);
 	Q_INVOKABLE void startStreaming(); // deliberate: only ever called from the Go live button
 	Q_INVOKABLE void stopStreaming();
@@ -172,7 +246,11 @@ public:
 
 signals:
 	void stateChanged();
+	void selectionChanged(); // also emitted by stateChanged's refresh; alone while a drag moves the item
 	void recordingChanged();
+	void replayChanged();
+	void virtualCamChanged();
+	void projectorsChanged();
 	void libraryChanged();
 	void videoChanged();
 	void noticeChanged();
@@ -184,14 +262,43 @@ signals:
 private:
 	void report(const getup::obs::Status &s);
 	void refresh();
+	// preview editing (StudioPreviewEdit.cpp)
+	struct Drag {
+		bool active = false, moved = false;
+		getup::obs::Id item;
+		getup::obs::ItemTransform start;
+		getup::Rect startBox;
+		getup::Handle handle = getup::Handle::None; // None = move the item
+		getup::Point startPoint;
+		int cropW = 0, cropH = 0; // source size minus crop: what the scale multiplies
+		getup::SnapTargets targets;
+	} drag_;
+	QVariantList propertyList(const getup::obs::Id &sourceId);
+	getup::obs::Id editScene() const; // what the lists, the inspector and the preview edit: Preview in Studio Mode, else Program
+	void syncDisplays();              // bind the edit display to the right scene (or the program) after any change
+	void attachDisplay(PreviewHost *host, std::unique_ptr<getup::obs::Preview> &slot, bool edit);
+	bool studioMode_ = false;
+	QVariantMap transition_;
+	QVariantList transitionTypes_;
+	void updateOverlay(const std::vector<getup::Guide> *guides = nullptr);
+	std::vector<getup::Guide> guides_;
+	void beginDrag(const getup::obs::ItemInfo &item, getup::Handle handle, getup::Point at);
+	void applyDrag(getup::Point at, int modifiers);
+	QPointer<PreviewHost> previewHost_;
 
 	std::unique_ptr<getup::obs::ObsRuntime> runtime_;
 	std::unique_ptr<getup::obs::Studio> studio_;
 	std::unique_ptr<getup::obs::AudioMixer> mixer_;  // after the studio, before the runtime
 	std::unique_ptr<getup::obs::Recorder> recorder_; // finalizes an active file before the studio and runtime go
+	std::unique_ptr<getup::obs::ReplayBuffer> replayBuffer_; // same rule as recorder_
+	std::unique_ptr<getup::obs::VirtualCam> virtualCam_; // same rule as recorder_
 	std::unique_ptr<getup::obs::Streamer> streamer_; // stops the stream before the recorder, studio and runtime go
+	std::unique_ptr<getup::obs::Preview> programPreview_; // Studio Mode's program display (declared after studio_: destroyed first)
+	std::vector<std::unique_ptr<Projector>> projectors_; // destroyed first: their displays go before studio_ and runtime_
 	std::unique_ptr<getup::obs::Preview> preview_; // destroyed before recorder_, studio_ and runtime_ (declared after them)
 	void pollRecording();
+	void pollReplay();
+	void pollVirtualCam();
 	void pollStream();
 	getup::obs::Status applyRecordingSetting(const QString &key, const QVariant &value); // validation + state, no report/emit
 	getup::obs::Status applyVideo(const QVariantMap &next);
@@ -220,7 +327,7 @@ private:
 	QStringList audioKeys_;
 	QVariantMap levels_;
 	QString audioError_;
-	QTimer recTimer_, streamTimer_, saveTimer_;
+	QTimer recTimer_, replayTimer_, vcamTimer_, streamTimer_, saveTimer_;
 	QString dataDir_, activeCollection_, activeProfile_, notice_;
 	QVariantList collectionList_, profileList_;
 	QVariantMap videoSettings_{{"width", 1920}, {"height", 1080}, {"fps", "60"}};
@@ -232,7 +339,8 @@ private:
 	QStringList streamServices_;
 	QVariantList streamServers_;
 	QString streamService_, streamServer_, customServer_, streamKey_;
-	QVariantMap recording_, recSettings_;
+	QVariantMap vcam_{{"state", "idle"}, {"installed", false}, {"error", ""}};
+	QVariantMap recording_, recSettings_, replay_{{"state", "idle"}};
 	QVariantList videoEncoders_, audioEncoders_;
 	// The on-air item with this id (and its source), or false. Selection and edits only ever address the on-air scene.
 	bool findItem(const getup::obs::Id &id, getup::obs::ItemInfo &item, getup::obs::SourceInfo &source) const;

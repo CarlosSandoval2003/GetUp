@@ -97,7 +97,7 @@ Result<std::vector<PropertyDesc>> describeProperties(const Studio &studio, const
 			d.value = numToString(obs_data_get_double(settings.get(), d.name.c_str()));
 			break;
 		case OBS_PROPERTY_TEXT:
-			d.type = PropType::Text;
+			d.type = obs_property_text_type(p) == OBS_TEXT_INFO ? PropType::Info : PropType::Text; // Info: a note, not a field
 			d.value = obs_data_get_string(settings.get(), d.name.c_str());
 			break;
 		case OBS_PROPERTY_PATH:
@@ -105,9 +105,19 @@ Result<std::vector<PropertyDesc>> describeProperties(const Studio &studio, const
 			d.value = obs_data_get_string(settings.get(), d.name.c_str());
 			break;
 		case OBS_PROPERTY_COLOR:
-		case OBS_PROPERTY_COLOR_ALPHA: d.type = PropType::Color; break;
+		case OBS_PROPERTY_COLOR_ALPHA:
+			d.type = PropType::Color;
+			d.alpha = obs_property_get_type(p) == OBS_PROPERTY_COLOR_ALPHA;
+			d.value = std::to_string(static_cast<uint32_t>(obs_data_get_int(settings.get(), d.name.c_str())));
+			break;
 		case OBS_PROPERTY_BUTTON: d.type = PropType::Button; break;
-		case OBS_PROPERTY_FONT: d.type = PropType::Font; break;
+		case OBS_PROPERTY_FONT: {
+			d.type = PropType::Font;
+			DataRef f(obs_data_get_obj(settings.get(), d.name.c_str()));
+			if (f)
+				d.value = obs_data_get_json(f.get());
+			break;
+		}
 		case OBS_PROPERTY_EDITABLE_LIST: d.type = PropType::EditableList; break;
 		case OBS_PROPERTY_FRAME_RATE: d.type = PropType::FrameRate; break;
 		case OBS_PROPERTY_GROUP: d.type = PropType::Group; break;
@@ -248,6 +258,32 @@ Status setProperty(Studio &studio, const Id &source, const std::string &name, co
 		case OBS_COMBO_FORMAT_BOOL: obs_data_set_bool(d, n, value == "true"); break;
 		default: obs_data_set_string(d, n, value.c_str());
 		}
+		break;
+	}
+	case OBS_PROPERTY_COLOR:
+	case OBS_PROPERTY_COLOR_ALPHA: {
+		long long v = 0;
+		if (!parseInt(v) || v < 0 || v > 0xFFFFFFFFll)
+			return fail("config_invalid", "Enter a colour as 0xAABBGGRR.");
+		if (obs_property_get_type(p) == OBS_PROPERTY_COLOR)
+			v |= 0xFF000000ll; // no alpha channel on this property: always opaque
+		obs_data_set_int(d, n, v);
+		break;
+	}
+	case OBS_PROPERTY_FONT: {
+		DataRef f(obs_data_create_from_json(value.c_str()));
+		const std::string face = f ? obs_data_get_string(f.get(), "face") : "";
+		const long long size = f ? obs_data_get_int(f.get(), "size") : 0;
+		const long long flags = f ? obs_data_get_int(f.get(), "flags") : -1;
+		if (face.empty() || size < 1 || size > 2000 || flags < 0 || flags > 15)
+			return fail("config_invalid", "A font needs a name, a size from 1 to 2000 and valid style flags.");
+		DataRef clean(obs_data_create()); // only the known keys: nothing else reaches the module
+		obs_data_set_string(clean.get(), "face", face.c_str());
+		obs_data_set_int(clean.get(), "size", size);
+		obs_data_set_int(clean.get(), "flags", flags);
+		const char *style = obs_data_get_string(f.get(), "style");
+		obs_data_set_string(clean.get(), "style", style ? style : "");
+		obs_data_set_obj(d, n, clean.get());
 		break;
 	}
 	default:

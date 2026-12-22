@@ -1,4 +1,4 @@
-qt_add_executable(GetUp main.cpp StudioController.cpp StudioPersistence.cpp StudioController.h)
+qt_add_executable(GetUp main.cpp StudioController.cpp StudioPersistence.cpp StudioPreviewEdit.cpp Projector.cpp Projector.h StudioController.h)
 target_link_libraries(GetUp PRIVATE Qt6::Quick Qt6::QuickControls2 getup_ui getup_uiplugin getup_obs getup_storage getup_warnings)
 
 # obs.dll must sit next to the exe, so the app runs from the staged runtime root (like the probe and tests).

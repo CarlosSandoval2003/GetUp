@@ -14,12 +14,17 @@ Flickable {
     readonly property string itemId: sel.id !== undefined ? sel.id : ""
     readonly property bool locked: sel.locked === true
     property var props: []
+    property var filterList: []
+    property string openFilter: ""
+
+    function reloadFilters() { filterList = itemId !== "" && studio ? studio.filters(itemId) : [] }
+    function filterOp(fn) { fn(); reloadFilters() }
 
     function reload() { props = itemId !== "" && studio ? studio.properties(itemId) : [] }
     function geo(key, v) { const g = {}; g[key] = v; studio.setGeometry(itemId, g) }
     function setProp(name, v) { studio.setSourceProperty(itemId, name, String(v)); reload() }
-    onItemIdChanged: reload()
-    onVisibleChanged: if (visible) reload()
+    onItemIdChanged: { openFilter = ""; reload(); reloadFilters() }
+    onVisibleChanged: if (visible) { reload(); reloadFilters() }
 
     clip: true
     contentWidth: width
@@ -119,6 +124,37 @@ Flickable {
         }
 
         Text {
+            text: "Arrange"
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontBody
+            font.weight: Font.DemiBold
+            Layout.topMargin: Theme.space1
+            Accessible.role: Accessible.Heading
+            Accessible.name: text
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 2
+            columnSpacing: Theme.space2
+            rowSpacing: Theme.space2
+            enabled: !root.locked && root.sel.sizeKnown === true
+            Repeater {
+                model: [
+                    { how: "flipH", label: "Flip horizontal" }, { how: "flipV", label: "Flip vertical" },
+                    { how: "fit", label: "Fit to screen" }, { how: "stretch", label: "Stretch to screen" },
+                    { how: "center", label: "Center" }, { how: "centerH", label: "Center horizontally" },
+                    { how: "centerV", label: "Center vertically" }
+                ]
+                delegate: GButton {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: modelData.label
+                    onClicked: root.studio.arrange(root.itemId, modelData.how)
+                }
+            }
+        }
+
+        Text {
             text: "Source settings"
             color: Theme.textPrimary
             font.pixelSize: Theme.fontBody
@@ -127,90 +163,104 @@ Flickable {
             Accessible.role: Accessible.Heading
             Accessible.name: text
         }
+        PropertyEditor {
+            Layout.fillWidth: true
+            props: root.props
+            onEdited: (name, value) => root.setProp(name, value)
+        }
+
         Text {
-            visible: root.props.length === 0
+            text: "Filters"
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontBody
+            font.weight: Font.DemiBold
+            Layout.topMargin: Theme.space2
+            Accessible.role: Accessible.Heading
+            Accessible.name: text
+        }
+        Text {
+            visible: root.filterList.length === 0
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             color: Theme.textSecondary
             font.pixelSize: Theme.fontCaption
-            text: "This source has no settings."
+            text: "No filters. They apply to this source in every scene, from the top down."
         }
         Repeater {
-            model: root.props.filter(p => p.visible && p.type !== "button" && p.type !== "group")
+            model: root.filterList
             delegate: ColumnLayout {
-                id: row
+                id: frow
                 required property var modelData
+                required property int index
+                readonly property bool open: root.openFilter === modelData.id
                 Layout.fillWidth: true
                 spacing: Theme.space1
-                readonly property string t: modelData.type
-
-                CheckBox {
-                    id: check
-                    visible: row.t === "bool"
+                Rectangle {
                     Layout.fillWidth: true
-                    enabled: row.modelData.enabled
-                    checked: row.modelData.value === "true"
-                    text: row.modelData.label
-                    font.pixelSize: Theme.fontControl
-                    onToggled: root.setProp(row.modelData.name, checked)
-                    indicator: Rectangle {
-                        x: 0
-                        y: (check.height - height) / 2
-                        implicitWidth: 18
-                        implicitHeight: 18
-                        radius: 4
-                        color: check.checked ? Theme.accent : Theme.canvas
-                        border.width: check.visualFocus ? 2 : 1
-                        border.color: check.visualFocus ? Theme.accent : Theme.borderSubtle
-                        Text { anchors.centerIn: parent; visible: check.checked; text: "\u2713"; color: Theme.accentOn; font.pixelSize: Theme.fontCaption; font.weight: Font.Bold }
-                    }
-                    contentItem: Text {
-                        leftPadding: check.indicator.width + Theme.space2
-                        text: check.text
-                        font: check.font
-                        wrapMode: Text.WordWrap
-                        verticalAlignment: Text.AlignVCenter
-                        color: check.enabled ? Theme.textPrimary : Theme.textTertiary
+                    implicitHeight: Theme.controlHeight + Theme.space2
+                    radius: Theme.radiusMd
+                    color: frow.open ? Theme.surfaceSelected : Theme.surfaceRaised
+                    border.width: toggle.activeFocus ? 2 : 0
+                    border.color: Theme.accent
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: Theme.space1
+                        spacing: Theme.space1
+                        Text {
+                            id: toggle
+                            Layout.fillWidth: true
+                            Layout.leftMargin: Theme.space1
+                            text: frow.modelData.name + (frow.modelData.audio ? "  \u00b7 audio" : "")
+                            elide: Text.ElideRight
+                            color: frow.modelData.enabled ? Theme.textPrimary : Theme.textTertiary
+                            font.pixelSize: Theme.fontBody
+                            activeFocusOnTab: true
+                            Keys.onReturnPressed: root.openFilter = frow.open ? "" : frow.modelData.id
+                            Keys.onSpacePressed: root.openFilter = frow.open ? "" : frow.modelData.id
+                            Accessible.role: Accessible.Button
+                            Accessible.name: frow.modelData.name + ", filter " + (frow.index + 1) + " of " + root.filterList.length
+                            Accessible.description: frow.open ? "Hides its settings" : "Shows its settings"
+                            MouseArea { anchors.fill: parent; onClicked: root.openFilter = frow.open ? "" : frow.modelData.id }
+                        }
+                        GButton { compact: true; text: "\u2191"; enabled: frow.index > 0; Accessible.name: "Apply " + frow.modelData.name + " earlier"; onClicked: root.filterOp(() => root.studio.moveFilter(frow.modelData.id, -1)) }
+                        GButton { compact: true; text: "\u2193"; enabled: frow.index < root.filterList.length - 1; Accessible.name: "Apply " + frow.modelData.name + " later"; onClicked: root.filterOp(() => root.studio.moveFilter(frow.modelData.id, 1)) }
+                        GButton {
+                            compact: true
+                            text: frow.modelData.enabled ? "On" : "Off"
+                            primary: frow.modelData.enabled
+                            Accessible.name: (frow.modelData.enabled ? "Turn off " : "Turn on ") + frow.modelData.name
+                            onClicked: root.filterOp(() => root.studio.setFilterEnabled(frow.modelData.id, !frow.modelData.enabled))
+                        }
+                        GButton { compact: true; text: "\u2715"; Accessible.name: "Remove filter " + frow.modelData.name; onClicked: root.filterOp(() => root.studio.removeFilter(frow.modelData.id)) }
                     }
                 }
                 GField {
-                    visible: row.t === "int" || row.t === "float" || row.t === "text" || row.t === "path"
+                    visible: frow.open
                     Layout.fillWidth: true
-                    enabled: row.modelData.enabled
-                    numeric: row.t === "int" || row.t === "float"
-                    decimals: row.t === "int" ? 0 : 3
-                    from: row.t === "int" || row.t === "float" ? row.modelData.min : -1e9
-                    to: row.t === "int" || row.t === "float" ? row.modelData.max : 1e9
-                    stepSize: row.modelData.step > 0 ? row.modelData.step : 1
-                    label: row.modelData.label
-                    value: row.t === "int" || row.t === "float" ? Number(row.modelData.value) : row.modelData.value
-                    onCommitted: (v) => root.setProp(row.modelData.name, v)
+                    label: "Filter name"
+                    value: frow.modelData.name
+                    onCommitted: (v) => root.filterOp(() => root.studio.renameFilter(frow.modelData.id, v))
                 }
-                Text {
-                    visible: row.t === "list"
-                    text: row.modelData.label
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.fontCaption
-                    elide: Text.ElideRight
+                PropertyEditor {
+                    visible: frow.open
                     Layout.fillWidth: true
+                    emptyText: "This filter has no settings."
+                    props: frow.open ? root.studio.filterProperties(frow.modelData.id) : []
+                    onEdited: (name, value) => { root.studio.setFilterProperty(frow.modelData.id, name, String(value)); props = root.studio.filterProperties(frow.modelData.id) }
                 }
-                GCombo {
-                    visible: row.t === "list"
-                    Layout.fillWidth: true
-                    enabled: row.modelData.enabled
-                    current: row.modelData.value
-                    model: row.modelData.choices.filter(c => !c.placeholder || c.value === row.modelData.value)
-                    Accessible.name: row.modelData.label
-                    onPicked: (v) => root.setProp(row.modelData.name, v)
-                }
-                Text {
-                    visible: row.t !== "bool" && row.t !== "int" && row.t !== "float" && row.t !== "text" && row.t !== "path" && row.t !== "list"
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    color: Theme.textTertiary
-                    font.pixelSize: Theme.fontCaption
-                    text: row.modelData.label + ": this kind of setting cannot be edited in GetUp yet."
-                }
+            }
+        }
+        Text { text: "Add filter"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption; Layout.topMargin: Theme.space1 }
+        GCombo {
+            Layout.fillWidth: true
+            Accessible.name: "Add filter"
+            current: ""
+            model: root.studio && root.itemId !== "" ? [{ label: "Choose a filter\u2026", value: "", disabled: true }].concat(root.studio.filterTypes(root.itemId).map(t => ({ label: t.name + (t.audio ? " (audio)" : ""), value: t.id }))) : []
+            onPicked: (v) => {
+                if (v === "") return
+                for (const t of root.studio.filterTypes(root.itemId))
+                    if (t.id === v) { root.studio.addFilter(root.itemId, v, t.name); break }
+                root.reloadFilters()
             }
         }
     }

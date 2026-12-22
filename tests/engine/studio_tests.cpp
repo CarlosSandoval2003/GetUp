@@ -220,6 +220,266 @@ int main()
 		CHECK_OK(studio.undo());
 		CHECK(findScene(studio.scenes(), *sa.value)->items.front().id == *iPatA.value, "order restored by undo");
 
+		// ---- E5: scene order, arrange (flip/fit/stretch/center) and live edits ----
+		{
+			auto sc = studio.createScene("Arrange");
+			auto box = studio.createSource("color_source_v3", "Box", R"({"color":4278190335,"width":400,"height":200})");
+			CHECK(sc && box, "E5 setup");
+			if (sc && box) {
+				auto it = studio.addItem(*sc.value, *box.value);
+				CHECK(static_cast<bool>(it), "E5 item");
+				const float cw = float(rt.config().width), ch = float(rt.config().height);
+				auto nearly = [](float a, float b) { return std::fabs(a - b) < 0.05f; };
+				// libobs rounds item positions to half a pixel (obs-scene.c nudge_abs_values): rotated items cannot be exact
+				auto half = [](float a, float b) { return std::fabs(a - b) <= 0.5f; };
+				auto get = [&] { return readItem(*sc.value, *it.value); };
+				auto box4 = [&] { const ItemInfo g = get(); return boundsOf(g.corners); };
+				auto place = [&](float x, float y, float s, float rot) {
+					ItemTransform p;
+					p.posX = x; p.posY = y; p.scaleX = p.scaleY = s; p.rotation = rot;
+					return studio.setTransform(*it.value, p);
+				};
+
+				// scene order: Up/Down/Top/Bottom, clamped at the ends, unknown id refused
+				auto order = [&] { std::vector<Id> v; for (const auto &s : studio.scenes()) v.push_back(s.id); return v; };
+				CHECK(order().back() == *sc.value, "new scene is last");
+				CHECK_OK(studio.moveScene(*sc.value, Move::Up));
+				CHECK(order()[order().size() - 2] == *sc.value, "scene moved up one");
+				CHECK_OK(studio.moveScene(*sc.value, Move::Top));
+				CHECK(order().front() == *sc.value, "scene moved to the top");
+				CHECK_OK(studio.moveScene(*sc.value, Move::Up)); // clamped, not an error
+				CHECK(order().front() == *sc.value, "clamped at the top");
+				CHECK_OK(studio.moveScene(*sc.value, Move::Bottom));
+				CHECK(order().back() == *sc.value, "scene moved to the bottom");
+				CHECK(studio.moveScene("bogus", Move::Up).error.code == "not_found", "unknown scene refused");
+
+				CHECK_OK(place(100, 50, 1, 0));
+				Rect r = box4();
+				CHECK(nearly(r.x, 100) && nearly(r.y, 50) && nearly(r.w, 400) && nearly(r.h, 200), "bounds of an unrotated item: %g,%g %gx%g", r.x, r.y, r.w, r.h);
+
+				// stretch and fit, then the same on a flipped item
+				CHECK_OK(studio.arrangeItem(*it.value, Arrange::Stretch));
+				r = box4();
+				CHECK(nearly(r.x, 0) && nearly(r.y, 0) && nearly(r.w, cw) && nearly(r.h, ch), "stretch covers the canvas: %g,%g %gx%g", r.x, r.y, r.w, r.h);
+				CHECK_OK(studio.undo());
+				CHECK(nearly(get().transform.posX, 100) && nearly(get().transform.scaleX, 1), "one undo reverts a stretch");
+				CHECK_OK(studio.arrangeItem(*it.value, Arrange::Fit));
+				r = box4();
+				const float fs = (std::min)(cw / 400, ch / 200);
+				CHECK(nearly(r.w, 400 * fs) && nearly(r.h, 200 * fs) && nearly(r.x + r.w / 2, cw / 2) && nearly(r.y + r.h / 2, ch / 2),
+				      "fit keeps the aspect and centers: %g,%g %gx%g", r.x, r.y, r.w, r.h);
+
+				CHECK_OK(place(100, 50, 1, 0));
+				CHECK_OK(studio.arrangeItem(*it.value, Arrange::FlipH));
+				r = box4();
+				CHECK(get().transform.scaleX < 0 && nearly(r.x, 100) && nearly(r.y, 50) && nearly(r.w, 400) && nearly(r.h, 200),
+				      "flip H keeps the picture in place: scaleX=%g %g,%g %gx%g", get().transform.scaleX, r.x, r.y, r.w, r.h);
+				CHECK_OK(studio.arrangeItem(*it.value, Arrange::Fit));
+				r = box4();
+				CHECK(get().transform.scaleX < 0 && nearly(r.w, 400 * fs) && nearly(r.x + r.w / 2, cw / 2), "fit of a flipped item stays flipped and centered");
+				CHECK_OK(studio.arrangeItem(*it.value, Arrange::Stretch));
+				r = box4();
+				CHECK(get().transform.scaleX < 0 && nearly(r.x, 0) && nearly(r.w, cw) && nearly(r.h, ch), "stretch of a flipped item covers the canvas: %g,%g %gx%g", r.x, r.y, r.w, r.h);
+				CHECK_OK(place(100, 50, 1, 0));
+				CHECK_OK(studio.arrangeItem(*it.value, Arrange::FlipH));
+				CHECK_OK(studio.arrangeItem(*it.value, Arrange::FlipH));
+				CHECK(get().transform.scaleX > 0 && nearly(get().transform.posX, 100) && nearly(get().transform.posY, 50), "two flips return to the start");
+				CHECK_OK(studio.arrangeItem(*it.value, Arrange::FlipV));
+				r = box4();
+				CHECK(get().transform.scaleY < 0 && nearly(r.x, 100) && nearly(r.y, 50) && nearly(r.h, 200), "flip V keeps the picture in place");
+
+				// centering, one axis at a time
+				CHECK_OK(place(10, 20, 1, 0));
+				CHECK_OK(studio.arrangeItem(*it.value, Arrange::CenterH));
+				r = box4();
+				CHECK(nearly(r.x + r.w / 2, cw / 2) && nearly(r.y, 20), "center horizontally only");
+				CHECK_OK(studio.arrangeItem(*it.value, Arrange::CenterV));
+				r = box4();
+				CHECK(nearly(r.x + r.w / 2, cw / 2) && nearly(r.y + r.h / 2, ch / 2), "then vertically");
+				// a rotated item keeps its rotation under flip and centering; fit/stretch reset it
+				CHECK_OK(place(300, 200, 1, 30));
+				const Point c0 = [&] { const ItemInfo g = get(); return Point{(g.corners[0].x + g.corners[3].x) / 2, (g.corners[0].y + g.corners[3].y) / 2}; }();
+				CHECK_OK(studio.arrangeItem(*it.value, Arrange::FlipH));
+				const Point c1 = [&] { const ItemInfo g = get(); return Point{(g.corners[0].x + g.corners[3].x) / 2, (g.corners[0].y + g.corners[3].y) / 2}; }();
+				CHECK(half(c0.x, c1.x) && half(c0.y, c1.y) && nearly(get().transform.rotation, 30), "flip of a rotated item keeps its center and angle: %g,%g -> %g,%g rot %g", c0.x, c0.y, c1.x, c1.y, get().transform.rotation);
+				CHECK_OK(studio.arrangeItem(*it.value, Arrange::Center));
+				r = box4();
+				CHECK(half(r.x + r.w / 2, cw / 2) && half(r.y + r.h / 2, ch / 2), "rotated item centers by its drawn box: %g,%g %gx%g", r.x, r.y, r.w, r.h);
+				CHECK_OK(studio.arrangeItem(*it.value, Arrange::Fit));
+				CHECK(nearly(get().transform.rotation, 0), "fit resets the rotation");
+
+				// refusals
+				CHECK_OK(studio.setLocked(*it.value, true));
+				CHECK(studio.arrangeItem(*it.value, Arrange::Fit).error.code == "item_locked", "locked item refuses arrange");
+				CHECK(studio.setTransformLive(*it.value, get().transform).error.code == "item_locked", "locked item refuses live edit");
+				CHECK_OK(studio.setLocked(*it.value, false));
+				CHECK(studio.arrangeItem("bogus", Arrange::Fit).error.code == "not_found", "unknown item");
+				auto win = studio.createSource("window_capture", "NoWindow");
+				if (win) {
+					auto wi = studio.addItem(*sc.value, *win.value);
+					bool noSize = true;
+					for (const auto &s : studio.sources())
+						if (s.id == *win.value)
+							noSize = s.width == 0 || s.height == 0;
+					if (wi && noSize)
+						CHECK(studio.arrangeItem(*wi.value, Arrange::Fit).error.code == "size_unknown", "arrange needs a known size");
+					if (wi)
+						CHECK_OK(studio.removeItem(*wi.value));
+				}
+
+				// a drag: many live edits, ONE undo step; an unchanged gesture records nothing
+				CHECK_OK(place(100, 100, 1, 0));
+				const ItemTransform start = get().transform;
+				for (int i = 1; i <= 20; ++i) {
+					ItemTransform d = start;
+					d.posX += float(i) * 5;
+					d.posY += float(i) * 2;
+					CHECK_OK(studio.setTransformLive(*it.value, d));
+				}
+				CHECK_OK(studio.commitTransform(*it.value, start));
+				CHECK(nearly(get().transform.posX, 200) && nearly(get().transform.posY, 140), "live edits apply");
+				CHECK_OK(studio.undo());
+				CHECK(nearly(get().transform.posX, 100) && nearly(get().transform.posY, 100), "one undo reverts the whole drag");
+				CHECK_OK(studio.redo());
+				CHECK(nearly(get().transform.posX, 200), "redo reapplies the drag");
+				const ItemTransform here = get().transform;
+				CHECK_OK(studio.commitTransform(*it.value, here)); // nothing moved: no history entry
+				CHECK_OK(studio.undo());
+				CHECK(nearly(get().transform.posX, 100), "an unchanged gesture left no entry: the next undo is the drag");
+				CHECK_OK(studio.deleteScene(*sc.value));
+				CHECK_OK(studio.deleteSource(*box.value));
+				if (win)
+					CHECK_OK(studio.deleteSource(*win.value));
+			}
+		}
+
+		// ---- E6: transition settings and the preview scene (Studio Mode, engine side) ----
+		{
+			CHECK(studio.transitionType() == kCutTransition, "default transition is cut");
+			bool hasFade = false, hasSwipe = false, hasSlide = false;
+			for (const TransitionType &tt : transitionTypes()) {
+				hasFade |= tt.id == "fade_transition";
+				hasSwipe |= tt.id == "swipe_transition";
+				hasSlide |= tt.id == "slide_transition";
+				CHECK(!tt.name.empty(), "transition %s has a display name", tt.id.c_str());
+			}
+			CHECK(hasFade && hasSwipe && hasSlide, "fade, swipe and slide are registered");
+			CHECK(studio.setTransition("no_such_transition", -1).error.code == "transition_unsupported", "unknown transition refused");
+			CHECK(studio.setTransition("", 30000).error.code == "config_invalid", "over-long duration refused");
+			CHECK(studio.transitionType() == kCutTransition, "a refused change leaves the transition alone");
+
+			// settings go through the generic property editor and survive export/import (own studio: import replaces everything)
+			{
+				Studio ts(rt);
+				auto scene = ts.createScene("S");
+				CHECK_OK(ts.setProgramScene(*scene.value));
+				CHECK_OK(ts.setTransition("slide_transition", 750));
+				CHECK(ts.transitionType() == "slide_transition" && ts.transitionDurationMs() == 750, "type and duration stored");
+				CHECK_OK(ts.setTransition("", 400));
+				CHECK(ts.transitionType() == "slide_transition" && ts.transitionDurationMs() == 400, "empty type keeps the type");
+				auto props = describeProperties(ts, kTransitionSourceId);
+				CHECK(static_cast<bool>(props), "transition properties: %s", props ? "" : props.error.message.c_str());
+				std::string listName, listValue;
+				if (props)
+					for (const PropertyDesc &p : *props.value) {
+						std::printf("  slide_transition property: %s (%s, %zu choices)\n", p.name.c_str(), p.label.c_str(), p.choices.size());
+						if (p.type == PropType::List && listName.empty() && p.choices.size() > 1) {
+							listName = p.name;
+							for (const Choice &c : p.choices)
+								if (c.value != p.value) { listValue = c.value; break; }
+						}
+					}
+				CHECK(!listName.empty(), "the slide transition has a list setting (direction)");
+				if (!listName.empty()) {
+					CHECK_OK(setProperty(ts, kTransitionSourceId, listName, listValue));
+					const std::string json = ts.exportJson();
+					CHECK_OK(ts.setTransition("fade_transition", 100));
+					std::vector<std::string> warn;
+					CHECK_OK(ts.importJson(json, warn));
+					CHECK(ts.transitionType() == "slide_transition" && ts.transitionDurationMs() == 400, "transition type and duration survive export/import");
+					bool kept = false;
+					if (auto again = describeProperties(ts, kTransitionSourceId))
+						for (const PropertyDesc &p : *again.value)
+							kept |= p.name == listName && p.value == listValue;
+					CHECK(kept, "transition setting %s=%s survives export/import", listName.c_str(), listValue.c_str());
+				}
+			}
+
+			// ---- filters: types per source kind, order, enable, rename, persistence, cleanup ----
+			{
+				Studio fs(rt);
+				auto sc = fs.createScene("F");
+				auto vid = fs.createSource("color_source_v3", "Box", R"({"color":4278190335,"width":64,"height":64})");
+				auto aud = fs.createSource(kTestToneId, "Tone");
+				CHECK(sc && vid && aud, "filter fixtures");
+				CHECK_OK(fs.setProgramScene(*sc.value));
+				bool vColor = false, vGain = false, aGain = false, aColor = false;
+				for (const FilterType &ft : fs.filterTypes(*vid.value)) { vColor |= ft.id == "color_filter_v2"; vGain |= ft.id == "gain_filter"; CHECK(!ft.audio, "video source only gets video filters (%s)", ft.id.c_str()); }
+				for (const FilterType &ft : fs.filterTypes(*aud.value)) { aGain |= ft.id == "gain_filter"; aColor |= ft.id == "color_filter_v2"; CHECK(ft.audio, "audio source only gets audio filters (%s)", ft.id.c_str()); }
+				CHECK(vColor && !vGain && aGain && !aColor, "filter types follow the source kind");
+				CHECK(fs.addFilter(*vid.value, "gain_filter", "x").error.code == "filter_unsupported", "audio filter refused on a video source");
+				CHECK(fs.addFilter(*vid.value, "color_filter_v2", "").error.code == "config_invalid", "empty filter name refused");
+				CHECK(fs.addFilter("bogus", "color_filter_v2", "x").error.code == "not_found", "unknown source refused");
+
+				auto f1 = fs.addFilter(*vid.value, "color_filter_v2", "A");
+				auto f2 = fs.addFilter(*vid.value, "scale_filter", "B");
+				auto f3 = fs.addFilter(*vid.value, "crop_filter", "C");
+				CHECK(f1 && f2 && f3, "three filters added");
+				auto order = [&] { std::string o; for (const FilterInfo &f : fs.filters(*vid.value)) o += f.name; return o; };
+				CHECK(order() == "ABC", "list is in application order (first added = applied first): %s", order().c_str());
+				CHECK_OK(fs.moveFilter(*f3.value, Move::Up));
+				CHECK(order() == "ACB", "Up applies earlier: %s", order().c_str());
+				CHECK_OK(fs.moveFilter(*f1.value, Move::Down));
+				CHECK(order() == "CAB", "Down applies later: %s", order().c_str());
+				CHECK(fs.moveFilter(*f1.value, Move::Top).error.code == "config_invalid", "only single steps");
+				CHECK_OK(fs.setFilterEnabled(*f2.value, false));
+				CHECK_OK(fs.renameFilter(*f1.value, "Renamed"));
+				CHECK_OK(setProperty(fs, *f1.value, "saturation", "0.5"));
+
+				const std::string json = fs.exportJson();
+				Studio g(rt);
+				std::vector<std::string> warn;
+				CHECK_OK(g.importJson(json, warn));
+				const Id gv = [&] { for (const SourceInfo &si : g.sources()) if (si.name == "Box") return si.id; return Id{}; }();
+				std::string o2; bool disabledB = false, kept = false;
+				for (const FilterInfo &f : g.filters(gv)) {
+					o2 += f.name;
+					disabledB |= f.name == "B" && !f.enabled;
+					if (f.name == "Renamed")
+						if (auto pr = describeProperties(g, f.id))
+							for (const PropertyDesc &p : *pr.value)
+								kept |= p.name == "saturation" && std::atof(p.value.c_str()) > 0.49 && std::atof(p.value.c_str()) < 0.51;
+				}
+				CHECK(o2 == "CRenamedB" && warn.empty(), "filters, order and names survive export/import (%s)", o2.c_str());
+				CHECK(disabledB && kept, "enabled flag and filter settings survive export/import");
+
+				CHECK_OK(fs.removeFilter(*f2.value));
+				CHECK(order() == "CRenamed" && fs.removeFilter(*f2.value).error.code == "not_found", "filter removed once");
+				CHECK(!describeProperties(fs, *f2.value), "a removed filter has no properties");
+				CHECK_OK(fs.deleteSource(*vid.value));
+				CHECK(!describeProperties(fs, *f1.value), "deleting the source takes its filters with it");
+			}
+
+			// preview scene: not on air until transitionToProgram, which swaps
+			CHECK_OK(studio.setProgramScene(*sa.value));
+			CHECK(studio.previewScene().empty() && studio.transitionToProgram().error.code == "no_preview", "no preview, nothing to transition");
+			CHECK(studio.setPreviewScene("bogus").error.code == "not_found", "unknown preview scene refused");
+			CHECK_OK(studio.setPreviewScene(*sa.value));
+			CHECK(studio.transitionToProgram().error.code == "same_scene" && studio.programScene() == *sa.value, "same scene refused, program unchanged");
+			CHECK_OK(studio.setPreviewScene(*sb.value));
+			CHECK(studio.programScene() == *sa.value && studio.previewScene() == *sb.value && studio.sceneSource(*sb.value) != nullptr, "preview does not change the program");
+			CHECK_OK(studio.transitionToProgram());
+			CHECK(studio.programScene() == *sb.value && studio.previewScene() == *sa.value, "after the transition the scenes swap");
+			CHECK_OK(studio.setPreviewScene(*sa.value));
+			CHECK_OK(studio.setProgramScene(*sa.value)); // program back on A; preview also A
+			CHECK_OK(studio.setPreviewScene(*sb.value));
+			auto temp = studio.createScene("Temp");
+			CHECK_OK(studio.setPreviewScene(*temp.value));
+			CHECK_OK(studio.deleteScene(*temp.value));
+			CHECK(studio.previewScene().empty(), "deleting the preview scene clears it");
+			CHECK_OK(studio.setPreviewScene(""));
+		}
+
 		// ---- property editor: the color source's width is a real libobs int property ----
 		{
 			auto widthOf = [&](const Id &src) {
@@ -253,7 +513,9 @@ int main()
 			CHECK(widthOf(*red.value) == 640, "refused edits leave the source unchanged");
 			CHECK(setProperty(studio, *red.value, "nope", "1").error.code == "not_found", "unknown property");
 			CHECK(setProperty(studio, "bogus", "width", "1").error.code == "not_found", "unknown source");
-			CHECK(setProperty(studio, *red.value, "color", "1").error.code == "property_unsupported", "color is not editable yet, said so");
+			CHECK(setProperty(studio, *red.value, "color", "abc").error.code == "config_invalid", "colour that is not a number refused");
+			CHECK(setProperty(studio, *red.value, "color", "4294967296").error.code == "config_invalid", "colour beyond 32 bits refused");
+			CHECK_OK(setProperty(studio, *red.value, "color", "4278190335"));
 			CHECK_OK(setProperty(studio, *red.value, "width", "1920"));
 			CHECK(waitUntil([&] { return widthOf(*red.value) == 1920; }), "width restored: %u", widthOf(*red.value));
 		}

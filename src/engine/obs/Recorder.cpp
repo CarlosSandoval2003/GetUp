@@ -35,6 +35,27 @@ std::string describeStop(int code)
 
 } // namespace
 
+const std::vector<ContainerSpec> &containers()
+{
+	static const std::vector<ContainerSpec> list = {
+		{"mkv", "MKV (safest)", "mkv", "", true},
+		{"mp4", "MP4", "mp4", "", true},
+		{"fmp4", "Fragmented MP4 (crash-safe)", "mp4", "movflags=frag_keyframe+empty_moov+delay_moov", true},
+		{"mov", "MOV", "mov", "", true},
+		{"ts", "MPEG-TS", "ts", "", true},
+		{"flv", "FLV (one audio track)", "flv", "", false},
+	};
+	return list;
+}
+
+const ContainerSpec *findContainer(const std::string &key)
+{
+	for (const ContainerSpec &c : containers())
+		if (key == c.key)
+			return &c;
+	return nullptr;
+}
+
 std::vector<EncoderOption> listEncoders(bool video)
 {
 	std::vector<EncoderOption> out;
@@ -51,7 +72,7 @@ std::vector<EncoderOption> listEncoders(bool video)
 }
 
 Status makeEncoders(const std::string &videoId, const std::string &audioId, int videoKbps, int audioKbps, const char *name,
-		    obs_service_t *service, EncoderRef &video, EncoderRef &audio)
+		    obs_service_t *service, EncoderRef &video, EncoderRef &audio, size_t audioMixer)
 {
 	auto bad = [](const char *code, std::string msg) { return Status{Error{code, std::move(msg), {}}}; };
 	if (obs_get_encoder_type(videoId.c_str()) != OBS_ENCODER_VIDEO || !obs_get_encoder_codec(videoId.c_str()))
@@ -72,7 +93,7 @@ Status makeEncoders(const std::string &videoId, const std::string &audioId, int 
 		obs_service_apply_encoder_settings(service, vs.get(), as.get());
 	const std::string vname = std::string(name) + " video", aname = std::string(name) + " audio";
 	video.reset(obs_video_encoder_create(videoId.c_str(), vname.c_str(), vs.get(), nullptr));
-	audio.reset(obs_audio_encoder_create(audioId.c_str(), aname.c_str(), as.get(), 0, nullptr));
+	audio.reset(obs_audio_encoder_create(audioId.c_str(), aname.c_str(), as.get(), audioMixer, nullptr));
 	if (!video || !audio) {
 		video.reset();
 		audio.reset();
@@ -131,6 +152,7 @@ void Recorder::reap()
 	output_.reset(); // output first: it references the encoders
 	venc_.reset();
 	aenc_.reset();
+	extraAudio_.clear();
 	shared_->phase = kIdle;
 }
 
@@ -149,8 +171,13 @@ Status Recorder::start(const RecorderConfig &cfg)
 		return err("invalid_output_path", "The recording folder does not exist. Choose an existing folder.");
 	if (fs::space(cfg.directory, ec).available < kMinFreeBytes && !ec)
 		return err("disk_space", "Less than 512 MB is free in the recording folder.");
-	if (cfg.container != "mkv" && cfg.container != "mp4" && cfg.container != "mov")
-		return err("config_invalid", "The container must be mkv, mp4 or mov.");
+	const ContainerSpec *container = findContainer(cfg.container);
+	if (!container)
+		return err("config_invalid", "Unknown recording format.");
+	if (cfg.tracks < 1 || cfg.tracks > 63)
+		return err("config_invalid", "Choose at least one audio track (1-6).");
+	if (!container->multiTrack && (cfg.tracks & (cfg.tracks - 1)) != 0)
+		return err("config_invalid", std::string(container->label) + " can carry only one audio track.");
 	if (cfg.videoBitrateKbps < 100 || cfg.videoBitrateKbps > 100000 || cfg.audioBitrateKbps < 32 || cfg.audioBitrateKbps > 1024)
 		return err("config_invalid", "Video bitrate must be 100-100000 kbps and audio bitrate 32-1024 kbps.");
 	if (obs_source_t *prog = obs_get_output_source(0))
@@ -159,7 +186,7 @@ Status Recorder::start(const RecorderConfig &cfg)
 		return err("no_program", "There is no scene on air to record.");
 
 	// File name from OBS's own token expander; it must stay inside the folder (no separators or drive letters).
-	char *raw = os_generate_formatted_filename(cfg.container.c_str(), !cfg.spaceFreeNames, cfg.filenameFormat.c_str());
+	char *raw = os_generate_formatted_filename(container->extension, !cfg.spaceFreeNames, cfg.filenameFormat.c_str());
 	const std::string name = raw ? raw : "";
 	bfree(raw);
 	if (name.empty() || name.find_first_of("/\\:") != std::string::npos)
@@ -168,19 +195,46 @@ Status Recorder::start(const RecorderConfig &cfg)
 	for (int n = 1; fs::exists(path, ec); ++n) // never overwrite
 		path = cfg.directory / (path.stem().string().substr(0, path.stem().string().find(" (")) + " (" + std::to_string(n) + ")" + path.extension().string());
 
-	if (Status st = makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup rec", nullptr, venc_, aenc_); !st.ok())
+	// One audio encoder per selected track, each reading its own mixer (libobs mixes a source into the tracks its strip chose).
+	std::vector<size_t> trackIdx;
+	for (size_t i = 0; i < 6; ++i)
+		if (cfg.tracks & (1 << i))
+			trackIdx.push_back(i);
+	if (Status st = makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup rec", nullptr, venc_, aenc_, trackIdx[0]); !st.ok())
 		return st;
+	for (size_t k = 1; k < trackIdx.size(); ++k) {
+		EncoderRef more;
+		const std::string trackName = "getup rec audio " + std::to_string(trackIdx[k] + 1);
+		DataRef as(obs_encoder_defaults(cfg.audioEncoderId.c_str()));
+		if (!as)
+			as.reset(obs_data_create());
+		obs_data_set_int(as.get(), "bitrate", cfg.audioBitrateKbps);
+		more.reset(obs_audio_encoder_create(cfg.audioEncoderId.c_str(), trackName.c_str(), as.get(), trackIdx[k], nullptr));
+		if (!more) {
+			venc_.reset();
+			aenc_.reset();
+			extraAudio_.clear();
+			return err("encoder_failed", "Could not create the encoder for audio track " + std::to_string(trackIdx[k] + 1) + ".");
+		}
+		obs_encoder_set_audio(more.get(), obs_get_audio());
+		extraAudio_.push_back(std::move(more));
+	}
 
 	DataRef os(obs_data_create());
 	obs_data_set_string(os.get(), "path", path.string().c_str());
+	if (*container->muxerSettings)
+		obs_data_set_string(os.get(), "muxer_settings", container->muxerSettings);
 	output_.reset(obs_output_create("ffmpeg_muxer", "getup rec", os.get(), nullptr));
 	if (!output_) {
 		venc_.reset();
 		aenc_.reset();
+		extraAudio_.clear();
 		return err("output_unsupported", "The ffmpeg_muxer output is not available.");
 	}
 	obs_output_set_video_encoder(output_.get(), venc_.get());
 	obs_output_set_audio_encoder(output_.get(), aenc_.get(), 0);
+	for (size_t k = 0; k < extraAudio_.size(); ++k)
+		obs_output_set_audio_encoder(output_.get(), extraAudio_[k].get(), k + 1);
 
 	shared_->phase = kStarting;
 	shared_->stopCode = 0;

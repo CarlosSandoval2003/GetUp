@@ -19,11 +19,21 @@ struct EncoderOption {
 // Registered, non-deprecated, non-internal encoders of the runtime (what the user may pick). Video or audio.
 std::vector<EncoderOption> listEncoders(bool video);
 
+// Recording containers GetUp offers: key -> file extension and libobs muxer flags. Fragmented MP4 survives a crash (the file stays
+// playable up to the last fragment); FLV carries one audio track only.
+struct ContainerSpec {
+	const char *key, *label, *extension, *muxerSettings; // muxerSettings may be empty
+	bool multiTrack;
+};
+const std::vector<ContainerSpec> &containers();
+const ContainerSpec *findContainer(const std::string &key);
+
 struct RecorderConfig {
 	std::filesystem::path directory;                    // must exist
 	std::string filenameFormat = "%CCYY-%MM-%DD %hh-%mm-%ss"; // OBS filename tokens, expanded by libobs
 	bool spaceFreeNames = false;                        // OBS "Generate file name without space"
-	std::string container = "mkv";                      // mkv | mp4 | mov
+	std::string container = "mkv";                      // a key of containers()
+	int tracks = 1;                                     // audio tracks to record, bit i = track i+1 (1-63); strips choose theirs in the mixer
 	std::string videoEncoderId = "obs_x264";
 	std::string audioEncoderId = "ffmpeg_aac";
 	int videoBitrateKbps = 6000;                        // CBR
@@ -33,7 +43,7 @@ struct RecorderConfig {
 // Validates both encoder ids and creates a CBR video encoder (2 s keyframes) plus an audio encoder bound to the engine's
 // video/audio. `service` (optional) lets the streaming service adjust the settings first, as OBS does. Used by Recorder and Streamer.
 Status makeEncoders(const std::string &videoId, const std::string &audioId, int videoKbps, int audioKbps, const char *name,
-		    obs_service_t *service, EncoderRef &video, EncoderRef &audio);
+		    obs_service_t *service, EncoderRef &video, EncoderRef &audio, size_t audioMixer = 0);
 
 enum class RecorderState { Idle, Starting, Recording, Stopping };
 
@@ -76,6 +86,7 @@ private:
 	ObsRuntime &rt_;
 	std::unique_ptr<Shared> shared_;
 	EncoderRef venc_, aenc_;
+	std::vector<EncoderRef> extraAudio_; // tracks beyond the first
 	OutputRef output_;
 	RecorderInfo last_;
 	int64_t startedMs_ = 0;

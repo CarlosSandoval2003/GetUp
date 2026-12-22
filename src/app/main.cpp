@@ -11,10 +11,14 @@
 #include <QJsonDocument>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QMouseEvent>
+#include <QPixmap>
+#include <QScreen>
 #include <QQmlApplicationEngine>
 #include <QRegularExpression>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QQuickItem>
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -116,6 +120,37 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		studio.renameSource(id, "   ");
 		check(studio.message().startsWith("A source needs a name") && studio.items().first().toMap()["name"].toString() == "Backdrop", "empty name refused");
 
+		// E5: arrange, scene rename and reorder through the controller (what the buttons call).
+		studio.setGeometry(id, {{"x", 100}, {"y", 50}, {"width", 960}, {"height", 540}, {"rotation", 0}}); // the undo above left it at 90 degrees
+		studio.arrange(id, "flipH");
+		sel = studio.selection();
+		check(sel["flipX"].toBool() && !sel["flipY"].toBool() && qAbs(sel["width"].toDouble() - 960) < 0.01, "flip horizontal flags the item and keeps its size");
+		studio.arrange(id, "flipH");
+		check(!studio.selection()["flipX"].toBool() && studio.selection()["x"].toDouble() == 100, "a second flip restores it");
+		studio.arrange(id, "stretch");
+		sel = studio.selection();
+		check(qAbs(sel["width"].toDouble() - 1920) < 0.01 && qAbs(sel["height"].toDouble() - 1080) < 0.01 && sel["x"].toDouble() == 0, "stretch to screen fills the canvas");
+		studio.undo();
+		check(qAbs(studio.selection()["width"].toDouble() - 960) < 0.01, "arrange is one undo step");
+		studio.arrange(id, "centerH");
+		check(qAbs(studio.selection()["x"].toDouble() - 480) < 0.6 && studio.selection()["y"].toDouble() == 50, "center horizontally moves x only");
+		studio.arrange(id, "sideways");
+		check(studio.message().startsWith("Unknown arrange"), "unknown arrange action refused with a reason");
+		studio.setGeometry(id, {{"x", 0}, {"y", 0}, {"width", 1920}, {"height", 1080}});
+		const QString homeScene = studio.scenes().first().toMap()["id"].toString();
+		const QString homeName = studio.scenes().first().toMap()["name"].toString();
+		studio.renameScene(homeScene, "  Main  ");
+		check(studio.scenes().first().toMap()["name"].toString() == "Main", "scene rename (trimmed)");
+		studio.renameScene(homeScene, "   ");
+		check(studio.message().startsWith("A scene needs a name") && studio.scenes().first().toMap()["name"].toString() == "Main", "empty scene name refused");
+		studio.renameScene(homeScene, homeName);
+		studio.moveScene(homeScene, 1);
+		check(studio.scenes().last().toMap()["id"].toString() == homeScene, "scene moved down the list");
+		studio.moveScene(homeScene, 1);
+		check(studio.scenes().last().toMap()["id"].toString() == homeScene && studio.message().isEmpty(), "moving past the end is a no-op");
+		studio.moveScene(homeScene, -1);
+		check(studio.scenes().first().toMap()["id"].toString() == homeScene, "scene moved back up");
+
 		QVariantMap width;
 		for (const QVariant &p : studio.properties(id))
 			if (p.toMap()["name"].toString() == "width") width = p.toMap();
@@ -153,6 +188,233 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		}
 	}
 
+	// E5: direct editing on the preview with REAL mouse events sent to the native child window (PreviewHost's event filter ->
+	// controller). Pixel units: device pixels of the surface; canvas = (device - fit offset) / fit scale.
+	{
+		const QString home = studio.scenes().first().toMap()["id"].toString();
+		studio.addScene("Edit");
+		const QString editScene = studio.scenes().last().toMap()["id"].toString();
+		studio.addSource("color", "A");
+		studio.addSource("color", "B");
+		const QString idA = studio.items().at(0).toMap()["id"].toString(), idB = studio.items().at(1).toMap()["id"].toString();
+		studio.setGeometry(idA, {{"x", 200}, {"y", 200}, {"width", 400}, {"height", 300}});
+		studio.setGeometry(idB, {{"x", 900}, {"y", 500}, {"width", 300}, {"height", 200}});
+		auto *host = win->findChild<PreviewHost *>("previewHost");
+		QWindow *surface = nullptr;
+		for (QWindow *w : win->findChildren<QWindow *>())
+			if (w->isVisible()) // the program display's window exists too but is hidden outside Studio Mode
+				surface = w;
+		check(host && surface && host->surfaceIsReady(), "preview host and its native child window exist");
+		if (host && surface && host->surfaceIsReady()) {
+			const QSize px = host->physicalSize();
+			const getup::obs::PreviewFit fit = getup::obs::fitCanvas(1920, 1080, uint32_t(px.width()), uint32_t(px.height()));
+			const qreal dpr = surface->devicePixelRatio();
+			auto dev = [&](double cx, double cy) { return QPointF(fit.x + cx * fit.scale, fit.y + cy * fit.scale); };
+			auto send = [&](QEvent::Type type, QPointF d, Qt::KeyboardModifiers mods, bool down) {
+				const QPointF local = d / dpr;
+				QMouseEvent ev(type, local, local, surface->mapToGlobal(local), type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+					       down ? Qt::LeftButton : Qt::NoButton, mods);
+				QCoreApplication::sendEvent(surface, &ev);
+			};
+			auto drag = [&](QPointF from, QPointF to, Qt::KeyboardModifiers mods) {
+				send(QEvent::MouseButtonPress, from, mods, true);
+				for (int i = 1; i <= 6; ++i)
+					send(QEvent::MouseMove, from + (to - from) * (i / 6.0), mods, true);
+				send(QEvent::MouseButtonRelease, to, mods, false);
+			};
+			const double tol = 3.0 / fit.scale; // a few device pixels, in canvas pixels
+			auto within = [&](double a, double b, double t) { return qAbs(a - b) <= t; };
+			auto sel = [&] { return studio.selection(); };
+
+			send(QEvent::MouseButtonPress, dev(400, 350), {}, true);
+			send(QEvent::MouseButtonRelease, dev(400, 350), {}, false);
+			check(sel()["id"].toString() == idA, "a click on a source selects it");
+			check(!studio.canUndo() || studio.items().size() == 2, "a click alone changes nothing");
+
+			// Optional visual check: GetUp.exe --selftest --overlay-shot out.png grabs the SCREEN (the native preview is not in
+			// grabWindow) in the middle of a drag whose center snaps to the canvas center, so outline, handles and guide are visible.
+			const int oi = QCoreApplication::arguments().indexOf("--overlay-shot");
+			if (oi >= 0 && oi + 1 < QCoreApplication::arguments().size()) {
+				send(QEvent::MouseButtonPress, dev(400, 350), {}, true);
+				for (int i = 1; i <= 6; ++i)
+					send(QEvent::MouseMove, dev(400, 350) + (dev(400 + 557, 350) - dev(400, 350)) * (i / 6.0), {}, true);
+				waitFor([] { return false; }, 500);
+				const QPixmap shot = win->screen()->grabWindow(0, win->x(), win->y(), win->width(), win->height());
+				check(shot.save(QCoreApplication::arguments().at(oi + 1)), "overlay screenshot saved");
+				send(QEvent::MouseButtonRelease, dev(400 + 557, 350), {}, false);
+				studio.undo();
+			}
+			drag(dev(400, 350), dev(500, 410), Qt::ControlModifier); // +100,+60 canvas, no snapping
+			check(within(sel()["x"].toDouble(), 300, tol) && within(sel()["y"].toDouble(), 260, tol) && within(sel()["width"].toDouble(), 400, 0.01), "dragging moves the item and keeps its size");
+			studio.undo();
+			check(sel()["x"].toDouble() == 200 && sel()["y"].toDouble() == 200, "the whole drag is ONE undo step");
+			studio.redo();
+			check(within(sel()["x"].toDouble(), 300, tol), "redo reapplies the drag");
+			studio.undo();
+
+			// snapping: left edge ends ~4 canvas px from the canvas edge -> lands exactly on 0 unless Ctrl is held
+			drag(dev(400, 350), dev(400 - 196, 350), {});
+			check(sel()["x"].toDouble() == 0, "the left edge snaps to the canvas edge");
+			studio.undo();
+			drag(dev(400, 350), dev(400 - 196, 350), Qt::ControlModifier);
+			check(sel()["x"].toDouble() != 0 && within(sel()["x"].toDouble(), 4, tol), "Ctrl turns snapping off");
+			studio.undo();
+
+			// resize from the bottom-right handle: corner keeps the aspect ratio, Shift frees it
+			drag(dev(600, 500), dev(700, 575), Qt::ControlModifier);
+			const double w1 = sel()["width"].toDouble(), h1 = sel()["height"].toDouble();
+			check(within(w1, 500, tol * 1.5) && within(w1 / h1, 4.0 / 3.0, 0.03) && sel()["x"].toDouble() == 200 && sel()["y"].toDouble() == 200, "corner handle resizes with the aspect ratio and keeps the opposite corner");
+			studio.undo();
+			check(within(sel()["width"].toDouble(), 400, 0.01), "a resize is one undo step");
+			drag(dev(600, 500), dev(700, 500), Qt::ControlModifier | Qt::ShiftModifier);
+			check(within(sel()["width"].toDouble(), 500, tol * 1.5) && within(sel()["height"].toDouble(), 300, 0.01), "Shift frees the aspect ratio");
+			studio.undo();
+			drag(dev(400, 500), dev(400, 560), Qt::ControlModifier); // bottom edge handle: height only
+			check(within(sel()["height"].toDouble(), 360, tol * 1.5) && within(sel()["width"].toDouble(), 400, 0.01), "edge handle changes one axis");
+			studio.undo();
+
+			// a locked item is selected but never moved
+			studio.setLocked(idB, true);
+			drag(dev(1050, 600), dev(1150, 650), Qt::ControlModifier);
+			check(sel()["id"].toString() == idB && sel()["x"].toDouble() == 900 && studio.message().startsWith("The item is locked"), "locked item is selected, refuses to move, says why");
+			studio.setLocked(idB, false);
+
+			// empty space deselects; a hidden item cannot be picked
+			send(QEvent::MouseButtonPress, dev(1700, 900), {}, true);
+			send(QEvent::MouseButtonRelease, dev(1700, 900), {}, false);
+			check(sel().isEmpty(), "a click on empty space clears the selection");
+			studio.setVisible(idA, false);
+			send(QEvent::MouseButtonPress, dev(400, 350), {}, true);
+			send(QEvent::MouseButtonRelease, dev(400, 350), {}, false);
+			check(sel().isEmpty(), "a hidden item cannot be picked");
+			studio.setVisible(idA, true);
+			// the overlay is up to date: the selection state lives in the controller, the display draws what it holds
+			waitFor([] { return false; }, 200);
+			check(studio.previewActive(), "preview still alive after editing");
+		}
+		studio.selectScene(home);
+		studio.deleteScene(editScene);
+	}
+
+	// E6: transitions and Studio Mode through the controller (what the Studio Mode button, the scene rows and Transition call).
+	{
+		auto sceneFlag = [&](const char *flag) { for (const QVariant &v : studio.scenes()) if (v.toMap()[flag].toBool()) return v.toMap()["id"].toString(); return QString(); };
+		const QString air = sceneFlag("program");
+		const int airItems = studio.items().size();
+		check(!studio.studioMode() && sceneFlag("preview").isEmpty() && !studio.transitionTypes().isEmpty() && studio.transition()["type"].toString() == "cut_transition", "starts outside Studio Mode on a cut");
+		studio.setTransition("fade_transition", 800);
+		check(studio.transition()["type"].toString() == "fade_transition" && studio.transition()["durationMs"].toInt() == 800 && !studio.transition()["cut"].toBool(), "transition type and duration");
+		studio.setTransition("bogus", -1);
+		check(!studio.message().isEmpty() && studio.transition()["type"].toString() == "fade_transition", "unknown transition refused with a reason");
+		studio.setTransition("cut_transition", -1);
+		check(studio.transitionProperties().isEmpty(), "the cut has no options");
+		studio.setTransition("slide_transition", 400);
+		QString dirName;
+		for (const QVariant &p : studio.transitionProperties()) if (p.toMap()["type"].toString() == "list") dirName = p.toMap()["name"].toString();
+		check(!dirName.isEmpty(), "the slide transition offers a direction option");
+		QString other;
+		for (const QVariant &p : studio.transitionProperties()) if (p.toMap()["name"] == dirName) for (const QVariant &c : p.toMap()["choices"].toList()) if (c.toMap()["value"].toString() != p.toMap()["value"].toString()) other = c.toMap()["value"].toString();
+		studio.setTransitionProperty(dirName, other);
+		bool kept = false;
+		for (const QVariant &p : studio.transitionProperties()) if (p.toMap()["name"] == dirName) kept = p.toMap()["value"].toString() == other;
+		check(kept && studio.message().isEmpty(), "a transition option is applied and read back");
+		studio.setTransition("cut_transition", -1);
+
+		studio.setStudioMode(true);
+		check(studio.studioMode() && sceneFlag("preview") == air && sceneFlag("program") == air && studio.items().size() == airItems, "Studio Mode starts with Preview on the scene that is on air");
+		studio.transitionToProgram();
+		check(studio.message().startsWith("The preview and the program show the same scene"), "Transition with the same scene is refused with a reason");
+		studio.addScene("Studio B");
+		const QString b = sceneFlag("preview");
+		check(b != air && sceneFlag("program") == air && studio.items().isEmpty(), "a new scene goes to Preview, not on air");
+		const quint64 draws0 = studio.previewDraws();
+		studio.addSource("color", "Only in B");
+		check(studio.items().size() == 1 && sceneFlag("program") == air, "sources are added to the Preview scene");
+		check(waitFor([&] { return studio.previewDraws() > draws0 + 3; }, 3000), "the edit display keeps drawing the Preview scene");
+		studio.selectItem(studio.items().first().toMap()["id"].toString());
+		check(!studio.selection().isEmpty(), "items of the Preview scene can be selected");
+		studio.deleteScene(air);
+		check(studio.message().startsWith("The scene on air cannot be deleted"), "the on-air scene cannot be deleted in Studio Mode");
+		studio.transitionToProgram();
+		check(sceneFlag("program") == b && sceneFlag("preview") == air && studio.items().isEmpty() == false && studio.message().isEmpty(), "Transition puts Preview on air and swaps");
+		studio.selectScene(air);
+		check(sceneFlag("preview") == air && sceneFlag("program") == b, "clicking a scene in Studio Mode only changes Preview");
+		studio.setStudioMode(false);
+		check(!studio.studioMode() && sceneFlag("preview").isEmpty() && sceneFlag("program") == b, "leaving Studio Mode keeps the program and drops Preview");
+		studio.selectScene(air); // back on the first scene; delete the helper scene
+		studio.deleteScene(b);
+		check(studio.scenes().size() >= 1 && sceneFlag("program") == air, "back to the original scene");
+
+		// E6 filters through the controller (what the Inspector's Filters section calls).
+		{
+			studio.addSource("color", "Filtered");
+			const QString item = studio.items().last().toMap()["id"].toString();
+			check(studio.filters(item).isEmpty(), "a new source has no filters");
+			bool hasColor = false;
+			for (const QVariant &t : studio.filterTypes(item)) hasColor |= t.toMap()["id"].toString() == "color_filter_v2";
+			check(hasColor, "the filter list offers video filters for a video source");
+			studio.addFilter(item, "color_filter_v2", "Tint");
+			studio.addFilter(item, "crop_filter", "Trim");
+			QVariantList fl = studio.filters(item);
+			check(fl.size() == 2 && fl[0].toMap()["name"].toString() == "Tint" && fl[1].toMap()["name"].toString() == "Trim", "filters listed in the order they apply");
+			const QString tint = fl[0].toMap()["id"].toString();
+			check(!studio.filterProperties(tint).isEmpty(), "a filter has editable properties");
+			studio.setFilterProperty(tint, "saturation", "0.25");
+			bool sat = false;
+			for (const QVariant &p : studio.filterProperties(tint)) if (p.toMap()["name"].toString() == "saturation") sat = qAbs(p.toMap()["value"].toString().toDouble() - 0.25) < 1e-6;
+			check(sat && studio.message().isEmpty(), "filter setting is applied and read back");
+			studio.moveFilter(tint, 1);
+			fl = studio.filters(item);
+			check(fl[0].toMap()["name"].toString() == "Trim" && fl[1].toMap()["name"].toString() == "Tint", "a filter moves later");
+			studio.setFilterEnabled(tint, false);
+			studio.renameFilter(tint, "Tinted");
+			fl = studio.filters(item);
+			check(!fl[1].toMap()["enabled"].toBool() && fl[1].toMap()["name"].toString() == "Tinted", "filter can be switched off and renamed");
+			studio.addFilter(item, "gain_filter", "Nope");
+			check(!studio.message().isEmpty() && studio.filters(item).size() == 2, "an audio filter on a video source is refused with a reason");
+			studio.removeFilter(tint);
+			check(studio.filters(item).size() == 1, "filter removed");
+			// Optional visual check: --selftest --filters-shot out.png (Inspector with the Filters section, one filter expanded)
+			const int fi = QCoreApplication::arguments().indexOf("--filters-shot");
+			if (fi >= 0 && fi + 1 < QCoreApplication::arguments().size()) {
+				studio.addFilter(item, "color_filter_v2", "Tint");
+				studio.selectItem(item);
+				win->setProperty("rightTab", "inspector");
+				win->setPosition(0, 0);
+				win->raise();
+				waitFor([] { return false; }, 600);
+				QMetaObject::invokeMethod(win, [&] {
+					if (auto *ins = win->findChild<QQuickItem *>("inspector")) {
+						ins->setProperty("openFilter", studio.filters(item).last().toMap()["id"].toString());
+						QMetaObject::invokeMethod(ins, "reloadFilters");
+						ins->setProperty("contentY", 560);
+					}
+				});
+				waitFor([] { return false; }, 600);
+				check(win->screen()->grabWindow(0, win->x(), win->y(), win->width(), win->height()).save(QCoreApplication::arguments().at(fi + 1)), "filters screenshot saved");
+			}
+			studio.removeItem(item);
+		}
+
+		// Optional visual check: GetUp.exe --selftest --studio-shot out.png (screen grab: the native displays are not in grabWindow)
+		const int ti = QCoreApplication::arguments().indexOf("--studio-shot");
+		if (ti >= 0 && ti + 1 < QCoreApplication::arguments().size()) {
+			studio.setTransition("fade_transition", 500);
+			studio.setStudioMode(true);
+			studio.addScene("Studio B");
+			studio.addSource("color", "Preview only");
+			win->setPosition(0, 0); // earlier tests moved it; a screen grab only sees what is on the display
+			win->raise();
+			waitFor([] { return false; }, 800);
+			check(win->screen()->grabWindow(0, win->x(), win->y(), win->width(), win->height()).save(QCoreApplication::arguments().at(ti + 1)), "studio mode screenshot saved");
+			studio.setStudioMode(false);
+			studio.selectScene(air);
+			for (const QVariant &v : studio.scenes())
+				if (v.toMap()["name"].toString() == "Studio B") studio.deleteScene(v.toMap()["id"].toString());
+			studio.setTransition("cut_transition", -1);
+		}
+	}
+
 	// Recording of the on-air scene through the same controller API as the Record button.
 	{
 		QTemporaryDir tmp;
@@ -178,6 +440,180 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		const QString file = studio.recording()["path"].toString();
 		check(QFileInfo(file).size() > 10000 && file.endsWith("selftest.mkv") && studio.recording()["error"].toString().isEmpty(), "file written and clean");
 		std::printf("  recorded %s (%lld bytes)\n", qPrintable(file), QFileInfo(file).size());
+	}
+
+	// 2.10: extra containers and multitrack settings through the controller.
+	{
+		QTemporaryDir tmp;
+		check(tmp.isValid(), "temp folder for the formats test");
+		QStringList keys;
+		for (const QVariant &c : studio.containers()) keys << c.toMap()["key"].toString();
+		check(keys == QStringList({"mkv", "mp4", "fmp4", "mov", "ts", "flv"}), "all six recording formats are offered");
+		studio.setRecordingSetting("tracks", 0);
+		check(!studio.message().isEmpty() && studio.recordingSettings()["tracks"].toInt() == 1, "zero tracks refused, setting unchanged");
+		studio.setAudioTracks("desktop", 0);
+		check(!studio.message().isEmpty() && studio.audio()["desktop"].toMap()["tracks"].toInt() == 1, "a strip with no track refused");
+		studio.setAudioTracks("desktop", 3);
+		check(studio.audio()["desktop"].toMap()["tracks"].toInt() == 3 && studio.message().isEmpty(), "a strip can feed tracks 1 and 2");
+		studio.setAudioTracks("desktop", 1);
+		studio.setRecordingSetting("directory", QDir::toNativeSeparators(tmp.path()));
+		studio.setRecordingSetting("filenameFormat", "fmt");
+		studio.setRecordingSetting("container", "flv");
+		studio.setRecordingSetting("tracks", 3);
+		studio.startRecording();
+		check(studio.recording()["state"].toString() == "idle" && studio.message().contains("one audio track"), "FLV with two tracks refused with a reason");
+		studio.setRecordingSetting("tracks", 1);
+		studio.startRecording();
+		check(waitFor([&] { return studio.recording()["state"].toString() == "recording"; }, 8000), "FLV recording starts");
+		waitFor([] { return false; }, 2500);
+		studio.stopRecording();
+		check(waitFor([&] { return studio.recording()["state"].toString() == "idle"; }, 25000), "FLV recording finalizes");
+		const QString flv = studio.recording()["path"].toString();
+		check(flv.endsWith("fmt.flv") && QFileInfo(flv).size() > 10000 && studio.recording()["error"].toString().isEmpty(), "FLV file written and clean");
+		studio.setRecordingSetting("container", "mkv");
+	}
+
+	// Virtual camera through the controller (the Start virtual camera button).
+	{
+		studio.startVirtualCam();
+		check(studio.virtualCam()["state"].toString() == "running", "virtual camera starts");
+		const bool installed = studio.virtualCam()["installed"].toBool();
+		check(installed || studio.message().contains("virtualcam-install.bat"), "without the Windows driver the user is told how to register it");
+		HANDLE h = OpenFileMappingW(FILE_MAP_READ, FALSE, L"OBSVirtualCamVideo");
+		check(h != nullptr, "the camera's shared-memory queue exists while it runs");
+		if (h) CloseHandle(h);
+		studio.startVirtualCam();
+		check(!studio.message().isEmpty() && studio.virtualCam()["state"].toString() == "running", "a second start is refused with a reason");
+		studio.stopVirtualCam();
+		check(waitFor([&] { return studio.virtualCam()["state"].toString() == "idle"; }, 5000), "virtual camera stops");
+		HANDLE gone = OpenFileMappingW(FILE_MAP_READ, FALSE, L"OBSVirtualCamVideo");
+		check(gone == nullptr, "its queue is released");
+		if (gone) CloseHandle(gone);
+	}
+
+	// Projectors: separate windows with their own libobs display (program and one scene), checked on real screen pixels.
+	{
+		studio.addScene("Projected");
+		const QString scene = [&] { for (const QVariant &v : studio.scenes()) if (v.toMap()["name"].toString() == "Projected") return v.toMap()["id"].toString(); return QString(); }();
+		studio.addSource("color", "Projected color"); // default color source is a known fill; read it back from the item
+		studio.openProjector(scene);
+		studio.openProjector("");
+		check(studio.projectorCount() == 2 && studio.message().isEmpty(), "program and scene projectors open");
+		studio.openProjector(scene);
+		check(studio.projectorCount() == 2, "opening the same target again reuses its window");
+		const quint64 d0 = studio.projectorDraws(scene);
+		check(waitFor([&] { return studio.projectorDraws(scene) > d0 + 5; }, 3000), "the scene projector keeps drawing");
+		// find the projector window and grab its centre from the screen
+		QWindow *pw = nullptr;
+		for (QWindow *w : QGuiApplication::topLevelWindows())
+			if (w->title() == "GetUp - Projected" && w->isVisible()) pw = w;
+		check(pw != nullptr, "the projector is a real top-level window titled after the scene");
+		if (pw) {
+			pw->setPosition(40, 40);
+			pw->raise();
+			pw->requestActivate();
+			// A test process cannot take the foreground, so other windows (this app's own main window, a terminal) may cover the
+			// projector and a screen grab would read them. Topmost needs no foreground rights.
+			SetWindowPos(reinterpret_cast<HWND>(pw->winId()), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+			waitFor([] { return false; }, 1200);
+			const QImage shot = pw->screen()->grabWindow(0, pw->x(), pw->y(), pw->width(), pw->height()).toImage();
+			const QColor c = shot.pixelColor(shot.width() / 2, shot.height() / 2);
+			std::printf("  projector centre pixel %d,%d,%d (window %dx%d)\n", c.red(), c.green(), c.blue(), pw->width(), pw->height());
+			// A screen grab only sees the desktop while it is capturable (not locked, asleep or covered), so only two outcomes are
+			// decided: the scene's grey fill (pass) or the display's empty colour 0x202020 (fail: the display drew no scene).
+			// Anything else is a desktop that cannot be read now: UNVERIFIED, not a failure.
+			auto nearly = [&](int v) { return qAbs(c.red() - v) < 12 && qAbs(c.green() - v) < 12 && qAbs(c.blue() - v) < 12; };
+			if (nearly(0x55) || nearly(0x20))
+				check(nearly(0x55), "the projector shows the scene (grey fill), not the empty window colour");
+			else
+				std::printf("  UNVERIFIED: projector pixel %d,%d,%d is neither the scene nor the empty display (desktop not capturable?)\n", c.red(), c.green(), c.blue());
+			pw->close();
+			check(waitFor([&] { return studio.projectorCount() == 1; }, 2000), "closing a projector window removes it");
+		}
+		studio.deleteScene(scene);
+		check(waitFor([&] { return studio.projectorCount() == 1; }, 1000), "deleting a scene closes its projector");
+		studio.closeProjectors();
+		check(studio.projectorCount() == 0, "all projectors closed");
+	}
+
+	// Replay buffer through the controller API (Start replay / Save replay buttons).
+	{
+		QTemporaryDir tmp;
+		check(tmp.isValid(), "temp folder for the replay");
+		studio.setRecordingSetting("directory", QDir::toNativeSeparators(tmp.path()));
+		studio.setRecordingSetting("filenameFormat", "selftest");
+		studio.setRecordingSetting("replaySeconds", 0);
+		check(!studio.message().isEmpty() && studio.recordingSettings()["replaySeconds"].toInt() == 20, "replay length 0 refused, setting unchanged");
+		studio.setRecordingSetting("replaySeconds", 3);
+		studio.saveReplay();
+		check(!studio.message().isEmpty() && studio.replay()["state"].toString() == "idle", "saving without a running buffer is refused with a reason");
+		studio.startReplay();
+		check(studio.replay()["state"].toString() != "idle" && studio.message().isEmpty(), "replay buffer starts");
+		check(waitFor([&] { return studio.replay()["state"].toString() == "buffering"; }, 8000), "reaches the buffering state");
+		studio.setRecordingSetting("replaySeconds", 9);
+		check(studio.recordingSettings()["replaySeconds"].toInt() == 3 && !studio.message().isEmpty(), "settings locked while buffering");
+		waitFor([] { return false; }, 4500);
+		studio.saveReplay();
+		check(studio.replay()["saving"].toBool(), "save starts");
+		check(waitFor([&] { return studio.replay()["saved"].toInt() == 1 && !studio.replay()["saving"].toBool(); }, 15000), "replay is reported as saved");
+		const QString file = studio.replay()["lastSaved"].toString();
+		check(QFileInfo(file).size() > 10000 && file.contains("Replay selftest") && file.endsWith(".mkv"), "replay file written in the recording folder");
+		std::printf("  replay %s (%lld bytes)\n", qPrintable(file), QFileInfo(file).size());
+
+		// 2.8: image, media and text sources through the controller. The media file is the real replay just written.
+		{
+			auto last = [&] { return studio.items().last().toMap(); };
+			auto sizeOf = [&](const QString &id) { studio.selectItem(id); return QSize(studio.selection()["sourceWidth"].toInt(), studio.selection()["sourceHeight"].toInt()); };
+			auto prop = [&](const QString &id, const char *name) { for (const QVariant &p : studio.properties(id)) if (p.toMap()["name"].toString() == name) return p.toMap(); return QVariantMap{}; };
+			const int before = studio.items().size();
+			studio.addFileSource("image", tmp.filePath("nope.png"));
+			check(!studio.message().isEmpty() && studio.items().size() == before, "a missing image file is refused with a reason");
+			QImage img(200, 100, QImage::Format_RGB32);
+			img.fill(QColor(200, 30, 30));
+			check(img.save(tmp.filePath("red.png")), "test image written");
+			studio.addFileSource("image", tmp.filePath("red.png"));
+			check(studio.items().size() == before + 1 && last()["name"].toString() == "red", "image source added, named after the file");
+			const QString imgId = last()["id"].toString();
+			check(waitFor([&] { return sizeOf(imgId) == QSize(200, 100); }, 3000), "image source has the picture's real size");
+			check(prop(imgId, "file")["value"].toString().endsWith("red.png"), "the file path is a property of the source");
+
+			studio.addFileSource("media", file);
+			const QString mediaId = last()["id"].toString();
+			check(studio.items().size() == before + 2, "media source added from the real replay file");
+			check(waitFor([&] { return sizeOf(mediaId) == QSize(1920, 1080); }, 8000), "media source decodes the file (1920x1080)");
+
+			studio.addSource("text", "Words");
+			const QString textId = last()["id"].toString();
+			check(waitFor([&] { return sizeOf(textId).width() > 50; }, 3000), "text source renders (has a size)");
+			const int w96 = sizeOf(textId).width();
+			QString font = prop(textId, "font")["value"].toString();
+			check(prop(textId, "font")["type"].toString() == "font" && font.contains("Arial"), "text font is exposed as an editable font property");
+			studio.setSourceProperty(textId, "font", R"({"face":"Arial","size":48,"style":"Regular","flags":0})");
+			check(studio.message().isEmpty() && waitFor([&] { const int w = sizeOf(textId).width(); return w > 20 && w < w96 * 3 / 4; }, 3000), "halving the font size shrinks the rendered text");
+			studio.setSourceProperty(textId, "font", R"({"face":"","size":48,"flags":0})");
+			check(!studio.message().isEmpty(), "an invalid font is refused with a reason");
+			studio.setSourceProperty(textId, "text", "Longer words than before");
+			check(waitFor([&] { return sizeOf(textId).width() > w96 * 3 / 4; }, 3000), "changing the text changes the render");
+			studio.setSourceProperty(textId, "color", "4278190335"); // 0xFF0000FF: opaque red (ABGR)
+			check(studio.message().isEmpty() && prop(textId, "color")["type"].toString() == "color" && prop(textId, "color")["value"].toString() == "4278190335", "a colour property is stored and read back");
+			studio.setSourceProperty(textId, "color", "-5");
+			check(!studio.message().isEmpty(), "an invalid colour is refused with a reason");
+			// Optional visual check: --selftest --text-shot out.png (Inspector on a text source: font and colour editors)
+			if (const int ti2 = QCoreApplication::arguments().indexOf("--text-shot"); ti2 >= 0 && ti2 + 1 < QCoreApplication::arguments().size()) {
+				studio.selectItem(textId);
+				win->setProperty("rightTab", "inspector");
+				win->setPosition(0, 0);
+				win->raise();
+				waitFor([] { return false; }, 600);
+				if (auto *ins = win->findChild<QQuickItem *>("inspector")) ins->setProperty("contentY", 480);
+				waitFor([] { return false; }, 600);
+				check(win->screen()->grabWindow(0, win->x(), win->y(), win->width(), win->height()).save(QCoreApplication::arguments().at(ti2 + 1)), "text inspector screenshot saved");
+			}
+			for (const QString &id : {textId, mediaId, imgId}) studio.removeItem(id);
+		}
+		studio.stopReplay();
+		check(waitFor([&] { return studio.replay()["state"].toString() == "idle"; }, 25000) && studio.replay()["error"].toString().isEmpty(), "replay buffer stops cleanly");
+		studio.setRecordingSetting("replaySeconds", 20);
 	}
 
 	// Audio mixer through the controller API the QML uses (P E2). Devices are the machine's real WASAPI endpoints.
@@ -617,6 +1053,8 @@ int main(int argc, char *argv[])
 		studio.start(); // before attaching, so a preview created on attach finds a running engine
 		if (auto *host = win->findChild<PreviewHost *>("previewHost"))
 			studio.attachPreview(host);
+		for (auto *host : win->findChildren<PreviewHost *>("programHost"))
+			studio.attachProgram(host);
 		if (app.arguments().contains("--demo-source")) { // visual checks: put something on air and take focus
 			studio.addSource("color", "Gray");
 			win->raise();

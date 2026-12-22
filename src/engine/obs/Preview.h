@@ -1,12 +1,19 @@
 #pragma once
+#include "Geometry.h"
 #include "ObsRuntime.h"
 
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <vector>
 
 struct obs_display;
+struct obs_source;
+struct obs_weak_source;
+typedef struct obs_source obs_source_t;
+typedef struct obs_weak_source obs_weak_source_t;
 
 namespace getup::obs {
 
@@ -19,6 +26,15 @@ PreviewFit fitCanvas(uint32_t canvasW, uint32_t canvasH, uint32_t windowW, uint3
 
 struct CanvasPoint {
 	float x, y;
+};
+
+// What the display draws on top of the canvas for the selected item (window-space, drawn by the graphics thread):
+// the outline of the item, eight size handles (unrotated, unlocked items only) and the alignment guides while dragging.
+struct PreviewOverlay {
+	bool active = false;
+	getup::Point corners[4]; // canvas pixels, the item's box corners in the order of ItemInfo::corners
+	bool handles = false;
+	std::vector<getup::Guide> guides; // canvas pixels
 };
 
 // Native libobs display on an existing HWND (PLAN 3.3): the program texture is drawn by the
@@ -45,6 +61,18 @@ public:
 
 	// Window pixel -> canvas pixel; nullopt when the point is in the letterbox bars.
 	std::optional<CanvasPoint> toCanvas(int px, int py) const;
+	// What the display shows: nullptr = the program (main texture); a scene source = that scene rendered on its own
+	// (Studio Mode's preview). Keeps a weak reference and marks the scene "showing" so its captures run; pass nullptr or
+	// destroy the Preview to release. Owner thread.
+	void setScene(obs_source_t *scene);
+	// Same without the bars test: items may stick out of the canvas and still be grabbed.
+	CanvasPoint toCanvasUnclipped(float px, float py) const;
+	PreviewFit fit() const; // where the canvas sits in the window now
+	// Selection outline, handles and guides. Thread-safe against the graphics thread; cheap to call on every mouse move.
+	void setOverlay(const PreviewOverlay &overlay);
+	// Device pixel ratio of the window, so handles keep a usable size on scaled screens.
+	void setUiScale(float scale);
+	float uiScale() const { return uiScale_.load(); }
 
 private:
 	Preview() = default;
@@ -53,6 +81,12 @@ private:
 	obs_display *display_ = nullptr;
 	uint32_t width_ = 0, height_ = 0;
 	std::atomic<uint64_t> draws_{0};
+	std::atomic<float> uiScale_{1.0f};
+	std::mutex sceneLock_;
+	obs_weak_source_t *scene_ = nullptr; // weak: the Studio owns the scene; showing count held while set
+	obs_source_t *showing_ = nullptr;    // strong ref only for the inc/dec_showing pair, owner thread
+	mutable std::mutex overlayLock_; // held for a copy only, never across drawing
+	PreviewOverlay overlay_;
 };
 
 } // namespace getup::obs

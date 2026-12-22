@@ -1,4 +1,5 @@
 #pragma once
+#include "Geometry.h"
 #include "ObsRefs.h"
 #include "ObsRuntime.h"
 
@@ -25,12 +26,22 @@ struct ItemTransform {
 	int cropLeft = 0, cropTop = 0, cropRight = 0, cropBottom = 0; // source pixels
 };
 
+using getup::boundsOf;
+using getup::Point;
+using getup::Rect;
+
 struct ItemInfo {
 	Id id, sourceId;
 	std::string sourceName;
 	bool visible = true, locked = false;
 	ItemTransform transform;
+	uint32_t sourceWidth = 0, sourceHeight = 0; // 0 until the source produced a frame
+	// Where the item is drawn, in canvas pixels: the corners of its box in the order top-left, top-right, bottom-left,
+	// bottom-right of the SOURCE (a flip or rotation permutes/moves them). All zero until the source has a size.
+	Point corners[4];
 };
+
+enum class Arrange { FlipH, FlipV, Fit, Stretch, Center, CenterH, CenterV };
 
 struct SceneInfo {
 	Id id;
@@ -53,6 +64,23 @@ struct ItemState { // everything an item edit can change; used by undo/redo
 
 enum class Move { Up, Down, Top, Bottom };
 
+struct FilterType {
+	std::string id, name; // libobs type id (e.g. "color_filter_v2") and display name
+	bool audio = false;   // false = video filter
+};
+struct FilterInfo {
+	Id id;
+	std::string typeId, name;
+	bool enabled = true, audio = false;
+};
+
+struct TransitionType {
+	std::string id, name; // libobs type id (e.g. "fade_transition") and its display name
+};
+std::vector<TransitionType> transitionTypes(); // every registered transition type; needs a running ObsRuntime
+constexpr const char *kCutTransition = "cut_transition";
+constexpr const char *kTransitionSourceId = "transition"; // Id under which the program transition's settings are edited (sourcePtr)
+
 // Scene collection of the studio: scenes, sources, scene items, program selection and bounded
 // undo/redo of item edits. Everything is a private libobs object (no global name uniqueness, no
 // canvas retention) addressed by UUID. Owner-thread only (PLAN 2.4). Create after ObsRuntime,
@@ -69,12 +97,25 @@ public:
 	Status renameScene(const Id &scene, const std::string &name);
 	Result<Id> duplicateScene(const Id &scene, const std::string &name); // items reference the same sources
 	Status deleteScene(const Id &scene); // refused while it is the program scene
+	Status moveScene(const Id &scene, Move move); // position in the scene list (Up = earlier); not undoable
 
 	// --- sources (settingsJson may be empty; typeId must be a registered input type)
 	Result<Id> createSource(const std::string &typeId, const std::string &name, const std::string &settingsJson = {});
 	Status updateSource(const Id &source, const std::string &settingsJson);
 	Status renameSource(const Id &source, const std::string &name);
 	Status deleteSource(const Id &source); // also removes its items from every scene
+
+	// --- filters on a source (not undoable: structure edits). The list is in APPLICATION order: the first filter sees the raw
+	// source, the next one sees its output (libobs keeps the chain the other way round; Up/Down here follow this order).
+	// Filter settings are edited through the property editor under the filter's id (sourcePtr resolves it). A filter is
+	// shared by every scene that shows the source, like OBS.
+	std::vector<FilterType> filterTypes(const Id &source) const; // types that can be added to this source (video and/or audio)
+	Result<Id> addFilter(const Id &source, const std::string &typeId, const std::string &name); // appended = applied last
+	Status removeFilter(const Id &filter);
+	Status moveFilter(const Id &filter, Move move); // Up = applied earlier; only Up/Down
+	Status setFilterEnabled(const Id &filter, bool enabled);
+	Status renameFilter(const Id &filter, const std::string &name);
+	std::vector<FilterInfo> filters(const Id &source) const;
 
 	// --- scene items (undoable)
 	Result<Id> addItem(const Id &scene, const Id &source);
@@ -83,10 +124,31 @@ public:
 	Status setLocked(const Id &item, bool locked);
 	Status setTransform(const Id &item, const ItemTransform &t); // refused while locked
 	Status moveItem(const Id &item, Move move);
+	// Flip / fit inside the canvas keeping the aspect ratio (rotation reset) / stretch to the canvas (rotation reset) /
+	// center. One undo step each. Refused while locked or while the source has no size yet.
+	Status arrangeItem(const Id &item, Arrange how);
+	// Live edits (a drag): setTransform without an undo entry, then ONE entry for the whole gesture. `before` is the
+	// transform when the gesture began; nothing is recorded when the item ended where it started.
+	Status setTransformLive(const Id &item, const ItemTransform &t);
+	Status commitTransform(const Id &item, const ItemTransform &before);
 
 	// --- program (cut). Safe while an output is running: libobs swaps the channel source atomically.
 	Status setProgramScene(const Id &scene);
 	Id programScene() const { return program_; }
+	// The transition used by setProgramScene: type (empty = keep) and duration in ms (negative = keep; ignored by "cut").
+	// Changing the type while on air swaps the program channel's source (OBS does the same); its settings (direction, color,
+	// file...) are edited through the property editor under kTransitionSourceId and saved with the collection.
+	// Studio Mode, engine side: a preview scene that is NOT on air. transitionToProgram() puts it on air with the current
+	// transition and then swaps (the old program scene becomes the preview). setPreviewScene("") clears it. Deleting the
+	// preview scene clears it. Not part of the saved collection (it is a session state).
+	Status setPreviewScene(const Id &scene);
+	Id previewScene() const { return preview_; }
+	Status transitionToProgram();
+	// Borrowed scene source for a display (Preview takes its own weak reference); null for an unknown id.
+	obs_source_t *sceneSource(const Id &scene) const;
+	Status setTransition(const std::string &typeId, int durationMs);
+	std::string transitionType() const { return transitionType_; }
+	int transitionDurationMs() const { return durationMs_; }
 
 	// --- undo/redo of item edits only: structure changes (delete scene/source) are not undoable.
 	bool canUndo() const { return !undo_.empty(); }
@@ -103,6 +165,7 @@ public:
 	Status importJson(const std::string &json, std::vector<std::string> &warnings);
 
 	// --- snapshots for the UI adapter
+	ItemInfo itemInfo(const Id &item) const; // cheap single lookup (a drag asks on every mouse move); empty id when unknown
 	std::vector<SceneInfo> scenes() const;
 	std::vector<SourceInfo> sources() const;
 	// Raw borrowed pointer for engine-internal users (property inspector); never store it.
@@ -111,12 +174,14 @@ public:
 private:
 	struct SceneRec { SceneRef scene; std::string name; std::vector<Id> items; };
 	struct SourceRec { SourceRef source; std::string typeId; };
+	struct FilterRec { SourceRef filter; Id parent; std::string typeId; };
 	struct ItemRec { Id scene, source; int64_t obsId = 0; };
 	struct Command {
 		std::function<Status()> undo, redo;
 	};
 
 	obs_sceneitem_t *itemPtr(const Id &item) const;
+	Command stateCommand(const Id &id, const ItemState &before, const ItemState &after);
 	Status attachItem(const Id &id, const Id &scene, const Id &source, const ItemState *state);
 	Status detachItem(const Id &id, ItemState *saved);
 	Status edit(const Id &id, const std::function<void(obs_sceneitem_t *)> &apply);
@@ -130,10 +195,14 @@ private:
 	ObsRuntime &rt_;
 	std::map<Id, SceneRec> scenes_;
 	std::map<Id, SourceRec> sources_;
+	std::map<Id, FilterRec> filters_;
 	std::map<Id, ItemRec> items_;
 	std::vector<Id> sceneOrder_;
-	SourceRef transition_; // cut transition that owns program channel 0 (created on first program set)
-	Id program_;
+	Status ensureTransition();
+	SourceRef transition_; // owns program channel 0 once a scene is on air (created on first use)
+	std::string transitionType_ = kCutTransition;
+	int durationMs_ = 300;
+	Id program_, preview_;
 	std::vector<Command> undo_, redo_;
 	static constexpr size_t kMaxUndo = 100;
 };

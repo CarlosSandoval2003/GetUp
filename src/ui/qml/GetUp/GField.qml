@@ -17,6 +17,7 @@ Item {
     property real to: 1e9
     property real stepSize: 1
     signal committed(var value)
+    signal finished() // the entry ended: committed, unchanged, or abandoned with Escape
 
     implicitHeight: caption.implicitHeight + Theme.space1 + Theme.controlHeight
     implicitWidth: 120
@@ -28,7 +29,9 @@ Item {
         const n = Number(v)
         return isFinite(n) ? String(parseFloat(n.toFixed(decimals))) : ""
     }
+    function focusEntry() { field.forceActiveFocus(); field.selectAll() }
     function commit() {
+        finished()
         let out = field.text
         if (numeric) {
             const n = Number(field.text.trim().replace(",", "."))
@@ -85,7 +88,7 @@ Item {
         onEditingFinished: root.commit()
         Keys.onUpPressed: (e) => { if (root.numeric) root.step(1, e.modifiers & Qt.ShiftModifier); else e.accepted = false }
         Keys.onDownPressed: (e) => { if (root.numeric) root.step(-1, e.modifiers & Qt.ShiftModifier); else e.accepted = false }
-        Keys.onEscapePressed: { root.revert(); field.focus = false }
+        Keys.onEscapePressed: { root.revert(); field.focus = false; root.finished() }
         Accessible.role: Accessible.EditableText
         Accessible.name: caption.text
     }

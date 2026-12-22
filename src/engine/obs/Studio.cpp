@@ -4,9 +4,11 @@
 #include "Uuid.h"
 
 #include <obs.h>
+#include <graphics/matrix4.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <set>
 
@@ -52,6 +54,31 @@ ItemState readState(obs_sceneitem_t *it)
 	return {readTransform(it), obs_sceneitem_visible(it), obs_sceneitem_locked(it), obs_sceneitem_get_order_position(it)};
 }
 
+// Corners of the item's box (unit square through the item's box transform), canvas pixels. Zero while the source has no size.
+void readCorners(obs_sceneitem_t *it, Point (&out)[4])
+{
+	matrix4 m;
+	obs_sceneitem_get_box_transform(it, &m);
+	const float unit[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+	for (int i = 0; i < 4; ++i) {
+		vec3 in, v;
+		vec3_set(&in, unit[i][0], unit[i][1], 0.0f);
+		vec3_transform(&v, &in, &m);
+		out[i] = {v.x, v.y};
+	}
+}
+
+Point centerOf(const Point (&c)[4]) { return {(c[0].x + c[3].x) / 2, (c[0].y + c[3].y) / 2}; }
+
+void shiftPos(obs_sceneitem_t *it, float dx, float dy)
+{
+	vec2 pos;
+	obs_sceneitem_get_pos(it, &pos);
+	pos.x += dx;
+	pos.y += dy;
+	obs_sceneitem_set_pos(it, &pos);
+}
+
 obs_order_movement toObs(Move m)
 {
 	switch (m) {
@@ -72,13 +99,17 @@ void Studio::clearAll()
 {
 	obs_set_output_source(0, nullptr); // program channel stops referencing the scene first
 	transition_.reset();
+	transitionType_ = kCutTransition;
+	durationMs_ = 300;
 	undo_.clear();
 	redo_.clear();
 	items_.clear();
 	scenes_.clear();
+	filters_.clear();
 	sources_.clear();
 	sceneOrder_.clear();
 	program_.clear();
+	preview_.clear();
 	// Source destruction is queued; capture threads must be gone before obs_shutdown (see ObsRuntime), and a device
 	// (camera) must be released before a collection that uses it again is loaded.
 	for (int i = 0; i < 5; ++i)
@@ -158,8 +189,29 @@ Status Studio::deleteScene(const Id &id)
 		i = (i->second.scene == id) ? items_.erase(i) : std::next(i);
 	undo_.clear(); // history may reference this scene's items
 	redo_.clear();
+	if (id == preview_)
+		preview_.clear();
 	scenes_.erase(it);
 	sceneOrder_.erase(std::remove(sceneOrder_.begin(), sceneOrder_.end(), id), sceneOrder_.end());
+	return {};
+}
+
+Status Studio::moveScene(const Id &id, Move m)
+{
+	REQUIRE_OWNER();
+	auto it = std::find(sceneOrder_.begin(), sceneOrder_.end(), id);
+	if (it == sceneOrder_.end())
+		return err("not_found", "Unknown scene.");
+	const auto pos = it - sceneOrder_.begin();
+	const auto last = std::ptrdiff_t(sceneOrder_.size()) - 1;
+	const auto to = m == Move::Up ? std::max<std::ptrdiff_t>(pos - 1, 0)
+			: m == Move::Down ? std::min(pos + 1, last)
+			: m == Move::Top  ? 0
+					  : last;
+	if (to != pos) {
+		sceneOrder_.erase(it);
+		sceneOrder_.insert(sceneOrder_.begin() + to, id);
+	}
 	return {};
 }
 
@@ -231,8 +283,126 @@ Status Studio::deleteSource(const Id &id)
 	}
 	undo_.clear();
 	redo_.clear();
+	for (auto f = filters_.begin(); f != filters_.end();)
+		f = f->second.parent == id ? filters_.erase(f) : std::next(f);
 	sources_.erase(it);
 	return {};
+}
+
+// ---- filters --------------------------------------------------------------------------------
+
+std::vector<FilterType> Studio::filterTypes(const Id &sourceId) const
+{
+	std::vector<FilterType> out;
+	obs_source_t *src = sourcePtr(sourceId);
+	if (!src)
+		return out;
+	const uint32_t have = obs_source_get_output_flags(src);
+	const char *id = nullptr;
+	for (size_t i = 0; obs_enum_filter_types(i, &id); ++i) {
+		const uint32_t f = obs_get_source_output_flags(id);
+		if (f & (OBS_SOURCE_DEPRECATED | OBS_SOURCE_CAP_DISABLED))
+			continue;
+		const bool video = (f & OBS_SOURCE_VIDEO) && (have & OBS_SOURCE_VIDEO), audio = !(f & OBS_SOURCE_VIDEO) && (f & OBS_SOURCE_AUDIO) && (have & OBS_SOURCE_AUDIO);
+		if (video || audio) {
+			const char *name = obs_source_get_display_name(id);
+			out.push_back({id, name ? name : id, audio});
+		}
+	}
+	return out;
+}
+
+Result<Id> Studio::addFilter(const Id &sourceId, const std::string &typeId, const std::string &name)
+{
+	using R = Result<Id>;
+	if (!rt_.onOwnerThread())
+		return R{std::nullopt, {"wrong_thread", "Engine calls must run on the thread that created the runtime.", {}}};
+	auto it = sources_.find(sourceId);
+	if (it == sources_.end())
+		return R{std::nullopt, {"not_found", "Unknown source.", {}}};
+	bool ok = false;
+	for (const FilterType &t : filterTypes(sourceId))
+		ok |= t.id == typeId;
+	if (!ok)
+		return R{std::nullopt, {"filter_unsupported", "That filter cannot be added to this source.", {}}};
+	if (name.empty())
+		return R{std::nullopt, {"config_invalid", "A filter needs a name.", {}}};
+	SourceRef filter(obs_source_create_private(typeId.c_str(), name.c_str(), nullptr));
+	if (!filter)
+		return R{std::nullopt, {"filter_failed", "libobs could not create the filter.", {}}};
+	obs_source_filter_add(it->second.source.get(), filter.get());
+	const Id id = newUuid();
+	filters_[id] = FilterRec{std::move(filter), sourceId, typeId};
+	return R{id, {}};
+}
+
+Status Studio::removeFilter(const Id &id)
+{
+	REQUIRE_OWNER();
+	auto it = filters_.find(id);
+	if (it == filters_.end())
+		return err("not_found", "Unknown filter.");
+	if (obs_source_t *parent = sourcePtr(it->second.parent))
+		obs_source_filter_remove(parent, it->second.filter.get());
+	filters_.erase(it);
+	return {};
+}
+
+Status Studio::moveFilter(const Id &id, Move m)
+{
+	REQUIRE_OWNER();
+	auto it = filters_.find(id);
+	if (it == filters_.end())
+		return err("not_found", "Unknown filter.");
+	if (m != Move::Up && m != Move::Down)
+		return err("config_invalid", "Filters move one step up or down.");
+	// libobs: a filter renders the one at the next higher index, so higher = applied earlier, and MOVE_UP goes that way.
+	obs_source_filter_set_order(sourcePtr(it->second.parent), it->second.filter.get(), m == Move::Up ? OBS_ORDER_MOVE_UP : OBS_ORDER_MOVE_DOWN);
+	return {};
+}
+
+Status Studio::setFilterEnabled(const Id &id, bool enabled)
+{
+	REQUIRE_OWNER();
+	auto it = filters_.find(id);
+	if (it == filters_.end())
+		return err("not_found", "Unknown filter.");
+	obs_source_set_enabled(it->second.filter.get(), enabled);
+	return {};
+}
+
+Status Studio::renameFilter(const Id &id, const std::string &name)
+{
+	REQUIRE_OWNER();
+	auto it = filters_.find(id);
+	if (it == filters_.end())
+		return err("not_found", "Unknown filter.");
+	if (name.empty())
+		return err("config_invalid", "A filter needs a name.");
+	obs_source_set_name(it->second.filter.get(), name.c_str());
+	return {};
+}
+
+std::vector<FilterInfo> Studio::filters(const Id &sourceId) const
+{
+	std::vector<FilterInfo> out;
+	obs_source_t *src = sourcePtr(sourceId);
+	if (!src)
+		return out;
+	struct Ctx { const Studio *self; std::vector<FilterInfo> *out; } ctx{this, &out};
+	obs_source_enum_filters(
+		src,
+		[](obs_source_t *, obs_source_t *filter, void *p) {
+			auto *c = static_cast<Ctx *>(p);
+			for (const auto &[id, rec] : c->self->filters_)
+				if (rec.filter.get() == filter) {
+					const uint32_t f = obs_source_get_output_flags(filter);
+					c->out->push_back({id, rec.typeId, obs_source_get_name(filter), obs_source_enabled(filter), !(f & OBS_SOURCE_VIDEO)});
+					break;
+				}
+		},
+		&ctx);
+	return out;
 }
 
 // ---- items ----------------------------------------------------------------------------------
@@ -341,15 +511,8 @@ Status Studio::detachItem(const Id &id, ItemState *saved)
 	return {};
 }
 
-// Applies an edit and records its inverse. `apply` must be callable again for redo/undo.
-Status Studio::edit(const Id &id, const std::function<void(obs_sceneitem_t *)> &apply)
+Studio::Command Studio::stateCommand(const Id &id, const ItemState &before, const ItemState &after)
 {
-	obs_sceneitem_t *p = itemPtr(id);
-	if (!p)
-		return err("not_found", "Unknown item.");
-	const ItemState before = readState(p);
-	apply(p);
-	const ItemState after = readState(p);
 	auto setter = [this, id](ItemState s) {
 		return [this, id, s]() -> Status {
 			obs_sceneitem_t *q = itemPtr(id);
@@ -362,7 +525,18 @@ Status Studio::edit(const Id &id, const std::function<void(obs_sceneitem_t *)> &
 			return {};
 		};
 	};
-	push({setter(before), setter(after)});
+	return {setter(before), setter(after)};
+}
+
+// Applies an edit and records its inverse. `apply` must be callable again for redo/undo.
+Status Studio::edit(const Id &id, const std::function<void(obs_sceneitem_t *)> &apply)
+{
+	obs_sceneitem_t *p = itemPtr(id);
+	if (!p)
+		return err("not_found", "Unknown item.");
+	const ItemState before = readState(p);
+	apply(p);
+	push(stateCommand(id, before, readState(p)));
 	return {};
 }
 
@@ -395,7 +569,141 @@ Status Studio::moveItem(const Id &id, Move m)
 	return edit(id, [&](obs_sceneitem_t *p) { obs_sceneitem_set_order(p, toObs(m)); });
 }
 
+Status Studio::arrangeItem(const Id &id, Arrange how)
+{
+	REQUIRE_OWNER();
+	obs_sceneitem_t *p = itemPtr(id);
+	if (!p)
+		return err("not_found", "Unknown item.");
+	if (obs_sceneitem_locked(p))
+		return err("item_locked", "The item is locked; unlock it to move or resize it.");
+	obs_video_info ovi{};
+	obs_source_t *src = obs_sceneitem_get_source(p);
+	const ItemTransform cur = readTransform(p);
+	const int cw = int(obs_source_get_width(src)) - cur.cropLeft - cur.cropRight;
+	const int ch = int(obs_source_get_height(src)) - cur.cropTop - cur.cropBottom;
+	if (cw <= 0 || ch <= 0)
+		return err("size_unknown", "The source has no picture size yet (or the crop leaves nothing), so it cannot be arranged.");
+	if (!obs_get_video_info(&ovi))
+		return err("engine_failed", "The canvas size is not available.");
+	const float canvasW = float(ovi.base_width), canvasH = float(ovi.base_height);
+
+	return edit(id, [&](obs_sceneitem_t *q) {
+		ItemTransform t = readTransform(q);
+		Point before[4];
+		readCorners(q, before);
+		const bool flipX = t.scaleX < 0, flipY = t.scaleY < 0;
+		switch (how) {
+		case Arrange::FlipH:
+		case Arrange::FlipV: {
+			if (how == Arrange::FlipH)
+				t.scaleX = -t.scaleX;
+			else
+				t.scaleY = -t.scaleY;
+			writeTransform(q, t);
+			Point after[4];
+			readCorners(q, after);
+			const Point a = centerOf(before), b = centerOf(after); // flipping must not move the picture
+			shiftPos(q, a.x - b.x, a.y - b.y);
+			return;
+		}
+		case Arrange::Fit:
+		case Arrange::Stretch: {
+			const float sx = how == Arrange::Stretch ? canvasW / cw : std::min(canvasW / cw, canvasH / ch);
+			const float sy = how == Arrange::Stretch ? canvasH / ch : sx;
+			t.rotation = 0;
+			t.scaleX = flipX ? -sx : sx;
+			t.scaleY = flipY ? -sy : sy;
+			// A flipped axis is anchored at its far edge.
+			t.posX = (canvasW - cw * sx) / 2 + (flipX ? cw * sx : 0);
+			t.posY = (canvasH - ch * sy) / 2 + (flipY ? ch * sy : 0);
+			writeTransform(q, t);
+			return;
+		}
+		default: {
+			const Point c = centerOf(before);
+			shiftPos(q, how == Arrange::CenterV ? 0 : canvasW / 2 - c.x, how == Arrange::CenterH ? 0 : canvasH / 2 - c.y);
+			return;
+		}
+		}
+	});
+}
+
+Status Studio::setTransformLive(const Id &id, const ItemTransform &t)
+{
+	REQUIRE_OWNER();
+	obs_sceneitem_t *p = itemPtr(id);
+	if (!p)
+		return err("not_found", "Unknown item.");
+	if (obs_sceneitem_locked(p))
+		return err("item_locked", "The item is locked; unlock it to move or resize it.");
+	if (t.scaleX == 0 || t.scaleY == 0 || t.cropLeft < 0 || t.cropTop < 0 || t.cropRight < 0 || t.cropBottom < 0)
+		return err("config_invalid", "Scale must be non-zero and crop values non-negative.");
+	writeTransform(p, t);
+	return {};
+}
+
+Status Studio::commitTransform(const Id &id, const ItemTransform &beforeT)
+{
+	REQUIRE_OWNER();
+	obs_sceneitem_t *p = itemPtr(id);
+	if (!p)
+		return err("not_found", "Unknown item.");
+	ItemState after = readState(p), before = after;
+	before.transform = beforeT;
+	const ItemTransform &a = after.transform;
+	if (std::memcmp(&a, &beforeT, sizeof a) == 0)
+		return {};
+	push(stateCommand(id, before, after));
+	return {};
+}
+
 // ---- program --------------------------------------------------------------------------------
+
+std::vector<TransitionType> transitionTypes()
+{
+	std::vector<TransitionType> out;
+	const char *id = nullptr;
+	for (size_t i = 0; obs_enum_transition_types(i, &id); ++i)
+		out.push_back({id, obs_source_get_display_name(id) ? obs_source_get_display_name(id) : id});
+	return out;
+}
+
+Status Studio::ensureTransition()
+{
+	if (transition_)
+		return {};
+	transition_.reset(obs_source_create_private(transitionType_.c_str(), "GetUp program transition", nullptr));
+	if (!transition_)
+		return err("transition_unsupported", "The transition '" + transitionType_ + "' could not be created.");
+	return {};
+}
+
+Status Studio::setTransition(const std::string &typeId, int durationMs)
+{
+	REQUIRE_OWNER();
+	if (durationMs > 20000)
+		return err("config_invalid", "A transition lasts at most 20 seconds.");
+	if (!typeId.empty() && typeId != transitionType_) {
+		bool known = false;
+		for (const TransitionType &t : transitionTypes())
+			known |= t.id == typeId;
+		if (!known)
+			return err("transition_unsupported", "Unknown transition type.");
+		SourceRef next(obs_source_create_private(typeId.c_str(), "GetUp program transition", nullptr));
+		if (!next)
+			return err("transition_unsupported", "The transition '" + typeId + "' could not be created.");
+		if (!program_.empty()) { // on air: the new transition takes over showing the current scene
+			obs_transition_set(next.get(), obs_scene_get_source(scenes_.at(program_).scene.get()));
+			obs_set_output_source(0, next.get());
+		}
+		transition_ = std::move(next);
+		transitionType_ = typeId;
+	}
+	if (durationMs >= 0)
+		durationMs_ = durationMs;
+	return {};
+}
 
 Status Studio::setProgramScene(const Id &id)
 {
@@ -406,17 +714,47 @@ Status Studio::setProgramScene(const Id &id)
 	// Same arrangement as the OBS frontend: a transition source owns channel 0 and scenes are its
 	// inputs. Swapping the channel's scene directly dropped ~20 ms of audio at the cut (measured).
 	obs_source_t *scene = obs_scene_get_source(it->second.scene.get());
-	if (!transition_) {
-		transition_.reset(obs_source_create_private("cut_transition", "GetUp program transition", nullptr));
-		if (!transition_)
-			return err("transition_unsupported", "The cut transition is not available (obs-transitions module).");
+	const bool first = program_.empty();
+	if (Status st = ensureTransition(); !st.ok())
+		return st;
+	if (first) {
 		obs_transition_set(transition_.get(), scene);
 		obs_set_output_source(0, transition_.get());
 	} else {
-		obs_transition_start(transition_.get(), OBS_TRANSITION_MODE_AUTO, 0, scene); // false = already on it
+		const int ms = transitionType_ == kCutTransition ? 0 : durationMs_;
+		obs_transition_start(transition_.get(), OBS_TRANSITION_MODE_AUTO, uint32_t(ms), scene); // false = already on it
 	}
 	program_ = id;
 	return {};
+}
+
+Status Studio::setPreviewScene(const Id &id)
+{
+	REQUIRE_OWNER();
+	if (!id.empty() && !scenes_.count(id))
+		return err("not_found", "Unknown scene.");
+	preview_ = id;
+	return {};
+}
+
+Status Studio::transitionToProgram()
+{
+	REQUIRE_OWNER();
+	if (preview_.empty())
+		return err("no_preview", "Studio Mode has no preview scene.");
+	if (preview_ == program_)
+		return err("same_scene", "The preview and the program show the same scene: pick another scene in Preview first.");
+	const Id next = preview_, old = program_;
+	if (Status st = setProgramScene(next); !st.ok())
+		return st;
+	preview_ = old; // swap: the scene that just left the air is ready to be edited
+	return {};
+}
+
+obs_source_t *Studio::sceneSource(const Id &id) const
+{
+	auto it = scenes_.find(id);
+	return it == scenes_.end() ? nullptr : obs_scene_get_source(it->second.scene.get());
 }
 
 // ---- undo / redo ----------------------------------------------------------------------------
@@ -461,8 +799,16 @@ ItemInfo Studio::describe(const Id &itemId) const
 		info.visible = obs_sceneitem_visible(p);
 		info.locked = obs_sceneitem_locked(p);
 		info.transform = readTransform(p);
+		info.sourceWidth = obs_source_get_width(obs_sceneitem_get_source(p));
+		info.sourceHeight = obs_source_get_height(obs_sceneitem_get_source(p));
+		readCorners(p, info.corners);
 	}
 	return info;
+}
+
+ItemInfo Studio::itemInfo(const Id &id) const
+{
+	return items_.count(id) ? describe(id) : ItemInfo{};
 }
 
 std::vector<SceneInfo> Studio::scenes() const
@@ -497,6 +843,10 @@ std::vector<SourceInfo> Studio::sources() const
 
 obs_source_t *Studio::sourcePtr(const Id &id) const
 {
+	if (id == kTransitionSourceId)
+		return transition_.get();
+	if (auto f = filters_.find(id); f != filters_.end())
+		return f->second.filter.get();
 	auto it = sources_.find(id);
 	return it == sources_.end() ? nullptr : it->second.source.get();
 }
@@ -521,6 +871,16 @@ std::string Studio::exportJson() const
 	DataRef root(obs_data_create());
 	obs_data_set_int(root.get(), "version", 1);
 	obs_data_set_string(root.get(), "program", program_.c_str());
+	{
+		DataRef t(obs_data_create());
+		obs_data_set_string(t.get(), "type", transitionType_.c_str());
+		obs_data_set_int(t.get(), "durationMs", durationMs_);
+		if (transition_) {
+			DataRef settings(obs_source_get_settings(transition_.get()));
+			obs_data_set_obj(t.get(), "settings", settings.get());
+		}
+		obs_data_set_obj(root.get(), "transition", t.get());
+	}
 	DataArrayRef scenes(obs_data_array_create()), sources(obs_data_array_create());
 	for (const SceneInfo &sc : this->scenes()) {
 		DataRef s(obs_data_create());
@@ -554,6 +914,18 @@ std::string Studio::exportJson() const
 		obs_data_set_string(s.get(), "typeId", rec.typeId.c_str());
 		DataRef settings(obs_source_get_settings(rec.source.get()));
 		obs_data_set_obj(s.get(), "settings", settings.get());
+		DataArrayRef fl(obs_data_array_create());
+		for (const FilterInfo &f : filters(id)) {
+			DataRef fd(obs_data_create());
+			obs_data_set_string(fd.get(), "id", f.id.c_str());
+			obs_data_set_string(fd.get(), "typeId", f.typeId.c_str());
+			obs_data_set_string(fd.get(), "name", f.name.c_str());
+			obs_data_set_bool(fd.get(), "enabled", f.enabled);
+			DataRef fs(obs_source_get_settings(filters_.at(f.id).filter.get()));
+			obs_data_set_obj(fd.get(), "settings", fs.get());
+			obs_data_array_push_back(fl.get(), fd.get());
+		}
+		obs_data_set_array(s.get(), "filters", fl.get());
 		obs_data_array_push_back(sources.get(), s.get());
 	}
 	obs_data_set_array(root.get(), "scenes", scenes.get());
@@ -601,6 +973,15 @@ Status Studio::importJson(const std::string &json, std::vector<std::string> &war
 
 	// -- build
 	clearAll();
+	if (DataRef t(obs_data_get_obj(root.get(), "transition")); t) {
+		const int ms = obs_data_has_user_value(t.get(), "durationMs") ? int(std::clamp<long long>(obs_data_get_int(t.get(), "durationMs"), 0, 20000)) : -1;
+		Status st = setTransition(str(t.get(), "type"), ms);
+		if (st.ok())
+			if (DataRef settings(obs_data_get_obj(t.get(), "settings")); settings && ensureTransition().ok())
+				obs_source_update(transition_.get(), settings.get());
+		if (!st.ok())
+			warnings.push_back("The saved transition could not be restored (using Cut): " + st.error.message);
+	}
 	std::set<std::string> failed;
 	auto rekey = [](auto &map, const Id &from, const Id &to) {
 		auto node = map.extract(from);
@@ -619,6 +1000,20 @@ Status Studio::importJson(const std::string &json, std::vector<std::string> &war
 			continue;
 		}
 		rekey(sources_, *made.value, id);
+		DataArrayRef fl(obs_data_get_array(s.get(), "filters"));
+		for (size_t k = 0, n = fl ? obs_data_array_count(fl.get()) : 0; k < n; ++k) {
+			DataRef fd(obs_data_array_item(fl.get(), k));
+			auto f = addFilter(id, str(fd.get(), "typeId"), str(fd.get(), "name"));
+			if (!f) {
+				warnings.push_back("Filter '" + str(fd.get(), "name") + "' of source '" + name + "' was left out: " + f.error.message);
+				continue;
+			}
+			obs_source_t *fsrc = filters_.at(*f.value).filter.get();
+			if (DataRef fs(obs_data_get_obj(fd.get(), "settings")); fs)
+				obs_source_update(fsrc, fs.get());
+			if (obs_data_has_user_value(fd.get(), "enabled"))
+				obs_source_set_enabled(fsrc, obs_data_get_bool(fd.get(), "enabled"));
+		}
 		if (settings)
 			for (const char *k : kFileKeys) {
 				const std::string path = str(settings.get(), k);

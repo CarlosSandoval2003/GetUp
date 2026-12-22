@@ -10,7 +10,7 @@ Flickable {
     property var studio: null
     readonly property var s: studio ? studio.recordingSettings : ({})
     readonly property var rec: studio ? studio.recording : ({ state: "idle" })
-    readonly property bool busy: rec.state !== "idle"
+    readonly property bool busy: rec.state !== "idle" || (studio ? studio.replay.state !== "idle" : false)
     function set(key, v) { studio.setRecordingSetting(key, v) }
     function encoderChoices(list) { return (list || []).map(e => ({ label: e.label, value: e.id, disabled: false })) }
 
@@ -31,7 +31,7 @@ Flickable {
             wrapMode: Text.WordWrap
             color: Theme.warning
             font.pixelSize: Theme.fontCaption
-            text: "Recording in progress: stop it to change these settings."
+            text: "Recording or replay buffer in progress: stop it to change these settings."
         }
         GField {
             Layout.fillWidth: true
@@ -45,9 +45,7 @@ Flickable {
             Layout.fillWidth: true
             enabled: !root.busy
             current: root.s.container !== undefined ? root.s.container : "mkv"
-            model: [ { label: "MKV (safest)", value: "mkv", disabled: false },
-                     { label: "MP4", value: "mp4", disabled: false },
-                     { label: "MOV", value: "mov", disabled: false } ]
+            model: root.studio ? root.studio.containers.map(c => ({ label: c.label, value: c.key, disabled: false })) : []
             Accessible.name: "Format"
             onPicked: (v) => root.set("container", v)
         }
@@ -57,7 +55,38 @@ Flickable {
             wrapMode: Text.WordWrap
             color: Theme.warning
             font.pixelSize: Theme.fontCaption
-            text: "If GetUp or the PC stops during the recording, this format can leave an unplayable file. MKV survives it."
+            text: "If GetUp or the PC stops during the recording, this format can leave an unplayable file. MKV or Fragmented MP4 survive it."
+        }
+        Text { text: "Audio tracks recorded"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.space1
+            readonly property bool single: root.studio ? root.studio.containers.some(c => c.key === root.s.container && !c.multiTrack) : false
+            Repeater {
+                model: 6
+                delegate: GButton {
+                    required property int index
+                    readonly property bool on: root.s.tracks !== undefined && (root.s.tracks & (1 << index)) !== 0
+                    Layout.fillWidth: true
+                    compact: true
+                    text: String(index + 1)
+                    primary: on
+                    enabled: !root.busy
+                    Accessible.name: "Record audio track " + (index + 1) + ", " + (on ? "on" : "off")
+                    onClicked: {
+                        const single = parent.single
+                        const next = single ? (1 << index) : (on ? root.s.tracks & ~(1 << index) : root.s.tracks | (1 << index))
+                        if (next !== 0) root.set("tracks", next) // at least one track stays on
+                    }
+                }
+            }
+        }
+        Text {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            color: Theme.textTertiary
+            font.pixelSize: Theme.fontCaption
+            text: "Each audio input chooses which tracks it feeds in the Audio tab. FLV carries one track."
         }
         Text { text: "Video encoder"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption }
         GCombo {
@@ -104,6 +133,18 @@ Flickable {
         GField {
             Layout.fillWidth: true
             enabled: !root.busy
+            numeric: true
+            from: 1
+            to: 1200
+            stepSize: 5
+            label: "Replay buffer length"
+            unit: "s"
+            value: root.s.replaySeconds
+            onCommitted: (v) => root.set("replaySeconds", v)
+        }
+        GField {
+            Layout.fillWidth: true
+            enabled: !root.busy
             label: "File name format"
             value: root.s.filenameFormat !== undefined ? root.s.filenameFormat : ""
             onCommitted: (v) => root.set("filenameFormat", v)
@@ -113,7 +154,7 @@ Flickable {
             wrapMode: Text.WordWrap
             color: Theme.textTertiary
             font.pixelSize: Theme.fontCaption
-            text: "Tokens: %CCYY year, %MM month, %DD day, %hh hour, %mm minute, %ss second. An existing file is never overwritten."
+            text: "Replays use the same folder and format, with \"Replay \" in front. Tokens: %CCYY year, %MM month, %DD day, %hh hour, %mm minute, %ss second. An existing file is never overwritten."
         }
         Text {
             visible: root.rec.path !== undefined && root.rec.path !== ""

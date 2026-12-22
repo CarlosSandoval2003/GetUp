@@ -5,8 +5,9 @@ import QtQuick.Controls.Basic
 Button {
     id: root
     property bool primary: false
+    property bool compact: false // tighter side padding for buttons packed into a row
     implicitHeight: Theme.controlHeight
-    implicitWidth: Math.max(Theme.controlHeight, label.implicitWidth + Theme.space4 * 2)
+    implicitWidth: Math.max(Theme.controlHeight, label.implicitWidth + (compact ? Theme.space2 : Theme.space4) * 2)
     hoverEnabled: true
     font.pixelSize: Theme.fontControl
     font.weight: Font.Medium

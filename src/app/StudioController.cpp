@@ -5,13 +5,17 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFileInfo>
+#include <QUrl>
+#include <QQuickWindow>
+#include <QScreen>
 #include <QStandardPaths>
 #include <algorithm>
 #include <cmath>
 
 using namespace getup::obs;
 
-namespace {
+
 // Size shown to the user is what is drawn: (source size - crop) * scale. Without a first frame the source
 // size is 0, so the size is unknown and cannot be edited (position, rotation and crop still can).
 QVariantMap selectionMap(const ItemInfo &i, const SourceInfo &s)
@@ -29,12 +33,16 @@ QVariantMap selectionMap(const ItemInfo &i, const SourceInfo &s)
 		{"width", known ? double(std::abs(t.scaleX)) * (int(s.width) - t.cropLeft - t.cropRight) : 0.0},
 		{"height", known ? double(std::abs(t.scaleY)) * (int(s.height) - t.cropTop - t.cropBottom) : 0.0},
 		{"rotation", double(t.rotation)},
+		{"flipX", t.scaleX < 0},
+		{"flipY", t.scaleY < 0},
 		{"cropLeft", t.cropLeft},
 		{"cropTop", t.cropTop},
 		{"cropRight", t.cropRight},
 		{"cropBottom", t.cropBottom}};
 }
 
+
+namespace {
 const char *typeName(PropType t)
 {
 	switch (t) {
@@ -50,6 +58,7 @@ const char *typeName(PropType t)
 	case PropType::EditableList: return "editable_list";
 	case PropType::FrameRate: return "frame_rate";
 	case PropType::Group: return "group";
+	case PropType::Info: return "info";
 	default: return "unsupported";
 	}
 }
@@ -64,6 +73,10 @@ StudioController::StudioController(QObject *parent) : QObject(parent)
 	connect(&saveTimer_, &QTimer::timeout, this, &StudioController::saveNow);
 	audioTimer_.setInterval(33);
 	connect(&audioTimer_, &QTimer::timeout, this, &StudioController::pollAudio);
+	vcamTimer_.setInterval(500);
+	connect(&vcamTimer_, &QTimer::timeout, this, &StudioController::pollVirtualCam);
+	replayTimer_.setInterval(500);
+	connect(&replayTimer_, &QTimer::timeout, this, &StudioController::pollReplay);
 	recTimer_.setInterval(500);
 	connect(&recTimer_, &QTimer::timeout, this, &StudioController::pollRecording);
 	streamTimer_.setInterval(500);
@@ -89,6 +102,9 @@ bool StudioController::start()
 	runtime_ = std::move(*rt.value);
 	studio_ = std::make_unique<Studio>(*runtime_);
 	recorder_ = std::make_unique<Recorder>(*runtime_);
+	replayBuffer_ = std::make_unique<ReplayBuffer>(*runtime_);
+	virtualCam_ = std::make_unique<VirtualCam>(*runtime_);
+	vcam_["installed"] = VirtualCam::installed();
 	streamer_ = std::make_unique<Streamer>(*runtime_);
 	for (const std::string &n : listStreamServices())
 		streamServices_.append(QString::fromStdString(n));
@@ -117,14 +133,24 @@ bool StudioController::start()
 	return true;
 }
 
-void StudioController::attachPreview(PreviewHost *host)
+void StudioController::attachPreview(PreviewHost *host) { attachDisplay(host, preview_, true); }
+void StudioController::attachProgram(PreviewHost *host) { attachDisplay(host, programPreview_, false); }
+
+// One native display per host. The edit display also takes pointer input and shows the preview scene in Studio Mode;
+// the program display always shows what is on air.
+void StudioController::attachDisplay(PreviewHost *host, std::unique_ptr<Preview> &slot, bool edit)
 {
-	auto create = [this](quintptr hwnd, int w, int h) {
-		if (!runtime_ || preview_)
+	auto create = [this, host, &slot, edit](quintptr hwnd, int w, int h) {
+		if (!runtime_ || slot)
 			return;
 		auto p = Preview::create(*runtime_, reinterpret_cast<void *>(hwnd), uint32_t(w), uint32_t(h));
 		if (p) {
-			preview_ = std::move(*p.value);
+			slot = std::move(*p.value);
+			slot->setUiScale(float(host->pixelRatio()));
+			if (edit) {
+				syncDisplays();
+				updateOverlay();
+			}
 			message_.clear();
 		} else {
 			// A failed preview never stops the studio or an output (PLAN 3.3).
@@ -133,24 +159,78 @@ void StudioController::attachPreview(PreviewHost *host)
 		emit stateChanged();
 	};
 	connect(host, &PreviewHost::surfaceReady, this, create);
-	connect(host, &PreviewHost::surfaceResized, this, [this](int w, int h) {
-		if (preview_)
-			preview_->resize(uint32_t(w), uint32_t(h));
+	if (edit) {
+		previewHost_ = host;
+		connect(host, &PreviewHost::pointerPressed, this, [this](qreal x, qreal y, int m) { previewPress(x, y, m); });
+		connect(host, &PreviewHost::pointerMoved, this, [this](qreal x, qreal y, int m, bool down) { previewMove(x, y, m, down); });
+		connect(host, &PreviewHost::pointerReleased, this, [this](qreal x, qreal y, int m) { previewRelease(x, y, m); });
+	}
+	connect(host, &PreviewHost::surfaceResized, this, [&slot](int w, int h) {
+		if (slot)
+			slot->resize(uint32_t(w), uint32_t(h));
 	});
-	connect(host, &PreviewHost::surfaceVisibleChanged, this, [this](bool visible) {
-		if (preview_)
-			preview_->setEnabled(visible);
+	connect(host, &PreviewHost::surfaceVisibleChanged, this, [&slot](bool visible) {
+		if (slot)
+			slot->setEnabled(visible);
 	});
-	connect(host, &PreviewHost::surfaceAboutToBeDestroyed, this, [this] {
-		preview_.reset();
+	connect(host, &PreviewHost::surfaceAboutToBeDestroyed, this, [this, &slot] {
+		slot.reset();
 		emit stateChanged();
 	});
 	// The window may have been shown before this subscriber (and the engine) existed: catch up.
 	if (host->surfaceIsReady()) {
 		create(host->nativeHandle(), host->physicalSize().width(), host->physicalSize().height());
-		if (preview_)
-			preview_->setEnabled(host->surfaceVisible());
+		if (slot)
+			slot->setEnabled(host->surfaceVisible());
 	}
+}
+
+Id StudioController::editScene() const
+{
+	if (!studio_)
+		return {};
+	return studioMode_ && !studio_->previewScene().empty() ? studio_->previewScene() : studio_->programScene();
+}
+
+void StudioController::syncDisplays()
+{
+	if (!preview_ || !studio_)
+		return;
+	const bool showPreviewScene = studioMode_ && !studio_->previewScene().empty();
+	preview_->setScene(showPreviewScene ? studio_->sceneSource(studio_->previewScene()) : nullptr);
+}
+
+void StudioController::setStudioMode(bool on)
+{
+	if (!studio_ || on == studioMode_)
+		return;
+	studioMode_ = on;
+	selected_.clear();
+	// Entering: Preview starts on the scene that is on air (like OBS), so nothing jumps. Leaving: Preview is dropped.
+	report(studio_->setPreviewScene(on ? studio_->programScene() : Id{}));
+}
+
+void StudioController::setTransition(const QString &typeId, int durationMs)
+{
+	if (studio_)
+		report(studio_->setTransition(typeId.toStdString(), durationMs));
+}
+
+QVariantList StudioController::transitionProperties() { return studio_ ? propertyList(getup::obs::kTransitionSourceId) : QVariantList{}; }
+
+void StudioController::setTransitionProperty(const QString &name, const QString &value)
+{
+	if (studio_)
+		report(getup::obs::setProperty(*studio_, getup::obs::kTransitionSourceId, name.toStdString(), value.toStdString()));
+	markDirty();
+}
+
+void StudioController::transitionToProgram()
+{
+	if (!studio_ || !studioMode_)
+		return;
+	selected_.clear(); // the edited scene changes with the swap
+	report(studio_->transitionToProgram());
 }
 
 void StudioController::report(const Status &s)
@@ -159,19 +239,79 @@ void StudioController::report(const Status &s)
 	refresh();
 }
 
+void StudioController::openProjector(const QString &sceneId, bool fullscreen)
+{
+	if (!runtime_ || !studio_)
+		return;
+	for (auto &p : projectors_)
+		if (p->sceneId() == sceneId) {
+			if (fullscreen && p->visibility() != QWindow::FullScreen)
+				p->showFullScreen();
+			p->raise();
+			p->requestActivate();
+			return;
+		}
+	QString title = "GetUp - Program";
+	obs_source_t *scene = nullptr;
+	if (!sceneId.isEmpty()) {
+		scene = studio_->sceneSource(sceneId.toStdString());
+		if (!scene)
+			return report(Status{Error{"not_found", "That scene no longer exists.", {}}});
+		for (const SceneInfo &s : studio_->scenes())
+			if (s.id == sceneId.toStdString())
+				title = "GetUp - " + QString::fromStdString(s.name);
+	}
+	QScreen *screen = previewHost_ && previewHost_->window() ? previewHost_->window()->screen() : nullptr;
+	auto p = std::make_unique<Projector>(*runtime_, sceneId, title, fullscreen, screen);
+	if (!p->ready())
+		return report(Status{Error{"preview_failed", p->error().isEmpty() ? "The projector window could not start its display." : p->error().toStdString(), {}}});
+	p->display()->setScene(scene);
+	// The close event runs inside the window: remove it after the event returns.
+	connect(p.get(), &Projector::closed, this, [this](Projector *self) {
+		QMetaObject::invokeMethod(this, [this, self] {
+			std::erase_if(projectors_, [self](const auto &q) { return q.get() == self; });
+			emit projectorsChanged();
+		}, Qt::QueuedConnection);
+	});
+	projectors_.push_back(std::move(p));
+	emit projectorsChanged();
+	report({});
+}
+
+void StudioController::closeProjectors()
+{
+	if (projectors_.empty())
+		return;
+	projectors_.clear();
+	emit projectorsChanged();
+}
+
+quint64 StudioController::projectorDraws(const QString &sceneId) const
+{
+	for (const auto &p : projectors_)
+		if (p->sceneId() == sceneId && p->display())
+			return p->display()->drawCount();
+	return 0;
+}
+
 void StudioController::refresh()
 {
+	if (studio_ && !projectors_.empty() && std::erase_if(projectors_, [&](const auto &p) { return !p->sceneId().isEmpty() && !studio_->sceneSource(p->sceneId().toStdString()); }))
+		emit projectorsChanged(); // a deleted scene takes its projector with it
+	if (studio_ && studioMode_ && studio_->previewScene().empty() && !studio_->programScene().empty())
+		studio_->setPreviewScene(studio_->programScene()); // e.g. after loading another collection
 	markDirty(); // every studio edit ends here; selection-only refreshes cost one identical autosave
 	scenes_.clear();
 	items_.clear();
 	kinds_.clear();
 	selection_.clear();
 	if (studio_) {
-		const Id program = studio_->programScene();
+		const Id program = studio_->programScene(), edit = editScene();
 		const std::vector<SourceInfo> sources = studio_->sources();
 		for (const SceneInfo &s : studio_->scenes()) {
-			scenes_.append(QVariantMap{{"id", QString::fromStdString(s.id)}, {"name", QString::fromStdString(s.name)}, {"program", s.id == program}});
-			if (s.id != program)
+			scenes_.append(QVariantMap{{"id", QString::fromStdString(s.id)}, {"name", QString::fromStdString(s.name)}, {"program", s.id == program},
+						   {"preview", studioMode_ && s.id == studio_->previewScene()}, {"editing", s.id == edit}});
+			if (s.id != edit)
 				continue;
 			for (const ItemInfo &i : s.items) {
 				items_.append(QVariantMap{{"id", QString::fromStdString(i.id)},
@@ -192,7 +332,17 @@ void StudioController::refresh()
 						  {"available", k.available},
 						  {"reason", QString::fromStdString(k.reason)}});
 	}
+	transition_ = studio_ ? QVariantMap{{"type", QString::fromStdString(studio_->transitionType())}, {"durationMs", studio_->transitionDurationMs()},
+					    {"cut", studio_->transitionType() == getup::obs::kCutTransition}}
+			      : QVariantMap{};
+	transitionTypes_.clear();
+	if (studio_ && runtime_)
+		for (const getup::obs::TransitionType &t : getup::obs::transitionTypes())
+			transitionTypes_.append(QVariantMap{{"id", QString::fromStdString(t.id)}, {"name", QString::fromStdString(t.name)}});
+	syncDisplays();
+	updateOverlay();
 	emit stateChanged();
+	emit selectionChanged();
 }
 
 void StudioController::addScene(const QString &name)
@@ -202,10 +352,19 @@ void StudioController::addScene(const QString &name)
 	auto r = studio_->createScene(name.toStdString());
 	if (!r)
 		return report(Status{r.error});
-	report(studio_->setProgramScene(*r.value));
+	selectScene(QString::fromStdString(*r.value)); // on air, or into Preview in Studio Mode
 }
 
-void StudioController::selectScene(const QString &id) { if (studio_) report(studio_->setProgramScene(id.toStdString())); }
+void StudioController::selectScene(const QString &id)
+{
+	if (!studio_)
+		return;
+	if (studioMode_) {
+		selected_.clear();
+		return report(studio_->setPreviewScene(id.toStdString())); // Studio Mode: only Transition puts it on air
+	}
+	report(studio_->setProgramScene(id.toStdString()));
+}
 
 void StudioController::duplicateScene(const QString &id)
 {
@@ -214,17 +373,55 @@ void StudioController::duplicateScene(const QString &id)
 	for (const SceneInfo &s : studio_->scenes())
 		if (s.id == id.toStdString()) {
 			auto r = studio_->duplicateScene(s.id, s.name + " copy");
-			return r ? report(studio_->setProgramScene(*r.value)) : report(Status{r.error});
+			return r ? selectScene(QString::fromStdString(*r.value)) : report(Status{r.error});
 		}
 }
 
+// The on-air scene cannot be deleted: outside Studio Mode the program first moves to another scene (cut, like the old
+// button did); in Studio Mode the program stays and only a scene that is not on air can go.
 void StudioController::deleteScene(const QString &id)
 {
 	if (!studio_)
 		return;
-	if (studio_->scenes().size() < 2) // the program channel always needs a scene
+	const std::vector<SceneInfo> all = studio_->scenes();
+	if (all.size() < 2) // the program channel always needs a scene
 		return report(Status{Error{"last_scene", "The last scene cannot be deleted.", {}}});
+	if (id.toStdString() == studio_->programScene()) {
+		if (studioMode_)
+			return report(Status{Error{"scene_active", "The scene on air cannot be deleted: send another scene to Program first.", {}}});
+		for (const SceneInfo &s : all)
+			if (s.id != studio_->programScene()) {
+				if (Status st = studio_->setProgramScene(s.id); !st.ok())
+					return report(st);
+				break;
+			}
+	}
 	report(studio_->deleteScene(id.toStdString()));
+}
+
+void StudioController::renameScene(const QString &id, const QString &name)
+{
+	if (studio_)
+		report(studio_->renameScene(id.toStdString(), name.trimmed().toStdString()));
+}
+
+void StudioController::moveScene(const QString &id, int dir)
+{
+	if (studio_)
+		report(studio_->moveScene(id.toStdString(), dir < 0 ? Move::Up : Move::Down));
+}
+
+void StudioController::arrange(const QString &itemId, const QString &how)
+{
+	static const std::pair<const char *, Arrange> kinds[] = {{"flipH", Arrange::FlipH}, {"flipV", Arrange::FlipV}, {"fit", Arrange::Fit},
+								 {"stretch", Arrange::Stretch}, {"center", Arrange::Center},
+								 {"centerH", Arrange::CenterH}, {"centerV", Arrange::CenterV}};
+	if (!studio_)
+		return;
+	for (const auto &[name, kind] : kinds)
+		if (how == name)
+			return report(studio_->arrangeItem(itemId.toStdString(), kind));
+	report(Status{Error{"config_invalid", "Unknown arrange action.", {}}});
 }
 
 void StudioController::addSource(const QString &kindKey, const QString &name)
@@ -238,16 +435,51 @@ void StudioController::addSource(const QString &kindKey, const QString &name)
 	if (k->key == "display" || k->key == "window" || k->key == "video_device" || k->key == "game")
 		return report(Status{Error{"target_required", "Choose a target for this capture first.", {}}});
 	std::string settings;
+	if (k->key == "image" || k->key == "media")
+		return report(Status{Error{"target_required", "Choose a file for this source first.", {}}});
+	if (k->key == "text") // a readable default; the Inspector edits text, font and colour
+		settings = R"({"text":"Text","font":{"face":"Arial","size":96,"style":"Regular","flags":0},"color":4294967295,"extents":false})";
 	if (k->key == "color")
 		settings = "{\"color\":4283782485,\"width\":" + std::to_string(runtime_->config().width) + ",\"height\":" + std::to_string(runtime_->config().height) + "}"; // 0xFF555555 ABGR; fills the canvas
 	auto src = studio_->createSource(k->upstreamId, name.toStdString(), settings);
 	if (!src)
 		return report(Status{src.error});
 	for (const SceneInfo &s : studio_->scenes())
-		if (s.id == studio_->programScene()) {
+		if (s.id == editScene()) {
 			auto item = studio_->addItem(s.id, *src.value);
 			return item ? report({}) : report(Status{item.error});
 		}
+}
+
+// Image and media sources take a local file; the name defaults to the file name.
+void StudioController::addFileSource(const QString &kindKey, const QString &fileUrl)
+{
+	if (!studio_)
+		return;
+	const QString path = fileUrl.startsWith("file:") ? QUrl(fileUrl).toLocalFile() : fileUrl;
+	const auto kinds = getup::obs::sourceKinds();
+	const SourceKind *k = findKind(kinds, kindKey.toStdString());
+	if ((kindKey != "image" && kindKey != "media") || !k || !k->available)
+		return report(Status{Error{"source_unsupported", "This source class is not available.", {}}});
+	if (!QFileInfo(path).isFile())
+		return report(Status{Error{"invalid_path", "That file does not exist.", {}}});
+	DataRef d(obs_data_create());
+	if (kindKey == "image") {
+		obs_data_set_string(d.get(), "file", path.toUtf8().constData());
+	} else {
+		obs_data_set_bool(d.get(), "is_local_file", true);
+		obs_data_set_string(d.get(), "local_file", path.toUtf8().constData());
+		obs_data_set_bool(d.get(), "looping", false);
+	}
+	auto src = studio_->createSource(k->upstreamId, QFileInfo(path).completeBaseName().toStdString(), obs_data_get_json(d.get()));
+	if (!src)
+		return report(Status{src.error});
+	auto item = studio_->addItem(editScene(), *src.value);
+	if (!item) {
+		studio_->deleteSource(*src.value);
+		return report(Status{item.error});
+	}
+	report({});
 }
 
 void StudioController::removeItem(const QString &id) { if (studio_) report(studio_->removeItem(id.toStdString())); }
@@ -276,6 +508,61 @@ void StudioController::pollRecording()
 		}
 	}
 	emit recordingChanged();
+}
+
+void StudioController::pollVirtualCam()
+{
+	if (!virtualCam_)
+		return;
+	const VirtualCamInfo i = virtualCam_->info();
+	static const char *names[] = {"idle", "running", "stopping"};
+	vcam_ = {{"state", names[int(i.state)]}, {"installed", VirtualCam::installed()}, {"error", QString::fromStdString(i.lastError)}};
+	if (i.state == VirtualCamState::Idle)
+		vcamTimer_.stop();
+	emit virtualCamChanged();
+}
+
+void StudioController::startVirtualCam()
+{
+	if (!virtualCam_)
+		return;
+	report(virtualCam_->start());
+	vcamTimer_.start();
+	pollVirtualCam();
+	if (vcam_["state"] == "running" && !vcam_["installed"].toBool()) { // it runs, but nobody can see it yet: say how to fix that
+		message_ = "The virtual camera is on, but its Windows driver is not registered, so other programs cannot see it. Run virtualcam-install.bat (next to GetUp.exe, in core\\win-dshow\\data) once as administrator.";
+		emit stateChanged();
+	}
+}
+
+void StudioController::stopVirtualCam()
+{
+	if (!virtualCam_)
+		return;
+	report(virtualCam_->stop());
+	pollVirtualCam();
+}
+
+void StudioController::pollReplay()
+{
+	if (!replayBuffer_)
+		return;
+	const ReplayInfo i = replayBuffer_->info();
+	static const char *names[] = {"idle", "starting", "buffering", "stopping"};
+	const QString was = replay_.value("state").toString();
+	replay_ = {{"state", names[int(i.state)]},
+		   {"saved", i.saved},
+		   {"saving", i.saving},
+		   {"lastSaved", QDir::toNativeSeparators(QString::fromStdString(i.lastSaved.string()))},
+		   {"error", QString::fromStdString(i.lastError)}};
+	if (i.state == ReplayState::Idle) {
+		replayTimer_.stop();
+		if (was != "idle" && !i.lastError.empty()) {
+			message_ = QString::fromStdString(i.lastError);
+			emit stateChanged();
+		}
+	}
+	emit replayChanged();
 }
 
 void StudioController::pollStream()
@@ -499,7 +786,8 @@ void StudioController::publishAudio()
 									  {"deviceId", QString::fromStdString(i.deviceId)},
 									  {"state", states[int(i.state)]},
 									  {"muted", i.muted},
-									  {"volumeDb", double(i.volumeDb)}};
+									  {"volumeDb", double(i.volumeDb)},
+									  {"tracks", i.tracks}};
 			capturing |= i.state != DeviceState::Off;
 		}
 	if (!capturing) { // nothing to meter: no timer wakeups, meters read silence
@@ -589,6 +877,13 @@ void StudioController::setAudioVolume(const QString &key, double db)
 	reportAudio(mixer_->setVolumeDb(key.toStdString(), float(db)));
 }
 
+void StudioController::setAudioTracks(const QString &key, int mask)
+{
+	if (!mixer_)
+		return;
+	reportAudio(mixer_->setTracks(key.toStdString(), mask));
+}
+
 void StudioController::restartAudio(const QString &key)
 {
 	if (!mixer_)
@@ -605,6 +900,7 @@ void StudioController::startRecording()
 	c.directory = std::filesystem::path(dir.toStdWString());
 	c.filenameFormat = recSettings_["filenameFormat"].toString().toStdString();
 	c.container = recSettings_["container"].toString().toStdString();
+	c.tracks = recSettings_["tracks"].toInt();
 	c.videoEncoderId = recSettings_["videoEncoder"].toString().toStdString();
 	c.audioEncoderId = recSettings_["audioEncoder"].toString().toStdString();
 	c.videoBitrateKbps = recSettings_["videoBitrate"].toInt();
@@ -625,6 +921,43 @@ void StudioController::stopRecording()
 	pollRecording();
 }
 
+void StudioController::startReplay()
+{
+	if (!replayBuffer_)
+		return;
+	ReplayConfig c;
+	const QString dir = recSettings_["directory"].toString();
+	c.directory = std::filesystem::path(dir.toStdWString());
+	c.filenameFormat = ("Replay " + recSettings_["filenameFormat"].toString()).toStdString();
+	c.container = recSettings_["container"].toString().toStdString();
+	c.videoEncoderId = recSettings_["videoEncoder"].toString().toStdString();
+	c.audioEncoderId = recSettings_["audioEncoder"].toString().toStdString();
+	c.videoBitrateKbps = recSettings_["videoBitrate"].toInt();
+	c.audioBitrateKbps = recSettings_["audioBitrate"].toInt();
+	c.seconds = recSettings_["replaySeconds"].toInt();
+	if (dir == QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) + "/GetUp"))
+		QDir().mkpath(dir);
+	report(replayBuffer_->start(c));
+	replayTimer_.start();
+	pollReplay();
+}
+
+void StudioController::saveReplay()
+{
+	if (!replayBuffer_)
+		return;
+	report(replayBuffer_->save());
+	pollReplay();
+}
+
+void StudioController::stopReplay()
+{
+	if (!replayBuffer_)
+		return;
+	report(replayBuffer_->stop());
+	pollReplay();
+}
+
 Status StudioController::applyRecordingSetting(const QString &key, const QVariant &value)
 {
 	auto bad = [](const char *code, const char *msg) { return Status{Error{code, msg, {}}}; };
@@ -635,12 +968,22 @@ Status StudioController::applyRecordingSetting(const QString &key, const QVarian
 		return false;
 	};
 	QVariant v = value;
-	if (key == "container" && value.toString() != "mkv" && value.toString() != "mp4" && value.toString() != "mov")
-		return bad("config_invalid", "The container must be mkv, mp4 or mov.");
+	if (key == "container" && !findContainer(value.toString().toStdString()))
+		return bad("config_invalid", "Unknown recording format.");
 	if ((key == "videoEncoder" && !knownEncoder(videoEncoders_, value.toString())) ||
 	    (key == "audioEncoder" && !knownEncoder(audioEncoders_, value.toString())))
 		return bad("encoder_unsupported", "That encoder is not available on this computer.");
-	if (key == "videoBitrate" || key == "audioBitrate") {
+	if (key == "tracks") {
+		bool ok = false;
+		v = value.toInt(&ok);
+		if (!ok || v.toInt() < 1 || v.toInt() > 63)
+			return bad("config_invalid", "Choose at least one of the six audio tracks.");
+	} else if (key == "replaySeconds") {
+		bool ok = false;
+		v = value.toInt(&ok);
+		if (!ok || v.toInt() < 1 || v.toInt() > 1200)
+			return bad("config_invalid", "Enter the replay length as 1 to 1200 seconds.");
+	} else if (key == "videoBitrate" || key == "audioBitrate") {
 		bool ok = false;
 		v = value.toInt(&ok);
 		if (!ok)
@@ -656,8 +999,8 @@ Status StudioController::applyRecordingSetting(const QString &key, const QVarian
 
 void StudioController::setRecordingSetting(const QString &key, const QVariant &value)
 {
-	if (recording_.value("state").toString() != "idle")
-		return report(Status{Error{"recording_active", "Stop the recording before changing its settings.", {}}});
+	if (recording_.value("state").toString() != "idle" || replay_.value("state").toString() != "idle")
+		return report(Status{Error{"recording_active", "Stop the recording and the replay buffer before changing its settings.", {}}});
 	const Status s = applyRecordingSetting(key, value);
 	if (!s.ok())
 		return report(s);
@@ -674,7 +1017,7 @@ bool StudioController::findItem(const Id &id, ItemInfo &item, SourceInfo &source
 	if (!studio_)
 		return false;
 	for (const SceneInfo &s : studio_->scenes()) {
-		if (s.id != studio_->programScene())
+		if (s.id != editScene())
 			continue;
 		for (const ItemInfo &i : s.items)
 			if (i.id == id)
@@ -746,14 +1089,11 @@ void StudioController::renameSource(const QString &itemId, const QString &name)
 	report(studio_->renameSource(item.sourceId, name.trimmed().toStdString()));
 }
 
-QVariantList StudioController::properties(const QString &itemId)
+// Property list of any source id the studio knows (a source, a filter or the transition).
+QVariantList StudioController::propertyList(const Id &sourceId)
 {
 	QVariantList out;
-	ItemInfo item;
-	SourceInfo src;
-	if (!findItem(itemId.toStdString(), item, src))
-		return out;
-	auto props = describeProperties(*studio_, item.sourceId);
+	auto props = describeProperties(*studio_, sourceId);
 	if (!props) {
 		message_ = QString::fromStdString(props.error.message);
 		emit stateChanged();
@@ -777,10 +1117,64 @@ QVariantList StudioController::properties(const QString &itemId)
 				       {"step", p.step},
 				       {"value", QString::fromStdString(p.value)},
 				       {"editableList", p.editableList},
+				       {"alpha", p.alpha},
 				       {"choices", choices}});
 	}
 	return out;
 }
+
+QVariantList StudioController::properties(const QString &itemId)
+{
+	ItemInfo item;
+	SourceInfo src;
+	return findItem(itemId.toStdString(), item, src) ? propertyList(item.sourceId) : QVariantList{};
+}
+
+QVariantList StudioController::filterProperties(const QString &filterId) { return studio_ ? propertyList(filterId.toStdString()) : QVariantList{}; }
+
+void StudioController::setFilterProperty(const QString &filterId, const QString &name, const QString &value)
+{
+	if (studio_)
+		report(getup::obs::setProperty(*studio_, filterId.toStdString(), name.toStdString(), value.toStdString()));
+}
+
+QVariantList StudioController::filters(const QString &itemId)
+{
+	QVariantList out;
+	ItemInfo item;
+	SourceInfo src;
+	if (studio_ && findItem(itemId.toStdString(), item, src))
+		for (const getup::obs::FilterInfo &f : studio_->filters(item.sourceId))
+			out.append(QVariantMap{{"id", QString::fromStdString(f.id)}, {"name", QString::fromStdString(f.name)}, {"typeId", QString::fromStdString(f.typeId)},
+					       {"enabled", f.enabled}, {"audio", f.audio}});
+	return out;
+}
+
+QVariantList StudioController::filterTypes(const QString &itemId)
+{
+	QVariantList out;
+	ItemInfo item;
+	SourceInfo src;
+	if (studio_ && findItem(itemId.toStdString(), item, src))
+		for (const getup::obs::FilterType &t : studio_->filterTypes(item.sourceId))
+			out.append(QVariantMap{{"id", QString::fromStdString(t.id)}, {"name", QString::fromStdString(t.name)}, {"audio", t.audio}});
+	return out;
+}
+
+void StudioController::addFilter(const QString &itemId, const QString &typeId, const QString &name)
+{
+	ItemInfo item;
+	SourceInfo src;
+	if (!studio_ || !findItem(itemId.toStdString(), item, src))
+		return report(Status{Error{"not_found", "That source is no longer in the scene.", {}}});
+	auto r = studio_->addFilter(item.sourceId, typeId.toStdString(), name.trimmed().toStdString());
+	report(r ? Status{} : Status{r.error});
+}
+
+void StudioController::removeFilter(const QString &filterId) { if (studio_) report(studio_->removeFilter(filterId.toStdString())); }
+void StudioController::moveFilter(const QString &filterId, int direction) { if (studio_) report(studio_->moveFilter(filterId.toStdString(), direction < 0 ? Move::Up : Move::Down)); }
+void StudioController::setFilterEnabled(const QString &filterId, bool on) { if (studio_) report(studio_->setFilterEnabled(filterId.toStdString(), on)); }
+void StudioController::renameFilter(const QString &filterId, const QString &name) { if (studio_) report(studio_->renameFilter(filterId.toStdString(), name.trimmed().toStdString())); }
 
 void StudioController::setSourceProperty(const QString &itemId, const QString &name, const QString &value)
 {
@@ -839,7 +1233,7 @@ void StudioController::addCapture(const QString &kindKey, const QString &value, 
 	auto src = studio_->createSource(k->upstreamId, label.toStdString().empty() ? k->label : label.toStdString(), obs_data_get_json(d.get()));
 	if (!src)
 		return report(Status{src.error});
-	auto item = studio_->addItem(studio_->programScene(), *src.value);
+	auto item = studio_->addItem(editScene(), *src.value);
 	if (!item) {
 		studio_->deleteSource(*src.value);
 		return report(Status{item.error});

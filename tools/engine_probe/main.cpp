@@ -4,6 +4,8 @@
 //       [--duration-seconds N] [--adapter N] [--cycles N]
 //   --switch                                with --record-fixture: record a Studio session instead (P02-05):
 //                                           red -> blue cut, source added + deleted while recording, back to red
+//   --fade                                  with --record-fixture: E6 transitions (6 s): red -> blue fade 1 s at 2 s, type changed
+//                                           to swipe while on air at 3.5 s, swipe back to red at 4 s (verify-fade.py)
 //   --capture-matrix <out.json> [--media f] [--include-camera] [--exe <game.exe>]   one real instance per source class, PASS/SKIP/FAIL
 //   --record-audio <file.mkv> --audio-mode tone|devices [--seconds N] [--mic <device id|default>] [--report f.json]   E2: Recorder + AudioMixer
 //   --stream <rtmp(s) url> --key K [--seconds N] [--delay S] [--expect-reconnect] [--report f.json]   E3: Streamer + AudioMixer to a (local) server
@@ -18,9 +20,14 @@
 #include "CaptureMatrix.h"
 #include "ObsRuntime.h"
 #include "Recording.h"
+#include "Audio.h"
+#include "Recorder.h"
+#include "ReplayBuffer.h"
+#include "SourceCatalog.h"
 #include "StreamProbe.h"
 #include "Studio.h"
 #include "TestSources.h"
+#include "VirtualCam.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -159,6 +166,285 @@ RecordingResult recordSwitchSession(ObsRuntime &engine, const fs::path &path)
 	return r;
 }
 
+// E6 evidence scenario (6 s), checked by verify-fade.py.
+//   0-2 s Red | 2 s fade (1000 ms) to Blue | 3.5 s transition type -> swipe (600 ms), on air | 4 s swipe to Red | 6 s end
+RecordingResult recordFadeSession(ObsRuntime &engine, const fs::path &path)
+{
+	Studio studio(engine);
+	RecordingResult fail;
+	auto bad = [&](const char *what, const Error &e) {
+		fail.error = {e.code.empty() ? "scenario_failed" : e.code, std::string(what) + ": " + e.message, {}};
+		return fail;
+	};
+	auto red = studio.createSource("color_source_v3", "Red", R"({"color":4278190335,"width":1920,"height":1080})");
+	auto blue = studio.createSource("color_source_v3", "Blue", R"({"color":4294901760,"width":1920,"height":1080})"); // ABGR
+	auto tone = studio.createSource(kTestToneId, "Tone");
+	auto sa = studio.createScene("Red scene"), sb = studio.createScene("Blue scene");
+	if (!red || !blue || !tone || !sa || !sb)
+		return bad("setup", red ? (blue ? (tone ? sa.error : tone.error) : blue.error) : red.error);
+	studio.addItem(*sa.value, *red.value);
+	studio.addItem(*sa.value, *tone.value);
+	studio.addItem(*sb.value, *blue.value);
+	studio.addItem(*sb.value, *tone.value);
+	if (auto st = studio.setTransition("fade_transition", 1000); !st.ok())
+		return bad("transition", st.error);
+	if (auto st = studio.setProgramScene(*sa.value); !st.ok())
+		return bad("program", st.error);
+
+	RecordingRequest req;
+	req.outputPath = path;
+	req.durationSeconds = 6;
+	req.useFixtureScene = false;
+	Error scenarioError;
+	req.whileRecording = [&] {
+		using namespace std::chrono;
+		const auto t0 = steady_clock::now();
+		auto at = [&](int ms) { std::this_thread::sleep_until(t0 + milliseconds(ms)); };
+		at(2000);
+		if (auto st = studio.setProgramScene(*sb.value); !st.ok()) scenarioError = st.error;
+		at(3500);
+		if (auto st = studio.setTransition("swipe_transition", 600); !st.ok()) scenarioError = st.error;
+		at(4000);
+		if (auto st = studio.setProgramScene(*sa.value); !st.ok()) scenarioError = st.error;
+	};
+	RecordingResult r = recordFixture(engine, req);
+	if (r.ok && !scenarioError.code.empty())
+		return bad("scenario", scenarioError);
+	return r;
+}
+
+// E6 evidence scenario (6 s), checked by verify-filters.py: a video filter (saturation -1 = greyscale) on the red source and an
+// audio filter (gain -20 dB) on the tone, both added at 2 s with settings, switched off at 4 s.
+RecordingResult recordFilterSession(ObsRuntime &engine, const fs::path &path)
+{
+	Studio studio(engine);
+	RecordingResult fail;
+	auto bad = [&](const char *what, const Error &e) {
+		fail.error = {e.code.empty() ? "scenario_failed" : e.code, std::string(what) + ": " + e.message, {}};
+		return fail;
+	};
+	auto red = studio.createSource("color_source_v3", "Red", R"({"color":4278190335,"width":1920,"height":1080})");
+	auto tone = studio.createSource(kTestToneId, "Tone");
+	auto scene = studio.createScene("Filters");
+	if (!red || !tone || !scene)
+		return bad("setup", red ? (tone ? scene.error : tone.error) : red.error);
+	studio.addItem(*scene.value, *red.value);
+	studio.addItem(*scene.value, *tone.value);
+	if (auto st = studio.setProgramScene(*scene.value); !st.ok())
+		return bad("program", st.error);
+
+	RecordingRequest req;
+	req.outputPath = path;
+	req.durationSeconds = 6;
+	req.useFixtureScene = false;
+	Error scenarioError;
+	req.whileRecording = [&] {
+		using namespace std::chrono;
+		const auto t0 = steady_clock::now();
+		auto at = [&](int ms) { std::this_thread::sleep_until(t0 + milliseconds(ms)); };
+		auto fail = [&](const Error &e) { if (scenarioError.code.empty()) scenarioError = e; };
+		at(2000);
+		auto vf = studio.addFilter(*red.value, "color_filter_v2", "Grey");
+		auto af = studio.addFilter(*tone.value, "gain_filter", "Quieter");
+		if (!vf || !af)
+			return fail(vf ? af.error : vf.error);
+		if (auto st = setProperty(studio, *vf.value, "saturation", "-1"); !st.ok()) fail(st.error);
+		if (auto st = setProperty(studio, *af.value, "db", "-20"); !st.ok()) fail(st.error);
+		at(4000);
+		if (auto st = studio.setFilterEnabled(*vf.value, false); !st.ok()) fail(st.error);
+		if (auto st = studio.setFilterEnabled(*af.value, false); !st.ok()) fail(st.error);
+	};
+	RecordingResult r = recordFixture(engine, req);
+	if (r.ok && !scenarioError.code.empty())
+		return bad("scenario", scenarioError);
+	return r;
+}
+
+// E7 evidence scenario (~13 s), checked by verify-replay.py. Replay buffer of 5 s on a program that is red for 4 s and then blue,
+// and carries a 440 Hz tone: save at 11 s and again at 12.5 s. `dir` receives the files (it is emptied by the ctest fixture).
+RecordingResult recordReplaySession(ObsRuntime &engine, const fs::path &dir)
+{
+	Studio studio(engine);
+	RecordingResult fail;
+	auto bad = [&](const char *what, const Error &e) {
+		fail.error = {e.code.empty() ? "scenario_failed" : e.code, std::string(what) + ": " + e.message, {}};
+		return fail;
+	};
+	auto red = studio.createSource("color_source_v3", "Red", R"({"color":4278190335,"width":1920,"height":1080})");
+	auto blue = studio.createSource("color_source_v3", "Blue", R"({"color":4294901760,"width":1920,"height":1080})");
+	auto tone = studio.createSource(kTestToneId, "Tone");
+	auto sa = studio.createScene("A"), sb = studio.createScene("B");
+	if (!red || !blue || !tone || !sa || !sb)
+		return bad("setup", red ? (blue ? (tone ? sa.error : tone.error) : blue.error) : red.error);
+	studio.addItem(*sa.value, *red.value);
+	studio.addItem(*sa.value, *tone.value);
+	studio.addItem(*sb.value, *blue.value);
+	studio.addItem(*sb.value, *tone.value);
+	if (auto st = studio.setProgramScene(*sa.value); !st.ok())
+		return bad("program", st.error);
+	std::error_code ec;
+	fs::create_directories(dir, ec);
+
+	ReplayBuffer rb(engine);
+	ReplayConfig cfg;
+	cfg.directory = dir;
+	cfg.seconds = 5;
+	if (auto st = rb.start(cfg); !st.ok())
+		return bad("start", st.error);
+	using namespace std::chrono;
+	const auto t0 = steady_clock::now();
+	auto at = [&](int ms) { std::this_thread::sleep_until(t0 + milliseconds(ms)); };
+	auto waitSaved = [&](int n) {
+		for (int i = 0; i < 200 && rb.info().saved < n; ++i)
+			std::this_thread::sleep_for(milliseconds(50));
+		return rb.info().saved >= n;
+	};
+	at(4000);
+	if (auto st = studio.setProgramScene(*sb.value); !st.ok())
+		return bad("program", st.error);
+	at(11000);
+	if (auto st = rb.save(); !st.ok())
+		return bad("save 1", st.error);
+	if (rb.save().error.code != "save_in_progress")
+		return bad("save", {"scenario_failed", "a second save while muxing was not refused", {}});
+	if (!waitSaved(1))
+		return bad("save 1", {"scenario_failed", "the first replay was never reported as saved", {}});
+	at(12500);
+	if (auto st = rb.save(); !st.ok())
+		return bad("save 2", st.error);
+	if (!waitSaved(2))
+		return bad("save 2", {"scenario_failed", "the second replay was never reported as saved", {}});
+	const ReplayInfo info = rb.info();
+	std::printf("replay: saved=%d last=%s\n", info.saved, info.lastSaved.string().c_str());
+	if (auto st = rb.stop(); !st.ok())
+		return bad("stop", st.error);
+	for (int i = 0; i < 200 && rb.info().state != ReplayState::Idle; ++i)
+		std::this_thread::sleep_for(milliseconds(50));
+	fail.ok = rb.info().state == ReplayState::Idle && info.saved == 2 && !info.lastSaved.empty();
+	fail.totalFrames = info.saved;
+	if (!fail.ok)
+		fail.error = {"scenario_failed", "the buffer did not stop cleanly or the saved path is missing", {}};
+	return fail;
+}
+
+// E8 evidence scenario (~6 s), checked by verify-tracks.py: two tone strips, A (0 dB) only on track 1 and B (-20 dB) only on track 2,
+// recorded as a two-track file in the container named by `container`.
+RecordingResult recordTracksSession(ObsRuntime &engine, const fs::path &path, const std::string &container)
+{
+	Studio studio(engine);
+	RecordingResult fail;
+	auto bad = [&](const char *what, const Error &e) {
+		fail.error = {e.code.empty() ? "scenario_failed" : e.code, std::string(what) + ": " + e.message, {}};
+		return fail;
+	};
+	auto red = studio.createSource("color_source_v3", "Red", R"({"color":4278190335,"width":1920,"height":1080})");
+	auto scene = studio.createScene("Tracks");
+	if (!red || !scene)
+		return bad("setup", red ? scene.error : red.error);
+	studio.addItem(*scene.value, *red.value);
+	if (auto st = studio.setProgramScene(*scene.value); !st.ok())
+		return bad("program", st.error);
+	AudioMixer mixer(engine);
+	struct Strip { const char *key; int channel; int tracks; float db; };
+	for (const Strip &sp : {Strip{"a", 1, 1, 0.0f}, Strip{"b", 2, 2, -20.0f}}) {
+		if (Status st = mixer.addStrip({sp.key, sp.key, kTestToneId, sp.channel}); !st.ok()) return bad("strip", st.error);
+		if (Status st = mixer.setTracks(sp.key, sp.tracks); !st.ok()) return bad("tracks", st.error);
+		if (Status st = mixer.setVolumeDb(sp.key, sp.db); !st.ok()) return bad("volume", st.error);
+		if (Status st = mixer.setDevice(sp.key, "on"); !st.ok()) return bad("device", st.error);
+	}
+	Recorder rec(engine);
+	RecorderConfig cfg;
+	cfg.directory = path.parent_path();
+	cfg.filenameFormat = path.stem().string();
+	cfg.container = container;
+	cfg.tracks = 3;
+	if (Status st = rec.start(cfg); !st.ok())
+		return bad("start", st.error);
+	for (int i = 0; i < 200 && rec.info().state != RecorderState::Recording; ++i)
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	std::this_thread::sleep_for(std::chrono::seconds(5));
+	rec.stop();
+	for (int i = 0; i < 400 && rec.info().state != RecorderState::Idle; ++i)
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	const RecorderInfo info = rec.info();
+	std::printf("tracks: file=%s frames=%d\n", info.path.string().c_str(), info.frames);
+	fail.ok = info.state == RecorderState::Idle && info.stopCode == 0 && info.frames > 0 && info.lastError.empty();
+	fail.totalFrames = info.frames;
+	if (!fail.ok)
+		fail.error = {"scenario_failed", "the recording did not finish cleanly: " + info.lastError, {}};
+	return fail;
+}
+
+// E8 evidence: the virtual camera output publishes the on-air frame into its shared-memory queue (read back here the way the DirectShow
+// filter reads it): state READY, canvas size, NV12 centre pixel of a red scene. Exit code 0 = all checks passed.
+int runVirtualCamProbe(ObsRuntime &engine, int holdSeconds)
+{
+	Studio studio(engine);
+	auto red = studio.createSource("color_source_v3", "Red", R"({"color":4278190335,"width":1920,"height":1080})");
+	auto scene = studio.createScene("Cam");
+	if (!red || !scene || !studio.addItem(*scene.value, *red.value) || !studio.setProgramScene(*scene.value).ok()) {
+		std::fprintf(stderr, "vcam: setup failed\n");
+		return 2;
+	}
+	int failures = 0;
+	auto check = [&](bool ok, const char *what) { std::printf("%s %s\n", ok ? "PASS" : "FAIL", what); failures += !ok; };
+	std::printf("vcam: DirectShow filter registered on this machine: %s\n", VirtualCam::installed() ? "yes" : "no");
+	{
+		VirtualCam cam(engine);
+		check(cam.stop().error.code == "not_running", "stop without start is refused");
+		const Status st = cam.start();
+		check(st.ok(), "virtual camera output starts");
+		if (!st.ok()) {
+			std::fprintf(stderr, "vcam: %s: %s\n", st.error.code.c_str(), st.error.message.c_str());
+			return 2;
+		}
+		check(cam.start().error.code == "already_running", "second start refused");
+		VirtualCam second(engine);
+		check(second.start().error.code == "output_start_failed", "a second instance cannot take the same camera");
+		std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+		HANDLE h = OpenFileMappingW(FILE_MAP_READ, FALSE, L"OBSVirtualCamVideo");
+		check(h != nullptr, "the shared-memory queue exists");
+		if (h) {
+			const uint8_t *base = static_cast<const uint8_t *>(MapViewOfFile(h, FILE_MAP_READ, 0, 0, 0));
+			struct Header { volatile uint32_t w, r, state; uint32_t offsets[3]; uint32_t type, cx, cy; uint64_t interval; };
+			const auto *hd = reinterpret_cast<const Header *>(base);
+			check(base && hd->state == 2, "queue state is READY");
+			check(base && hd->cx == 1920 && hd->cy == 1080, "queue holds the canvas size");
+			if (base && hd->state == 2) {
+				bool isRed = false;
+				int y = 0, v = 0;
+				for (int i = 0; i < 3 && !isRed; ++i) { // the newest of the three slots is the one being written or just written
+					const uint8_t *frame = base + hd->offsets[i] + 32;
+					y = frame[(hd->cy / 2) * hd->cx + hd->cx / 2];
+					const uint8_t *uv = frame + hd->cx * hd->cy;
+					v = uv[(hd->cy / 4) * hd->cx + (hd->cx / 2 & ~1) + 1];
+					isRed |= y > 50 && y < 80 && v > 200;
+				}
+				std::printf("vcam: centre NV12 Y=%d V=%d (red is about Y=63, V=240)\n", y, v);
+				check(isRed, "the on-air red frame is in the queue");
+			}
+			if (base) UnmapViewOfFile(base);
+			CloseHandle(h);
+		}
+		if (holdSeconds > 0) { // lets an external consumer (ffmpeg dshow, a browser) look at the camera meanwhile
+			std::printf("vcam: holding the camera open for %d s\n", holdSeconds);
+			std::this_thread::sleep_for(std::chrono::seconds(holdSeconds));
+		}
+		check(cam.stop().ok(), "stop accepted");
+		bool idle = false;
+		for (int i = 0; i < 100 && !idle; ++i) {
+			idle = cam.info().state == VirtualCamState::Idle;
+			if (!idle) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		}
+		check(idle, "virtual camera returns to idle");
+		HANDLE gone = OpenFileMappingW(FILE_MAP_READ, FALSE, L"OBSVirtualCamVideo");
+		check(gone == nullptr, "the queue is released after stop");
+		if (gone) CloseHandle(gone);
+		check(cam.start().ok(), "it can be started again");
+	}
+	return failures ? 1 : 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -170,7 +456,10 @@ int main(int argc, char **argv)
 	std::setvbuf(stdout, nullptr, _IONBF, 0); // keep progress visible if the engine ever crashes
 	std::string out, record;
 	fs::path stage;
-	bool caps = false, sw = false, camera = false;
+	bool caps = false, sw = false, fade = false, filters = false, replay = false, camera = false;
+	std::string tracksContainer;
+	bool vcam = false;
+	int hold = 0;
 	std::string matrix, media, recCap, kind, exe, recAudio, audioMode, mic, reportFile, streamUrl, streamKey;
 	bool expectReconnect = false;
 	int delaySec = 0;
@@ -183,6 +472,12 @@ int main(int argc, char **argv)
 		auto next = [&] { return i + 1 < argc && (v = argv[++i], true); };
 		if (a == "--capabilities") caps = true;
 		else if (a == "--switch") sw = true;
+		else if (a == "--fade") fade = true;
+		else if (a == "--filters") filters = true;
+		else if (a == "--replay") replay = true;
+		else if (a == "--vcam") vcam = true;
+		else if (a == "--hold" && next()) hold = std::atoi(v.c_str());
+		else if (a == "--tracks" && next()) tracksContainer = v;
 		else if (a == "--capture-matrix" && next()) matrix = v;
 		else if (a == "--media" && next()) media = v;
 		else if (a == "--include-camera") camera = true;
@@ -206,9 +501,13 @@ int main(int argc, char **argv)
 		else if (a == "--adapter" && next()) adapter = static_cast<uint32_t>(std::atoi(v.c_str()));
 		else return usage();
 	}
+	if (vcam && (caps || !record.empty() || sw || !matrix.empty() || !recCap.empty() || !recAudio.empty() || !streamUrl.empty()))
+		return usage();
 	const bool doMatrix = !matrix.empty(), doRecCap = !recCap.empty(), doRecAudio = !recAudio.empty();
 	if (!streamUrl.empty()) {
 		if (doMatrix || doRecCap || doRecAudio || caps || !record.empty() || sw || streamKey.empty() || seconds < 1 || seconds > 600 || delaySec < 0 || delaySec > 900) return usage();
+	} else if (vcam) {
+		// validated above
 	} else if (doRecAudio) {
 		if (doMatrix || doRecCap || caps || !record.empty() || sw || audioMode.empty() || seconds < 1 || seconds > 600) return usage();
 	} else if (doRecCap) {
@@ -239,6 +538,8 @@ int main(int argc, char **argv)
 			return rt.error.code == "graphics_unsupported" ? 77 : 2;
 		}
 		ObsRuntime &engine = **rt.value;
+		if (vcam)
+			return runVirtualCamProbe(engine, hold);
 		if (!streamUrl.empty())
 			return runStreamProbe(engine, streamUrl, streamKey, seconds, delaySec, expectReconnect, reportFile);
 		if (doRecAudio)
@@ -283,7 +584,7 @@ int main(int argc, char **argv)
 		RecordingRequest req;
 		req.outputPath = cyclePath(record, c, cycles);
 		req.durationSeconds = duration;
-		const RecordingResult r = sw ? recordSwitchSession(engine, req.outputPath) : recordFixture(engine, req);
+		const RecordingResult r = sw ? recordSwitchSession(engine, req.outputPath) : fade ? recordFadeSession(engine, req.outputPath) : filters ? recordFilterSession(engine, req.outputPath) : replay ? recordReplaySession(engine, req.outputPath) : !tracksContainer.empty() ? recordTracksSession(engine, req.outputPath, tracksContainer) : recordFixture(engine, req);
 		std::printf("cycle %d/%d: %s frames=%d stopCode=%d file=%s\n", c, cycles, r.ok ? "OK" : "FAILED", r.totalFrames,
 			    r.stopCode, req.outputPath.string().c_str());
 		if (!r.ok) {

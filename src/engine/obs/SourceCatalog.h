@@ -18,7 +18,7 @@ struct SourceKind {
 std::vector<SourceKind> sourceKinds();
 const SourceKind *findKind(const std::vector<SourceKind> &kinds, const std::string &key);
 
-enum class PropType { Bool, Int, Float, Text, Path, List, Color, Button, Font, EditableList, FrameRate, Group, Unsupported };
+enum class PropType { Bool, Int, Float, Text, Path, List, Color, Button, Font, EditableList, FrameRate, Group, Info, Unsupported };
 
 struct Choice {
 	std::string label;
@@ -35,7 +35,8 @@ struct PropertyDesc {
 	double min = 0, max = 0, step = 0; // Int/Float only
 	std::vector<Choice> choices;       // List only
 	std::string listFormat;            // "string" | "int" | "float" | "bool"
-	std::string value;                 // current setting, string form ("true"/"false" for Bool); empty for other types
+	std::string value;                 // current setting, string form ("true"/"false" for Bool; Color: the 0xAABBGGRR number; Font: the font object as JSON {face,size,style,flags})
+	bool alpha = false;                // Color only: the property carries an alpha channel
 	bool editableList = false;         // List only: free text allowed besides the choices
 };
 
@@ -46,7 +47,7 @@ Result<std::vector<PropertyDesc>> describeProperties(const Studio &studio, const
 // Sets one property of a live source from its string form (as PropertyDesc::value / Choice::value).
 // Validates against the live property (type, enabled, int/float range, list membership), runs the
 // module's own "modified" callback so dependent settings follow (OBS properties-dialog behavior),
-// then updates the source. Bool/Int/Float/Text/Path/List only; other types -> property_unsupported.
+// then updates the source. Bool/Int/Float/Text/Path/List/Color/Font; other types -> property_unsupported.
 Status setProperty(Studio &studio, const Id &source, const std::string &name, const std::string &value);
 
 // --- P02-03 selection identity -------------------------------------------------------------

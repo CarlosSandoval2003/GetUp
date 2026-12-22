@@ -72,6 +72,25 @@ Item {
                 onClicked: root.studio.setAudioMuted(root.key, !root.info.muted)
             }
         }
+        RowLayout { // which recording tracks this input is mixed into
+            Layout.fillWidth: true
+            spacing: Theme.space1
+            Text { text: "Tracks"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption; Layout.rightMargin: Theme.space1 }
+            Repeater {
+                model: 6
+                delegate: GButton {
+                    required property int index
+                    readonly property int mask: root.info.tracks !== undefined ? root.info.tracks : 1
+                    readonly property bool on: (mask & (1 << index)) !== 0
+                    compact: true
+                    implicitHeight: 24
+                    text: String(index + 1)
+                    primary: on
+                    Accessible.name: root.info.label + " in track " + (index + 1) + ", " + (on ? "on" : "off")
+                    onClicked: { const next = on ? mask & ~(1 << index) : mask | (1 << index); if (next !== 0) root.studio.setAudioTracks(root.key, next) }
+                }
+            }
+        }
         AudioMeter {
             id: meter
             Layout.fillWidth: true

@@ -14,7 +14,7 @@ using namespace getup::obs;
 using getup::storage::LoadResult;
 
 namespace {
-const char *const kRecordingKeys[] = {"directory", "filenameFormat", "container", "videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate"};
+const char *const kRecordingKeys[] = {"directory", "filenameFormat", "container", "videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "tracks", "replaySeconds"};
 const char *const kStreamNumberKeys[] = {"videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "delay", "retries"};
 
 QString keyRef(const QString &profileId) { return "stream-" + profileId; }
@@ -44,7 +44,9 @@ void StudioController::resetProfileDefaults()
 			{"videoEncoder", "obs_x264"},
 			{"audioEncoder", "ffmpeg_aac"},
 			{"videoBitrate", 6000},
-			{"audioBitrate", 160}};
+			{"audioBitrate", 160},
+			{"tracks", 1},
+			{"replaySeconds", 20}};
 	streamSettings_ = {{"videoEncoder", "obs_x264"}, {"audioEncoder", "ffmpeg_aac"}, {"videoBitrate", 6000}, {"audioBitrate", 160}, {"delay", 0}, {"retries", 20}};
 	applyVideo({{"width", 1920}, {"height", 1080}, {"fps", "60"}}); // outputs are idle whenever a profile loads
 	streamService_.clear();
@@ -75,7 +77,7 @@ QJsonObject StudioController::collectionDoc() const
 	QJsonObject audio;
 	if (mixer_)
 		for (const StripInfo &i : mixer_->strips())
-			audio[QString::fromStdString(i.key)] = QJsonObject{{"deviceId", QString::fromStdString(i.deviceId)}, {"muted", i.muted}, {"volumeDb", double(i.volumeDb)}};
+			audio[QString::fromStdString(i.key)] = QJsonObject{{"deviceId", QString::fromStdString(i.deviceId)}, {"muted", i.muted}, {"volumeDb", double(i.volumeDb)}, {"tracks", i.tracks}};
 	const QJsonDocument studio = QJsonDocument::fromJson(QByteArray::fromStdString(studio_->exportJson()));
 	return {{"studio", studio.object()}, {"audio", audio}};
 }
@@ -163,6 +165,7 @@ bool StudioController::applyCollection(const QString &id, QStringList &notes)
 			const QJsonObject o = audio.value(key).toObject();
 			mixer_->setVolumeDb(i.key, o.value("volumeDb").toDouble(0));
 			mixer_->setMuted(i.key, o.value("muted").toBool(false));
+			mixer_->setTracks(i.key, o.value("tracks").toInt(1));
 			const Status s = mixer_->setDevice(i.key, o.contains("deviceId") ? o.value("deviceId").toString().toStdString() : (key == "desktop" ? "default" : ""));
 			if (!s.ok())
 				notes << QString("Audio '%1': %2").arg(key, QString::fromStdString(s.error.message));
@@ -326,8 +329,8 @@ void StudioController::librarySwitch(const QString &kind, const QString &id)
 	const bool isProfile = kind == "profile";
 	if (id == (isProfile ? activeProfile_ : activeCollection_))
 		return;
-	if (streaming_.value("state").toString() != "idle" || recording_.value("state").toString() != "idle")
-		return report(fail("Stop the recording and the stream before switching."));
+	if (streaming_.value("state").toString() != "idle" || recording_.value("state").toString() != "idle" || replay_.value("state").toString() != "idle")
+		return report(fail("Stop the recording, the replay buffer and the stream before switching."));
 	if (!lib(kind).list().isEmpty() && std::none_of(lib(kind).list().begin(), lib(kind).list().end(), [&](const auto &e) { return e.id == id; }))
 		return report(fail("Unknown " + kind + "."));
 	saveNow();
@@ -339,6 +342,7 @@ void StudioController::librarySwitch(const QString &kind, const QString &id)
 		refresh(); // a profile can change the canvas
 	} else {
 		activeCollection_ = id;
+		closeProjectors(); // their scenes are about to be replaced; ids can repeat across collections
 		applyCollection(id, notes);
 	}
 	loading_ = false;

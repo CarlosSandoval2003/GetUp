@@ -102,6 +102,7 @@ Status AudioMixer::build(Strip &s)
 	if (!s.source)
 		return err("source_failed", "libobs could not create the audio source '" + s.spec.typeId + "'.");
 	obs_source_set_muted(s.source.get(), s.info.muted);
+	obs_source_set_audio_mixers(s.source.get(), uint32_t(s.info.tracks));
 	obs_source_set_volume(s.source.get(), s.info.volumeDb <= kFaderMinDb ? 0.0f : obs_db_to_mul(s.info.volumeDb));
 	s.meter = std::make_unique<Meter>();
 	s.volmeter.reset(obs_volmeter_create(OBS_FADER_LOG));
@@ -151,6 +152,20 @@ Status AudioMixer::setMuted(const std::string &key, bool muted)
 	s->info.muted = muted; // kept while Off: it applies when the strip is switched on
 	if (s->source)
 		obs_source_set_muted(s->source.get(), muted);
+	return {};
+}
+
+Status AudioMixer::setTracks(const std::string &key, int mask)
+{
+	REQUIRE_OWNER();
+	Strip *s = find(key);
+	if (!s)
+		return err("not_found", "Unknown audio strip.");
+	if (mask < 1 || mask > 63)
+		return err("config_invalid", "A strip must be mixed into at least one of the six tracks.");
+	s->info.tracks = mask; // kept while Off: it applies when the strip is switched on
+	if (s->source)
+		obs_source_set_audio_mixers(s->source.get(), uint32_t(mask));
 	return {};
 }
 

@@ -21,6 +21,8 @@ public:
 	bool surfaceIsReady() const { return readyEmitted_; }
 	quintptr nativeHandle() const; // HWND, 0 until the window exists
 	QSize physicalSize() const;    // child client size in device pixels
+	qreal pixelRatio() const;      // device pixel ratio of the child window (1 until it exists)
+	void setPointerCursor(Qt::CursorShape shape);
 
 signals:
 	// Emitted (direct connection expected) when the HWND exists / its pixel size changed.
@@ -30,8 +32,14 @@ signals:
 	void surfaceAboutToBeDestroyed();
 	// Item and window are visible and not minimized; false = stop drawing the display.
 	void surfaceVisibleChanged(bool visible);
+	// Left-button pointer input on the native surface, in DEVICE pixels of the surface (the unit of Preview). `modifiers` is
+	// Qt::KeyboardModifiers as int. Moves arrive without a button too (hover).
+	void pointerPressed(qreal x, qreal y, int modifiers);
+	void pointerMoved(qreal x, qreal y, int modifiers, bool pressed);
+	void pointerReleased(qreal x, qreal y, int modifiers);
 
 protected:
+	bool eventFilter(QObject *watched, QEvent *event) override;
 	void itemChange(ItemChange change, const ItemChangeData &data) override;
 	void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
 

@@ -36,6 +36,7 @@ struct StripInfo {
 	DeviceState state = DeviceState::Off;
 	bool muted = false;
 	float volumeDb = 0; // kFaderMinDb or lower means -inf
+	int tracks = 1;     // bit i = this strip is mixed into audio track i+1 (1-63); what a multitrack recording splits on
 };
 
 // What the UI reads at ~30 Hz. Filled from atomics written by libobs' audio thread.
@@ -66,6 +67,7 @@ public:
 	Status restart(const std::string &key);               // recreates the source on the same device: manual retry
 	Result<std::vector<AudioDevice>> devices(const std::string &key) const; // queries the module (COM enumeration)
 	void checkDevices(); // refresh Present/Missing of every strip that captures; call every few seconds
+	Status setTracks(const std::string &key, int mask);
 	std::vector<StripInfo> strips() const;
 	Levels levels(const std::string &key) const;
 
