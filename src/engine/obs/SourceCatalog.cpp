@@ -58,8 +58,12 @@ const SourceKind *findKind(const std::vector<SourceKind> &kinds, const std::stri
 
 Result<std::vector<PropertyDesc>> describeProperties(const Studio &studio, const Id &source)
 {
+	return describeProperties(studio.sourcePtr(source));
+}
+
+Result<std::vector<PropertyDesc>> describeProperties(obs_source_t *src)
+{
 	using R = Result<std::vector<PropertyDesc>>;
-	obs_source_t *src = studio.sourcePtr(source);
 	if (!src)
 		return R{std::nullopt, {"not_found", "Unknown source.", {}}};
 	obs_properties_t *props = obs_source_properties(src);
@@ -175,8 +179,12 @@ Result<std::vector<Choice>> listChoices(const Studio &studio, const Id &source, 
 
 Status setProperty(Studio &studio, const Id &source, const std::string &name, const std::string &value)
 {
+	return setProperty(studio.sourcePtr(source), name, value);
+}
+
+Status setProperty(obs_source_t *src, const std::string &name, const std::string &value)
+{
 	auto fail = [](const char *code, std::string msg) { return Status{Error{code, std::move(msg), {}}}; };
-	obs_source_t *src = studio.sourcePtr(source);
 	if (!src)
 		return fail("not_found", "Unknown source.");
 	std::unique_ptr<obs_properties_t, decltype(&obs_properties_destroy)> props(obs_source_properties(src), &obs_properties_destroy);

@@ -43,12 +43,14 @@ struct PropertyDesc {
 // Typed descriptors of a live source's properties. Device and window lists are queried from the
 // module at call time and can be slow (DirectShow); call sparingly, never from a render callback.
 Result<std::vector<PropertyDesc>> describeProperties(const Studio &studio, const Id &source);
+Result<std::vector<PropertyDesc>> describeProperties(obs_source_t *source); // sources the Studio does not own (audio filters)
 
 // Sets one property of a live source from its string form (as PropertyDesc::value / Choice::value).
 // Validates against the live property (type, enabled, int/float range, list membership), runs the
 // module's own "modified" callback so dependent settings follow (OBS properties-dialog behavior),
 // then updates the source. Bool/Int/Float/Text/Path/List/Color/Font; other types -> property_unsupported.
 Status setProperty(Studio &studio, const Id &source, const std::string &name, const std::string &value);
+Status setProperty(obs_source_t *source, const std::string &name, const std::string &value);
 
 // --- P02-03 selection identity -------------------------------------------------------------
 

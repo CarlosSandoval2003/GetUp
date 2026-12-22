@@ -152,6 +152,13 @@ bool StudioController::start()
 		audioStatus = mixer_->addStrip({"app", "App Audio", "wasapi_process_output_capture", 4, "window"});
 	if (audioStatus.ok())
 		audioStatus = mixer_->setDevice("desktop", "default");
+	{
+		const QJsonObject app = getup::storage::loadJson(appDocPath()).doc;
+		monitorId_ = app.value("monitorDevice").toString("default");
+		monitorName_ = app.value("monitorDeviceName").toString();
+		if (monitorId_ != "default") // a device that is gone simply stays silent until it returns
+			mixer_->setMonitorDevice(monitorId_.toStdString(), monitorName_.toStdString());
+	}
 	audioError_ = QString::fromStdString(audioStatus.error.message);
 	for (const StripInfo &i : mixer_->strips())
 		audioKeys_.append(QString::fromStdString(i.key));
@@ -252,7 +259,7 @@ void StudioController::setTransition(const QString &typeId, int durationMs)
 		report(studio_->setTransition(typeId.toStdString(), durationMs));
 }
 
-QVariantList StudioController::transitionProperties() { return studio_ ? propertyList(getup::obs::kTransitionSourceId) : QVariantList{}; }
+QVariantList StudioController::transitionProperties() { return studio_ ? propertyList(studio_->sourcePtr(getup::obs::kTransitionSourceId)) : QVariantList{}; }
 
 void StudioController::setTransitionProperty(const QString &name, const QString &value)
 {
@@ -563,6 +570,7 @@ QString StudioController::appDocPath() const { return QDir(dataDir_).filePath("c
 void StudioController::saveAppDoc()
 {
 	getup::storage::saveJson(appDocPath(), {{"activeCollection", activeCollection_}, {"activeProfile", activeProfile_}, {"gpuAdapter", gpu_["saved"].toInt()},
+		{"monitorDevice", monitorId_}, {"monitorDeviceName", monitorName_},
 		{"appearance", QJsonObject{{"theme", appearance_["theme"].toString()}, {"highContrast", appearance_["highContrast"].toBool()},
 			{"reducedMotion", appearance_["reducedMotion"].toBool()}, {"reducedTransparency", appearance_["reducedTransparency"].toBool()},
 			{"performance", appearance_["performance"].toBool()}}}});
@@ -1231,10 +1239,10 @@ void StudioController::renameSource(const QString &itemId, const QString &name)
 }
 
 // Property list of any source id the studio knows (a source, a filter or the transition).
-QVariantList StudioController::propertyList(const Id &sourceId)
+QVariantList StudioController::propertyList(obs_source_t *source)
 {
 	QVariantList out;
-	auto props = describeProperties(*studio_, sourceId);
+	auto props = describeProperties(source);
 	if (!props) {
 		message_ = QString::fromStdString(props.error.message);
 		emit stateChanged();
@@ -1268,54 +1276,176 @@ QVariantList StudioController::properties(const QString &itemId)
 {
 	ItemInfo item;
 	SourceInfo src;
-	return findItem(itemId.toStdString(), item, src) ? propertyList(item.sourceId) : QVariantList{};
+	return findItem(itemId.toStdString(), item, src) ? propertyList(studio_->sourcePtr(item.sourceId)) : QVariantList{};
 }
 
-QVariantList StudioController::filterProperties(const QString &filterId) { return studio_ ? propertyList(filterId.toStdString()) : QVariantList{}; }
+QString StudioController::audioKeyOf(const QString &ownerId) const { return ownerId.startsWith("audio:") ? ownerId.mid(6) : QString(); }
+
+bool StudioController::mixerFilter(const QString &filterId) const { return mixer_ && mixer_->filterPtr(filterId.toStdString()); }
+
+QVariantList StudioController::filterProperties(const QString &filterId)
+{
+	if (mixerFilter(filterId))
+		return propertyList(mixer_->filterPtr(filterId.toStdString()));
+	return studio_ ? propertyList(studio_->sourcePtr(filterId.toStdString())) : QVariantList{};
+}
 
 void StudioController::setFilterProperty(const QString &filterId, const QString &name, const QString &value)
 {
-	if (studio_)
+	if (mixerFilter(filterId))
+		reportAudio(getup::obs::setProperty(mixer_->filterPtr(filterId.toStdString()), name.toStdString(), value.toStdString()));
+	else if (studio_)
 		report(getup::obs::setProperty(*studio_, filterId.toStdString(), name.toStdString(), value.toStdString()));
 }
 
-QVariantList StudioController::filters(const QString &itemId)
+QVariantList StudioController::filters(const QString &ownerId)
 {
-	QVariantList out;
+	std::vector<getup::obs::FilterInfo> list;
 	ItemInfo item;
 	SourceInfo src;
-	if (studio_ && findItem(itemId.toStdString(), item, src))
-		for (const getup::obs::FilterInfo &f : studio_->filters(item.sourceId))
-			out.append(QVariantMap{{"id", QString::fromStdString(f.id)}, {"name", QString::fromStdString(f.name)}, {"typeId", QString::fromStdString(f.typeId)},
-					       {"enabled", f.enabled}, {"audio", f.audio}});
+	if (const QString key = audioKeyOf(ownerId); !key.isEmpty()) {
+		if (mixer_)
+			list = mixer_->filters(key.toStdString());
+	} else if (studio_ && findItem(ownerId.toStdString(), item, src)) {
+		list = studio_->filters(item.sourceId);
+	}
+	QVariantList out;
+	for (const getup::obs::FilterInfo &f : list)
+		out.append(QVariantMap{{"id", QString::fromStdString(f.id)}, {"name", QString::fromStdString(f.name)}, {"typeId", QString::fromStdString(f.typeId)},
+				       {"enabled", f.enabled}, {"audio", f.audio}});
 	return out;
 }
 
-QVariantList StudioController::filterTypes(const QString &itemId)
+QVariantList StudioController::filterTypes(const QString &ownerId)
 {
-	QVariantList out;
+	std::vector<getup::obs::FilterType> types;
 	ItemInfo item;
 	SourceInfo src;
-	if (studio_ && findItem(itemId.toStdString(), item, src))
-		for (const getup::obs::FilterType &t : studio_->filterTypes(item.sourceId))
-			out.append(QVariantMap{{"id", QString::fromStdString(t.id)}, {"name", QString::fromStdString(t.name)}, {"audio", t.audio}});
+	if (!audioKeyOf(ownerId).isEmpty()) {
+		if (mixer_)
+			types = mixer_->filterTypes();
+	} else if (studio_ && findItem(ownerId.toStdString(), item, src)) {
+		types = studio_->filterTypes(item.sourceId);
+	}
+	QVariantList out;
+	for (const getup::obs::FilterType &t : types)
+		out.append(QVariantMap{{"id", QString::fromStdString(t.id)}, {"name", QString::fromStdString(t.name)}, {"audio", t.audio}});
 	return out;
 }
 
-void StudioController::addFilter(const QString &itemId, const QString &typeId, const QString &name)
+void StudioController::addFilter(const QString &ownerId, const QString &typeId, const QString &name)
 {
+	if (const QString key = audioKeyOf(ownerId); !key.isEmpty()) {
+		if (!mixer_)
+			return;
+		auto r = mixer_->addFilter(key.toStdString(), typeId.toStdString(), name.trimmed().toStdString());
+		return reportAudio(r ? Status{} : Status{r.error});
+	}
 	ItemInfo item;
 	SourceInfo src;
-	if (!studio_ || !findItem(itemId.toStdString(), item, src))
+	if (!studio_ || !findItem(ownerId.toStdString(), item, src))
 		return report(Status{Error{"not_found", "That source is no longer in the scene.", {}}});
 	auto r = studio_->addFilter(item.sourceId, typeId.toStdString(), name.trimmed().toStdString());
 	report(r ? Status{} : Status{r.error});
 }
 
-void StudioController::removeFilter(const QString &filterId) { if (studio_) report(studio_->removeFilter(filterId.toStdString())); }
-void StudioController::moveFilter(const QString &filterId, int direction) { if (studio_) report(studio_->moveFilter(filterId.toStdString(), direction < 0 ? Move::Up : Move::Down)); }
-void StudioController::setFilterEnabled(const QString &filterId, bool on) { if (studio_) report(studio_->setFilterEnabled(filterId.toStdString(), on)); }
-void StudioController::renameFilter(const QString &filterId, const QString &name) { if (studio_) report(studio_->renameFilter(filterId.toStdString(), name.trimmed().toStdString())); }
+void StudioController::removeFilter(const QString &filterId)
+{
+	if (mixerFilter(filterId))
+		reportAudio(mixer_->removeFilter(filterId.toStdString()));
+	else if (studio_)
+		report(studio_->removeFilter(filterId.toStdString()));
+}
+
+void StudioController::moveFilter(const QString &filterId, int direction)
+{
+	const Move move = direction < 0 ? Move::Up : Move::Down;
+	if (mixerFilter(filterId))
+		reportAudio(mixer_->moveFilter(filterId.toStdString(), move));
+	else if (studio_)
+		report(studio_->moveFilter(filterId.toStdString(), move));
+}
+
+void StudioController::setFilterEnabled(const QString &filterId, bool on)
+{
+	if (mixerFilter(filterId))
+		reportAudio(mixer_->setFilterEnabled(filterId.toStdString(), on));
+	else if (studio_)
+		report(studio_->setFilterEnabled(filterId.toStdString(), on));
+}
+
+void StudioController::renameFilter(const QString &filterId, const QString &name)
+{
+	if (mixerFilter(filterId))
+		reportAudio(mixer_->renameFilter(filterId.toStdString(), name.trimmed().toStdString()));
+	else if (studio_)
+		report(studio_->renameFilter(filterId.toStdString(), name.trimmed().toStdString()));
+}
+
+void StudioController::resetFilter(const QString &filterId)
+{
+	if (mixerFilter(filterId))
+		reportAudio(mixer_->resetFilter(filterId.toStdString()));
+	else if (studio_)
+		report(studio_->resetFilter(filterId.toStdString()));
+}
+
+QVariantList StudioController::monitorDevices()
+{
+	QVariantList out;
+	bool listed = false;
+	if (mixer_)
+		for (const AudioDevice &d : mixer_->monitorDevices()) {
+			out.append(QVariantMap{{"label", QString::fromStdString(d.label)}, {"value", QString::fromStdString(d.value)}});
+			listed |= monitorId_ == QString::fromStdString(d.value);
+		}
+	if (!listed) // the saved choice stays visible, never silently replaced
+		out.append(QVariantMap{{"label", "Saved device (not connected)"}, {"value", monitorId_}});
+	return out;
+}
+
+void StudioController::setMonitorDevice(const QString &id)
+{
+	if (!mixer_)
+		return;
+	QString name;
+	for (const QVariant &d : monitorDevices())
+		if (d.toMap()["value"].toString() == id && d.toMap()["label"].toString() != "Saved device (not connected)")
+			name = d.toMap()["label"].toString();
+	if (name.isEmpty())
+		return report(Status{Error{"config_invalid", "That monitoring device is not available.", {}}});
+	const Status s = mixer_->setMonitorDevice(id.toStdString(), name.toStdString());
+	if (s.ok()) {
+		monitorId_ = id;
+		monitorName_ = name;
+		if (persistReady_ && !shutDown_)
+			saveAppDoc();
+		emit audioChanged();
+	}
+	report(s);
+}
+
+void StudioController::applyTrackPreset(const QString &preset)
+{
+	const bool isolated = preset == "isolated";
+	if (!mixer_ || (!isolated && preset != "mix"))
+		return report(Status{Error{"config_invalid", "Unknown track preset.", {}}});
+	// Check everything first: a half-applied preset would be worse than none.
+	if (recording_.value("state").toString() != "idle" || replay_.value("state").toString() != "idle")
+		return report(Status{Error{"busy", "Stop the recording and the replay buffer before changing tracks.", {}}});
+	if (isolated)
+		for (const QVariant &c : containers())
+			if (c.toMap()["key"] == recSettings_["container"] && !c.toMap()["multiTrack"].toBool())
+				return report(Status{Error{"config_invalid", "This recording format carries one audio track. Choose another format first.", {}}});
+	int bit = 2, used = 1;
+	for (const StripInfo &i : mixer_->strips()) {
+		mixer_->setTracks(i.key, isolated ? 1 | bit : 1);
+		used |= isolated ? bit : 0;
+		bit <<= 1;
+	}
+	setRecordingSetting("tracks", used);
+	reportAudio({});
+}
 
 void StudioController::setSourceProperty(const QString &itemId, const QString &name, const QString &value)
 {

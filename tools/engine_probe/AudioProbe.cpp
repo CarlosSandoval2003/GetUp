@@ -2,6 +2,7 @@
 
 #include "Audio.h"
 #include "Recorder.h"
+#include "SourceCatalog.h"
 #include "Studio.h"
 #include "TestSources.h"
 
@@ -132,6 +133,26 @@ int runAudioProbe(ObsRuntime &engine, const std::string &mode, const std::string
 		check(!mixer.setSyncMs("tone", 30000).ok() && !mixer.setBalance("tone", 2).ok(), "out-of-range values refused");
 		mixer.setSyncMs("tone", 0);
 		mixer.setVolumeDb("tone", 0);
+		// P03-02: a strip filter changes what is heard, survives Off/On and the save format, and resets.
+		auto gain = mixer.addFilter("tone", "gain_filter", "Quieter");
+		check(static_cast<bool>(gain), "gain filter added to the strip", gain.error.message);
+		if (gain) {
+			check(setProperty(mixer.filterPtr(*gain.value), "db", "-20").ok(), "filter setting accepted");
+			mixer.setDevice("tone", "");
+			mixer.setDevice("tone", "on");
+			const Seen quiet = observe(mixer, "tone", 1200, 600);
+			check(quiet.maxPeak > -28 && quiet.maxPeak < -24, "filter still applies after off and on", std::to_string(quiet.maxPeak));
+			const std::string saved = mixer.exportFilters("tone");
+			check(mixer.resetFilter(*gain.value).ok(), "filter reset");
+			const Seen loud = observe(mixer, "tone", 1200, 600);
+			check(loud.maxPeak > -8 && loud.maxPeak < -4, "reset restores the default gain", std::to_string(loud.maxPeak));
+			check(mixer.importFilters("tone", saved).ok() && mixer.filters("tone").size() == 1, "saved filters load back");
+			const Seen again = observe(mixer, "tone", 1200, 600);
+			check(again.maxPeak > -28 && again.maxPeak < -24, "loaded filter keeps its setting", std::to_string(again.maxPeak));
+			mixer.removeFilter(mixer.filters("tone").front().id);
+		}
+		check(!mixer.addFilter("tone", "color_filter_v2", "Nope"), "a video filter is refused on an audio input");
+		check(mixer.monitorDevices().size() >= 1 && mixer.setMonitorDevice("default", "Default").ok(), "monitoring device list");
 		if (!startRecording())
 			return 2;
 		// Peak of a 0.5-amplitude sine is -6.02 dBFS; the fader subtracts from it.

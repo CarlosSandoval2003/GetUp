@@ -82,6 +82,25 @@ public:
 	std::vector<StripInfo> strips() const;
 	Levels levels(const std::string &key) const;
 
+	// Filters of a strip, in application order. They belong to the strip, not to its libobs source, so they
+	// survive switching the device off and on. Only audio filters.
+	std::vector<FilterType> filterTypes() const;
+	Result<Id> addFilter(const std::string &key, const std::string &typeId, const std::string &name);
+	Status removeFilter(const Id &filter);
+	Status moveFilter(const Id &filter, Move move); // Up = applied earlier
+	Status setFilterEnabled(const Id &filter, bool enabled);
+	Status renameFilter(const Id &filter, const std::string &name);
+	Status resetFilter(const Id &filter);
+	std::vector<FilterInfo> filters(const std::string &key) const;
+	obs_source_t *filterPtr(const Id &filter) const; // null if this mixer has no such filter (for the property editor)
+	std::string exportFilters(const std::string &key) const; // JSON {"filters":[{type,name,enabled,settings}]}
+	// Replaces the strip's filters. Entries this runtime cannot create are left out and reported.
+	Status importFilters(const std::string &key, const std::string &json);
+
+	// Output device that monitoring plays on. "default" follows Windows.
+	std::vector<AudioDevice> monitorDevices() const;
+	Status setMonitorDevice(const std::string &id, const std::string &name);
+
 private:
 	struct Meter { // written by libobs' audio thread, read by the owner thread
 		std::atomic<float> magnitude[2], peak[2];
@@ -93,7 +112,9 @@ private:
 		}
 	};
 	struct VolmeterDeleter { void operator()(obs_volmeter_t *p) const noexcept { obs_volmeter_destroy(p); } };
+	struct Filter { Id id; std::string typeId; SourceRef source; };
 	struct Strip {
+		std::vector<Filter> filters; // declared first: released after the source that uses them
 		StripSpec spec;
 		StripInfo info;
 		SourceRef source;
@@ -107,6 +128,7 @@ private:
 	Status build(Strip &s);
 	static void applyMix(Strip &s); // every per-strip setting onto a live source
 	void teardown(Strip &s);
+	std::pair<Strip *, size_t> findFilter(const Id &filter) const;
 
 	ObsRuntime &rt_;
 	std::vector<std::unique_ptr<Strip>> strips_;

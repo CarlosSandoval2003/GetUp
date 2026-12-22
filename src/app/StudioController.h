@@ -99,6 +99,7 @@ class StudioController : public QObject {
 	Q_PROPERTY(QVariantMap audio READ audio NOTIFY audioChanged)
 	Q_PROPERTY(QVariantMap audioLevels READ audioLevels NOTIFY audioLevelsChanged)
 	Q_PROPERTY(QString audioError READ audioError NOTIFY audioChanged)
+	Q_PROPERTY(QString monitorDevice READ monitorDevice NOTIFY audioChanged)
 public:
 	explicit StudioController(QObject *parent = nullptr);
 	// Members are declared so they die in the right order: preview, then studio, then runtime.
@@ -201,6 +202,11 @@ public:
 	Q_INVOKABLE void setFilterEnabled(const QString &filterId, bool on);
 	Q_INVOKABLE void renameFilter(const QString &filterId, const QString &name);
 	Q_INVOKABLE QVariantList filterProperties(const QString &filterId);
+	Q_INVOKABLE void resetFilter(const QString &filterId);
+	QString monitorDevice() const { return monitorId_; }
+	Q_INVOKABLE QVariantList monitorDevices();
+	Q_INVOKABLE void setMonitorDevice(const QString &id);
+	Q_INVOKABLE void applyTrackPreset(const QString &preset); // mix | isolated
 	Q_INVOKABLE void setFilterProperty(const QString &filterId, const QString &name, const QString &value);
 	Q_INVOKABLE void setSourceProperty(const QString &itemId, const QString &name, const QString &value);
 	// Devices the module lists now for a strip, as [{label, value}] ("default" first). Also refreshes the missing-device state.
@@ -292,7 +298,7 @@ private:
 		int cropW = 0, cropH = 0; // source size minus crop: what the scale multiplies
 		getup::SnapTargets targets;
 	} drag_;
-	QVariantList propertyList(const getup::obs::Id &sourceId);
+	QVariantList propertyList(obs_source_t *source);
 	getup::obs::Id editScene() const; // what the lists, the inspector and the preview edit: Preview in Studio Mode, else Program
 	void syncDisplays();              // bind the edit display to the right scene (or the program) after any change
 	void attachDisplay(PreviewHost *host, std::unique_ptr<getup::obs::Preview> &slot, bool edit);
@@ -346,6 +352,9 @@ private:
 	QStringList audioKeys_;
 	QVariantMap levels_;
 	QString audioError_;
+	QString monitorId_ = "default", monitorName_;
+	QString audioKeyOf(const QString &ownerId) const; // "audio:<key>" owns the filters of a mixer input
+	bool mixerFilter(const QString &filterId) const;
 	QTimer recTimer_, replayTimer_, vcamTimer_, streamTimer_, saveTimer_;
 	QString dataDir_, activeCollection_, activeProfile_, notice_;
 	QVariantList collectionList_, profileList_;

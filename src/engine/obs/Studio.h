@@ -115,6 +115,7 @@ public:
 	Status moveFilter(const Id &filter, Move move); // Up = applied earlier; only Up/Down
 	Status setFilterEnabled(const Id &filter, bool enabled);
 	Status renameFilter(const Id &filter, const std::string &name);
+	Status resetFilter(const Id &filter); // back to the module's default settings
 	std::vector<FilterInfo> filters(const Id &source) const;
 
 	// --- scene items (undoable)

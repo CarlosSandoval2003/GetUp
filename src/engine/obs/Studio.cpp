@@ -384,6 +384,17 @@ Status Studio::renameFilter(const Id &id, const std::string &name)
 	return {};
 }
 
+Status Studio::resetFilter(const Id &id)
+{
+	REQUIRE_OWNER();
+	auto it = filters_.find(id);
+	if (it == filters_.end())
+		return err("not_found", "Unknown filter.");
+	DataRef empty(obs_data_create());
+	obs_source_reset_settings(it->second.filter.get(), empty.get());
+	return {};
+}
+
 std::vector<FilterInfo> Studio::filters(const Id &sourceId) const
 {
 	std::vector<FilterInfo> out;

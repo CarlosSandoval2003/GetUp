@@ -1,5 +1,6 @@
 // Saved setup of StudioController: profile (settings) and scene collection documents, the stream-key vault, autosave and
 // the clean-exit marker. Documents never contain the key; see storage/Storage.h for the file guarantees.
+#include <QJsonArray>
 #include "StudioController.h"
 
 #include <QCoreApplication>
@@ -78,7 +79,8 @@ QJsonObject StudioController::collectionDoc() const
 	if (mixer_)
 		for (const StripInfo &i : mixer_->strips())
 			audio[QString::fromStdString(i.key)] = QJsonObject{{"deviceId", QString::fromStdString(i.deviceId)}, {"muted", i.muted}, {"volumeDb", double(i.volumeDb)}, {"tracks", i.tracks},
-								    {"balance", double(i.balance)}, {"syncMs", i.syncMs}, {"monitor", kMonitorNames[int(i.monitor)]}};
+								    {"balance", double(i.balance)}, {"syncMs", i.syncMs}, {"monitor", kMonitorNames[int(i.monitor)]},
+								    {"filters", QJsonDocument::fromJson(QByteArray::fromStdString(mixer_->exportFilters(i.key))).object().value("filters")}};
 	const QJsonDocument studio = QJsonDocument::fromJson(QByteArray::fromStdString(studio_->exportJson()));
 	return {{"studio", studio.object()}, {"audio", audio}};
 }
@@ -174,6 +176,9 @@ bool StudioController::applyCollection(const QString &id, QStringList &notes)
 			mixer_->setSyncMs(i.key, o.value("syncMs").toInt(0));
 			const QString monitor = o.value("monitor").toString("off");
 			mixer_->setMonitor(i.key, monitor == kMonitorNames[1] ? Monitor::Only : monitor == kMonitorNames[2] ? Monitor::Both : Monitor::Off);
+			const QJsonObject filters{{"filters", o.value("filters").toArray()}};
+			if (const Status f = mixer_->importFilters(i.key, QJsonDocument(filters).toJson(QJsonDocument::Compact).toStdString()); !f.ok())
+				notes << QString("Audio '%1': %2").arg(key, QString::fromStdString(f.error.message));
 			const Status s = mixer_->setDevice(i.key, o.contains("deviceId") ? o.value("deviceId").toString().toStdString() : (key == "desktop" ? "default" : ""));
 			if (!s.ok())
 				notes << QString("Audio '%1': %2").arg(key, QString::fromStdString(s.error.message));

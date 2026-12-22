@@ -398,8 +398,11 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 				waitFor([] { return false; }, 600);
 				QMetaObject::invokeMethod(win, [&] {
 					if (auto *ins = win->findChild<QQuickItem *>("inspector")) {
-						ins->setProperty("openFilter", studio.filters(item).last().toMap()["id"].toString());
-						QMetaObject::invokeMethod(ins, "reloadFilters");
+						if (auto *fl = ins->findChild<QQuickItem *>("filtersSection")) {
+							QMetaObject::invokeMethod(fl, "reload");
+							fl->setProperty("openFilter", studio.filters(item).last().toMap()["id"].toString());
+						}
+						
 						ins->setProperty("contentY", 560);
 					}
 				});
@@ -671,6 +674,27 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		studio.setAudioDevice("app", "");
 		studio.setAudioBalance("desktop", 0);
 		studio.setAudioSync("desktop", 0);
+		studio.addFilter("audio:mic", "noise_suppress_filter_v2", "Noise");
+		studio.addFilter("audio:mic", "compressor_filter", "Level");
+		QVariantList micFilters = studio.filters("audio:mic");
+		check(studio.message().isEmpty() && micFilters.size() == 2, "filters added to the microphone, even while it is off");
+		if (micFilters.size() == 2) {
+			const QString noise = micFilters[0].toMap()["id"].toString();
+			check(!studio.filterProperties(noise).isEmpty(), "audio filter settings are listed");
+			studio.moveFilter(micFilters[1].toMap()["id"].toString(), -1);
+			check(studio.filters("audio:mic")[0].toMap()["name"].toString() == "Level", "microphone filter order changes");
+			studio.resetFilter(noise);
+			for (const QVariant &f : studio.filters("audio:mic"))
+				studio.removeFilter(f.toMap()["id"].toString());
+		}
+		check(studio.filters("audio:mic").isEmpty(), "microphone filters removed");
+		check(studio.filterTypes("audio:mic").size() >= 5, "audio filter registry offered to inputs");
+		studio.applyTrackPreset("isolated");
+		check(studio.audio()["mic"].toMap()["tracks"].toInt() == 5 && studio.recordingSettings()["tracks"].toInt() == 15, "separate-tracks preset");
+		studio.applyTrackPreset("mix");
+		check(studio.audio()["mic"].toMap()["tracks"].toInt() == 1 && studio.recordingSettings()["tracks"].toInt() == 1, "one-mix preset");
+		studio.setMonitorDevice("no-such-device");
+		check(!studio.message().isEmpty() && studio.monitorDevice() == "default", "unknown monitoring device refused");
 		studio.setAudioMuted("desktop", false);
 		studio.setAudioVolume("desktop", 0);
 		const QString ghost = "{0.0.1.00000000}.{00000000-0000-0000-0000-00000000dead}";
@@ -1062,6 +1086,9 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.setStreamSetting("delay", 3);
 		studio.setStreamSetting("key", "PERSIST-SENTINEL-KEY-777");
 		studio.setAudioVolume("desktop", -12.5);
+		studio.addFilter("audio:mic", "gain_filter", "Boost");
+		studio.setFilterProperty(studio.filters("audio:mic").value(0).toMap()["id"].toString(), "db", "6");
+		studio.setAudioBalance("mic", 25);
 		studio.setAudioMuted("desktop", true);
 		waitFor([] { return false; }, 2600); // a pause: longer than the 1.5 s autosave debounce (always times out)
 		check(QFileInfo::exists(studio.dataFolder() + "/config/app.json") && QFileInfo::exists(studio.dataFolder() + "/state/session.json"), "files exist before the crash");
@@ -1088,6 +1115,14 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		check(!QVariant(ss).toString().contains("PERSIST-SENTINEL"), "the key is still never read back into the UI");
 		check(qAbs(studio.audio()["desktop"].toMap()["volumeDb"].toDouble() + 12.5) < 0.01 && studio.audio()["desktop"].toMap()["muted"].toBool(), "fader and mute restored");
 		check(studio.audio()["mic"].toMap()["state"].toString() == "off", "the microphone is still off: nothing starts listening unasked");
+		const QVariantList kept = studio.filters("audio:mic");
+		check(kept.size() == 1 && kept[0].toMap()["name"].toString() == "Boost" && studio.audio()["mic"].toMap()["balance"].toInt() == 25, "microphone filter and balance restored");
+		double db = 0;
+		if (kept.size() == 1)
+			for (const QVariant &p : studio.filterProperties(kept[0].toMap()["id"].toString()))
+				if (p.toMap()["name"].toString() == "db")
+					db = p.toMap()["value"].toString().toDouble();
+		check(qAbs(db - 6) < 0.01, "the filter setting is restored");
 
 		// collections
 		check(studio.collections().size() == 1 && studio.profiles().size() == 1, "one collection and one profile exist");

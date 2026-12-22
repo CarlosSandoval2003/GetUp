@@ -17,6 +17,7 @@ set_source_files_properties(qml/GetUp/GIcon.qml PROPERTIES QT_RESOURCE_ALIAS GIc
 set_source_files_properties(qml/GetUp/GCheck.qml PROPERTIES QT_RESOURCE_ALIAS GCheck.qml)
 set_source_files_properties(qml/GetUp/GGlass.qml PROPERTIES QT_RESOURCE_ALIAS GGlass.qml)
 set_source_files_properties(qml/GetUp/AppearancePanel.qml PROPERTIES QT_RESOURCE_ALIAS AppearancePanel.qml)
+set_source_files_properties(qml/GetUp/FilterList.qml PROPERTIES QT_RESOURCE_ALIAS FilterList.qml)
 
 qt_add_library(getup_ui STATIC)
 qt_add_qml_module(
@@ -27,7 +28,7 @@ qt_add_qml_module(
   QML_FILES qml/GetUp/Main.qml qml/GetUp/Theme.qml qml/GetUp/GButton.qml qml/GetUp/GField.qml qml/GetUp/GCombo.qml
             qml/GetUp/Inspector.qml qml/GetUp/PropertyEditor.qml qml/GetUp/OutputPanel.qml
             qml/GetUp/AudioMeter.qml qml/GetUp/AudioStrip.qml qml/GetUp/AudioMixer.qml qml/GetUp/AudioPanel.qml qml/GetUp/StreamPanel.qml qml/GetUp/LibraryPanel.qml qml/GetUp/VideoPanel.qml
-            qml/GetUp/GIcon.qml qml/GetUp/GCheck.qml qml/GetUp/GGlass.qml qml/GetUp/AppearancePanel.qml
+            qml/GetUp/GIcon.qml qml/GetUp/GCheck.qml qml/GetUp/GGlass.qml qml/GetUp/AppearancePanel.qml qml/GetUp/FilterList.qml
 )
 target_link_libraries(getup_ui PUBLIC Qt6::Quick PRIVATE Qt6::QuickControls2)
 target_include_directories(getup_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
