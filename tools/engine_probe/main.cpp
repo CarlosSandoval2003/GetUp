@@ -7,7 +7,7 @@
 //   --fade                                  with --record-fixture: E6 transitions (6 s): red -> blue fade 1 s at 2 s, type changed
 //                                           to swipe while on air at 3.5 s, swipe back to red at 4 s (verify-fade.py)
 //   --capture-matrix <out.json> [--media f] [--include-camera] [--exe <game.exe>]   one real instance per source class, PASS/SKIP/FAIL
-//   --record-audio <file.mkv> --audio-mode tone|devices [--seconds N] [--mic <device id|default>] [--report f.json]   E2: Recorder + AudioMixer
+//   --record-audio <file.mkv> --audio-mode tone|devices|app [--seconds N] [--mic <device id|default|program.exe>] [--report f.json]   E2: Recorder + AudioMixer
 //   --stream <rtmp(s) url> --key K [--seconds N] [--delay S] [--expect-reconnect] [--report f.json]   E3: Streamer + AudioMixer to a (local) server
 //   --stage <root>                          runtime root (default: two levels above this exe)
 // Exit codes: 0 ok, 1 usage, 2 engine/recording failure, 77 graphics unsupported (ctest SKIP).

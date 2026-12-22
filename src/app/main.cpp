@@ -647,7 +647,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 
 	// Audio mixer through the controller API the QML uses (P E2). Devices are the machine's real WASAPI endpoints.
 	{
-		check(studio.audioKeys() == QStringList({"desktop", "mic"}) && studio.audioError().isEmpty(), "mixer has desktop and mic strips");
+		check(studio.audioKeys() == QStringList({"desktop", "mic", "app"}) && studio.audioError().isEmpty(), "mixer has desktop, mic and app strips");
 		check(studio.audio()["desktop"].toMap()["state"].toString() == "present", "desktop audio captures the default output from the start");
 		check(studio.audio()["mic"].toMap()["state"].toString() == "off", "microphone is off until the user chooses a device");
 		check(waitFor([&] { return studio.audioLevels().contains("desktop"); }, 2000) && !studio.audioLevels().contains("mic"), "meters are published only for capturing strips");
@@ -657,6 +657,20 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		check(qAbs(studio.audio()["desktop"].toMap()["volumeDb"].toDouble() + 10) < 0.01 && studio.message().isEmpty(), "fader value reaches the engine");
 		studio.setAudioMuted("desktop", true);
 		check(studio.audio()["desktop"].toMap()["muted"].toBool(), "mute reaches the engine");
+		studio.setAudioBalance("desktop", -40);
+		studio.setAudioSync("desktop", 120);
+		check(studio.audio()["desktop"].toMap()["balance"].toInt() == -40 && studio.audio()["desktop"].toMap()["syncMs"].toInt() == 120, "balance and sync offset reach the engine");
+		studio.setAudioBalance("desktop", 500);
+		check(!studio.message().isEmpty() && studio.audio()["desktop"].toMap()["balance"].toInt() == -40, "balance out of range refused");
+		studio.setAudioMonitor("desktop", "loud");
+		check(!studio.message().isEmpty() && studio.audio()["desktop"].toMap()["monitor"].toString() == "off", "unknown monitoring mode refused");
+		check(studio.audio()["app"].toMap()["state"].toString() == "off", "application capture is off until a program is chosen");
+		studio.audioDevices("app"); // the module lists running programs
+		studio.setAudioDevice("app", "nothing:nothing:getup_not_running.exe");
+		check(studio.audio()["app"].toMap()["state"].toString() == "missing", "a program that is not running is reported, its choice kept");
+		studio.setAudioDevice("app", "");
+		studio.setAudioBalance("desktop", 0);
+		studio.setAudioSync("desktop", 0);
 		studio.setAudioMuted("desktop", false);
 		studio.setAudioVolume("desktop", 0);
 		const QString ghost = "{0.0.1.00000000}.{00000000-0000-0000-0000-00000000dead}";

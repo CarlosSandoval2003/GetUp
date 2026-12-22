@@ -13,11 +13,16 @@ namespace getup::obs {
 inline constexpr float kSilenceDb = -100.0f; // what libobs' -inf reads as; the meter floor
 inline constexpr float kFaderMinDb = -60.0f; // at or below this the fader means "-inf" (gain 0)
 inline constexpr float kFaderMaxDb = 12.0f;
+inline constexpr int kSyncMinMs = -950, kSyncMaxMs = 20000; // OBS's range
+
+enum class Monitor { Off, Only, Both }; // Only: heard here, left out of recordings and streams
 
 struct StripSpec {
 	std::string key, label; // key is stable ("desktop", "mic"); label is shown
 	std::string typeId;     // libobs input type that has an audio output, e.g. wasapi_output_capture
 	int channel = 0;        // libobs output channel (1-63; 0 is the program video channel)
+	// The list property that picks what to capture: "window" for per-application capture.
+	std::string property = "device_id";
 };
 
 struct AudioDevice {
@@ -37,6 +42,9 @@ struct StripInfo {
 	bool muted = false;
 	float volumeDb = 0; // kFaderMinDb or lower means -inf
 	int tracks = 1;     // bit i = this strip is mixed into audio track i+1 (1-63); what a multitrack recording splits on
+	float balance = 0;  // -1 left, 0 center, 1 right
+	int syncMs = 0;     // delay added to this input (negative: advance)
+	Monitor monitor = Monitor::Off;
 };
 
 // What the UI reads at ~30 Hz. Filled from atomics written by libobs' audio thread.
@@ -68,6 +76,9 @@ public:
 	Result<std::vector<AudioDevice>> devices(const std::string &key) const; // queries the module (COM enumeration)
 	void checkDevices(); // refresh Present/Missing of every strip that captures; call every few seconds
 	Status setTracks(const std::string &key, int mask);
+	Status setBalance(const std::string &key, float balance);
+	Status setSyncMs(const std::string &key, int ms);
+	Status setMonitor(const std::string &key, Monitor mode); // plays on the default output device
 	std::vector<StripInfo> strips() const;
 	Levels levels(const std::string &key) const;
 
@@ -94,6 +105,7 @@ private:
 	Strip *find(const std::string &key) const;
 	Status err(const char *code, std::string msg) const;
 	Status build(Strip &s);
+	static void applyMix(Strip &s); // every per-strip setting onto a live source
 	void teardown(Strip &s);
 
 	ObsRuntime &rt_;

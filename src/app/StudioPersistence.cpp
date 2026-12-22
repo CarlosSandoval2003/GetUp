@@ -77,7 +77,8 @@ QJsonObject StudioController::collectionDoc() const
 	QJsonObject audio;
 	if (mixer_)
 		for (const StripInfo &i : mixer_->strips())
-			audio[QString::fromStdString(i.key)] = QJsonObject{{"deviceId", QString::fromStdString(i.deviceId)}, {"muted", i.muted}, {"volumeDb", double(i.volumeDb)}, {"tracks", i.tracks}};
+			audio[QString::fromStdString(i.key)] = QJsonObject{{"deviceId", QString::fromStdString(i.deviceId)}, {"muted", i.muted}, {"volumeDb", double(i.volumeDb)}, {"tracks", i.tracks},
+								    {"balance", double(i.balance)}, {"syncMs", i.syncMs}, {"monitor", kMonitorNames[int(i.monitor)]}};
 	const QJsonDocument studio = QJsonDocument::fromJson(QByteArray::fromStdString(studio_->exportJson()));
 	return {{"studio", studio.object()}, {"audio", audio}};
 }
@@ -166,6 +167,13 @@ bool StudioController::applyCollection(const QString &id, QStringList &notes)
 			mixer_->setVolumeDb(i.key, o.value("volumeDb").toDouble(0));
 			mixer_->setMuted(i.key, o.value("muted").toBool(false));
 			mixer_->setTracks(i.key, o.value("tracks").toInt(1));
+			// Set every one, so nothing carries over from the previous collection; a bad saved value leaves the default.
+			mixer_->setBalance(i.key, 0);
+			mixer_->setBalance(i.key, float(o.value("balance").toDouble(0)));
+			mixer_->setSyncMs(i.key, 0);
+			mixer_->setSyncMs(i.key, o.value("syncMs").toInt(0));
+			const QString monitor = o.value("monitor").toString("off");
+			mixer_->setMonitor(i.key, monitor == kMonitorNames[1] ? Monitor::Only : monitor == kMonitorNames[2] ? Monitor::Both : Monitor::Off);
 			const Status s = mixer_->setDevice(i.key, o.contains("deviceId") ? o.value("deviceId").toString().toStdString() : (key == "desktop" ? "default" : ""));
 			if (!s.ok())
 				notes << QString("Audio '%1': %2").arg(key, QString::fromStdString(s.error.message));

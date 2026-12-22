@@ -148,6 +148,8 @@ bool StudioController::start()
 	Status audioStatus = mixer_->addStrip({"desktop", "Desktop Audio", "wasapi_output_capture", 1});
 	if (audioStatus.ok())
 		audioStatus = mixer_->addStrip({"mic", "Mic/Aux", "wasapi_input_capture", 3});
+	if (audioStatus.ok()) // one application at a time; shortcut: more strips when someone needs two
+		audioStatus = mixer_->addStrip({"app", "App Audio", "wasapi_process_output_capture", 4, "window"});
 	if (audioStatus.ok())
 		audioStatus = mixer_->setDevice("desktop", "default");
 	audioError_ = QString::fromStdString(audioStatus.error.message);
@@ -889,6 +891,28 @@ void StudioController::setStreamSetting(const QString &key, const QVariant &valu
 	markDirty();
 }
 
+void StudioController::setAudioBalance(const QString &key, int percent)
+{
+	if (mixer_)
+		reportAudio(mixer_->setBalance(key.toStdString(), float(percent) / 100.0f));
+}
+
+void StudioController::setAudioSync(const QString &key, int ms)
+{
+	if (mixer_)
+		reportAudio(mixer_->setSyncMs(key.toStdString(), ms));
+}
+
+void StudioController::setAudioMonitor(const QString &key, const QString &mode)
+{
+	if (!mixer_)
+		return;
+	for (int i = 0; i < 3; ++i)
+		if (mode == kMonitorNames[i])
+			return reportAudio(mixer_->setMonitor(key.toStdString(), Monitor(i)));
+	report(Status{Error{"config_invalid", "Unknown monitoring mode.", {}}});
+}
+
 void StudioController::publishAudio()
 {
 	QVariantMap now;
@@ -901,7 +925,10 @@ void StudioController::publishAudio()
 									  {"state", states[int(i.state)]},
 									  {"muted", i.muted},
 									  {"volumeDb", double(i.volumeDb)},
-									  {"tracks", i.tracks}};
+									  {"tracks", i.tracks},
+									  {"balance", qRound(i.balance * 100)},
+									  {"syncMs", i.syncMs},
+									  {"monitor", kMonitorNames[int(i.monitor)]}};
 			capturing |= i.state != DeviceState::Off;
 		}
 	if (!capturing) { // nothing to meter: no timer wakeups, meters read silence

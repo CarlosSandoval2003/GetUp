@@ -209,6 +209,10 @@ public:
 	Q_INVOKABLE void setAudioMuted(const QString &key, bool muted);
 	Q_INVOKABLE void setAudioVolume(const QString &key, double db);
 	Q_INVOKABLE void setAudioTracks(const QString &key, int mask); // bit i = mixed into recording track i+1 (1-63)
+	Q_INVOKABLE void setAudioBalance(const QString &key, int percent); // -100 left .. 100 right
+	Q_INVOKABLE void setAudioSync(const QString &key, int ms);
+	Q_INVOKABLE void setAudioMonitor(const QString &key, const QString &mode); // off | only | both
+	static constexpr const char *kMonitorNames[] = {"off", "only", "both"};
 	Q_INVOKABLE void restartAudio(const QString &key); // manual retry: reopens the device
 	Q_INVOKABLE void startRecording(); // records the on-air scene with recordingSettings
 	Q_INVOKABLE void stopRecording();

@@ -58,7 +58,7 @@ Item {
             }
             GButton {
                 visible: root.off
-                text: "Choose device"
+                text: root.info.label === "App Audio" ? "Choose program" : "Choose device"
                 implicitHeight: 24
                 Accessible.name: "Choose a device for " + root.info.label
                 onClicked: root.chooseDevice()

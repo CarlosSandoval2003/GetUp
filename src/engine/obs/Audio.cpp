@@ -97,13 +97,13 @@ void AudioMixer::teardown(Strip &s)
 Status AudioMixer::build(Strip &s)
 {
 	DataRef settings(obs_data_create());
-	obs_data_set_string(settings.get(), "device_id", s.info.deviceId.c_str());
+	obs_data_set_string(settings.get(), s.spec.property.c_str(), s.info.deviceId.c_str());
+	if (s.spec.property == "window")
+		obs_data_set_int(settings.get(), "priority", 2); // follow the executable, not the window class or title
 	s.source.reset(obs_source_create_private(s.spec.typeId.c_str(), s.spec.label.c_str(), settings.get()));
 	if (!s.source)
 		return err("source_failed", "libobs could not create the audio source '" + s.spec.typeId + "'.");
-	obs_source_set_muted(s.source.get(), s.info.muted);
-	obs_source_set_audio_mixers(s.source.get(), uint32_t(s.info.tracks));
-	obs_source_set_volume(s.source.get(), s.info.volumeDb <= kFaderMinDb ? 0.0f : obs_db_to_mul(s.info.volumeDb));
+	applyMix(s);
 	s.meter = std::make_unique<Meter>();
 	s.volmeter.reset(obs_volmeter_create(OBS_FADER_LOG));
 	if (!s.volmeter || !obs_volmeter_attach_source(s.volmeter.get(), s.source.get())) {
@@ -112,6 +112,58 @@ Status AudioMixer::build(Strip &s)
 	}
 	obs_volmeter_add_callback(s.volmeter.get(), &AudioMixer::onLevels, s.meter.get());
 	obs_set_output_source(s.spec.channel, s.source.get());
+	return {};
+}
+
+void AudioMixer::applyMix(Strip &s)
+{
+	obs_source_t *src = s.source.get();
+	if (!src)
+		return; // Off: the values are kept and applied when the strip is switched on
+	obs_source_set_muted(src, s.info.muted);
+	obs_source_set_volume(src, s.info.volumeDb <= kFaderMinDb ? 0.0f : obs_db_to_mul(s.info.volumeDb));
+	obs_source_set_audio_mixers(src, s.info.monitor == Monitor::Only ? 0u : uint32_t(s.info.tracks));
+	obs_source_set_balance_value(src, (s.info.balance + 1.0f) / 2.0f);
+	obs_source_set_sync_offset(src, int64_t(s.info.syncMs) * 1000000);
+	obs_source_set_monitoring_enabled(src, s.info.monitor != Monitor::Off);
+}
+
+Status AudioMixer::setBalance(const std::string &key, float balance)
+{
+	REQUIRE_OWNER();
+	Strip *s = find(key);
+	if (!s)
+		return err("not_found", "Unknown audio strip.");
+	if (!(balance >= -1.0f && balance <= 1.0f))
+		return err("config_invalid", "Balance goes from full left to full right.");
+	s->info.balance = balance;
+	applyMix(*s);
+	return {};
+}
+
+Status AudioMixer::setSyncMs(const std::string &key, int ms)
+{
+	REQUIRE_OWNER();
+	Strip *s = find(key);
+	if (!s)
+		return err("not_found", "Unknown audio strip.");
+	if (ms < kSyncMinMs || ms > kSyncMaxMs)
+		return err("config_invalid", "The sync offset must be between -950 and 20000 ms.");
+	s->info.syncMs = ms;
+	applyMix(*s);
+	return {};
+}
+
+Status AudioMixer::setMonitor(const std::string &key, Monitor mode)
+{
+	REQUIRE_OWNER();
+	Strip *s = find(key);
+	if (!s)
+		return err("not_found", "Unknown audio strip.");
+	if (mode != Monitor::Off && !obs_audio_monitoring_available())
+		return err("monitor_unavailable", "Audio monitoring is not available on this system.");
+	s->info.monitor = mode;
+	applyMix(*s);
 	return {};
 }
 
@@ -132,7 +184,7 @@ Status AudioMixer::setDevice(const std::string &key, const std::string &deviceId
 	s->info.deviceId = deviceId;
 	if (s->source) {
 		DataRef d(obs_data_create());
-		obs_data_set_string(d.get(), "device_id", deviceId.c_str());
+		obs_data_set_string(d.get(), s->spec.property.c_str(), deviceId.c_str());
 		obs_source_update(s->source.get(), d.get()); // the module restarts its capture on the new device
 	} else if (Status st = build(*s); !st.ok()) {
 		s->info.deviceId.clear();
@@ -164,8 +216,7 @@ Status AudioMixer::setTracks(const std::string &key, int mask)
 	if (mask < 1 || mask > 63)
 		return err("config_invalid", "A strip must be mixed into at least one of the six tracks.");
 	s->info.tracks = mask; // kept while Off: it applies when the strip is switched on
-	if (s->source)
-		obs_source_set_audio_mixers(s->source.get(), uint32_t(mask));
+	applyMix(*s);
 	return {};
 }
 
@@ -212,7 +263,7 @@ Result<std::vector<AudioDevice>> AudioMixer::devices(const std::string &key) con
 		return R{std::nullopt, {"not_found", "Unknown audio strip.", {}}};
 	// Properties of the type itself: no source instance is needed, so this also works while the strip is Off.
 	std::unique_ptr<obs_properties_t, decltype(&obs_properties_destroy)> props(obs_get_source_properties(s->spec.typeId.c_str()), &obs_properties_destroy);
-	obs_property_t *p = props ? obs_properties_get(props.get(), "device_id") : nullptr;
+	obs_property_t *p = props ? obs_properties_get(props.get(), s->spec.property.c_str()) : nullptr;
 	if (!p || obs_property_get_type(p) != OBS_PROPERTY_LIST || obs_property_list_format(p) != OBS_COMBO_FORMAT_STRING)
 		return R{std::nullopt, {"no_device_list", "This audio source has no device list.", {}}};
 	std::vector<AudioDevice> out;
@@ -237,7 +288,12 @@ void AudioMixer::checkDevices()
 		const std::string &want = s->info.deviceId;
 		// "default" follows Windows' default device: it exists as long as the module lists any device.
 		const bool found = want == "default" ? !list.value->empty()
-							: std::any_of(list.value->begin(), list.value->end(), [&](const AudioDevice &d) { return d.value == want; });
+							: std::any_of(list.value->begin(), list.value->end(), [&](const AudioDevice &d) {
+								  // An application's window title changes while it runs: match its executable ("title:class:exe").
+								  if (s->spec.property == "window")
+									  return d.value.substr(d.value.rfind(':') + 1) == want.substr(want.rfind(':') + 1);
+								  return d.value == want;
+							  });
 		s->info.state = found ? DeviceState::Present : DeviceState::Missing;
 	}
 }

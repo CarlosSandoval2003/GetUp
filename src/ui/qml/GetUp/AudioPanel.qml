@@ -43,7 +43,7 @@ Flickable {
                     Layout.fillWidth: true
                     current: block.info.deviceId
                     model: block.choices()
-                    Accessible.name: block.info.label + " device"
+                    Accessible.name: block.info.label + (block.modelData === "app" ? " program" : " device")
                     onPicked: (v) => root.studio.setAudioDevice(block.modelData, v)
                 }
                 Text {
@@ -51,10 +51,11 @@ Flickable {
                     wrapMode: Text.WordWrap
                     font.pixelSize: Theme.fontCaption
                     color: block.info.state === "missing" ? Theme.warning : Theme.textSecondary
-                    text: block.info.state === "off" ? (block.modelData === "mic" ? "The microphone is off until you choose a device." : "Choose a device to capture it.")
+                    text: block.info.state === "off" ? (block.modelData === "mic" ? "The microphone is off until you choose a device." : block.modelData === "app" ? "Choose a running program to capture only its sound. Desktop audio also carries it: mute one to avoid hearing it twice." : "Choose a device to capture it.")
+                        : block.info.state === "missing" && block.modelData === "app" ? "That application has no open window. GetUp keeps looking for it."
                         : block.info.state === "missing" ? (block.devices.length === 0 ? "No audio device is available. Connect one; GetUp retries every 3 s."
                                                                                        : "That device is not connected. GetUp retries every 3 s, or choose another.")
-                        : block.info.deviceId === "default" ? "Follows the Windows default device." : "Capturing the selected device."
+                        : block.info.deviceId === "default" ? "Follows the Windows default device." : block.modelData === "app" ? "Capturing only this program." : "Capturing the selected device."
                     Accessible.name: text
                 }
                 RowLayout {
@@ -66,6 +67,31 @@ Flickable {
                         onClicked: root.studio.restartAudio(block.modelData)
                     }
                 }
+                RowLayout {
+                    spacing: Theme.space2
+                    GField {
+                        Layout.fillWidth: true
+                        label: "Balance (-100 left, 100 right)"
+                        numeric: true; from: -100; to: 100; stepSize: 5
+                        value: block.info.balance || 0
+                        onCommitted: (v) => root.studio.setAudioBalance(block.modelData, v)
+                    }
+                    GField {
+                        Layout.preferredWidth: 90
+                        label: "Delay"; unit: "ms"
+                        numeric: true; from: -950; to: 20000; stepSize: 10
+                        value: block.info.syncMs || 0
+                        onCommitted: (v) => root.studio.setAudioSync(block.modelData, v)
+                    }
+                }
+                Text { text: "Monitoring"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption }
+                GCombo {
+                    Layout.fillWidth: true
+                    Accessible.name: block.info.label + " monitoring"
+                    model: [{ label: "Off", value: "off" }, { label: "Monitor only (not recorded)", value: "only" }, { label: "Monitor and record", value: "both" }]
+                    current: block.info.monitor || "off"
+                    onPicked: (v) => root.studio.setAudioMonitor(block.modelData, v)
+                }
             }
         }
         Text {
@@ -73,7 +99,7 @@ Flickable {
             wrapMode: Text.WordWrap
             color: Theme.textTertiary
             font.pixelSize: Theme.fontCaption
-            text: "Desktop audio is what the PC plays (loopback). Do not hear your own microphone through speakers while recording both: it will be captured twice."
+            text: "Desktop audio is what the PC plays (loopback). Do not hear your own microphone through speakers while recording both: it will be captured twice. Monitoring plays on the default output (use headphones); desktop audio cannot be monitored on its own device."
         }
     }
 }

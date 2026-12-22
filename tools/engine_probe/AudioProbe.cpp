@@ -5,6 +5,8 @@
 #include "Studio.h"
 #include "TestSources.h"
 
+#include <obs.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -62,8 +64,8 @@ int runAudioProbe(ObsRuntime &engine, const std::string &mode, const std::string
 	const fs::path file = fs::absolute(path);
 	std::error_code ec;
 	fs::remove(file, ec); // the Recorder never overwrites; this probe owns its output name
-	if (mode != "tone" && mode != "devices") {
-		std::fprintf(stderr, "audio probe: mode must be tone or devices\n");
+	if (mode != "tone" && mode != "devices" && mode != "app") {
+		std::fprintf(stderr, "audio probe: mode must be tone, devices or app (--mic <program.exe>)\n");
 		return 2;
 	}
 	int failures = 0;
@@ -108,6 +110,28 @@ int runAudioProbe(ObsRuntime &engine, const std::string &mode, const std::string
 		if (!b.ok())
 			return 2;
 		check(waitFor([&] { return mixer.levels("tone").receiving; }, 3000), "meter receives audio from the strip");
+		// P03-01: balance, sync and monitoring reach the live source. Silent fader while monitoring, so nothing is heard.
+		mixer.setVolumeDb("tone", -20);
+		mixer.setBalance("tone", -1);
+		observe(mixer, "tone", 300);
+		const Levels left = mixer.levels("tone");
+		check(left.peakDb[0] > -40 && left.peakDb[1] < -90, "balance full left silences the right channel",
+		      std::to_string(left.peakDb[0]) + " / " + std::to_string(left.peakDb[1]));
+		mixer.setBalance("tone", 0);
+		mixer.setVolumeDb("tone", kFaderMinDb);
+		check(mixer.setSyncMs("tone", 250).ok() && mixer.setMonitor("tone", Monitor::Only).ok(), "sync offset and monitor only accepted");
+		{
+			SourceRef live(obs_get_output_source(1));
+			check(live && obs_source_get_sync_offset(live.get()) == 250000000, "sync offset reaches the source");
+			check(live && obs_source_get_monitoring_enabled(live.get()) && obs_source_get_audio_mixers(live.get()) == 0,
+			      "monitor only is left out of every track");
+			mixer.setMonitor("tone", Monitor::Off);
+			check(live && !obs_source_get_monitoring_enabled(live.get()) && obs_source_get_audio_mixers(live.get()) == 1,
+			      "monitoring off puts the strip back on its track");
+		}
+		check(!mixer.setSyncMs("tone", 30000).ok() && !mixer.setBalance("tone", 2).ok(), "out-of-range values refused");
+		mixer.setSyncMs("tone", 0);
+		mixer.setVolumeDb("tone", 0);
 		if (!startRecording())
 			return 2;
 		// Peak of a 0.5-amplitude sine is -6.02 dBFS; the fader subtracts from it.
@@ -127,6 +151,16 @@ int runAudioProbe(ObsRuntime &engine, const std::string &mode, const std::string
 		std::snprintf(buf, sizeof buf, "  \"peakDb\": {\"unity\": %.2f, \"minus20\": %.2f, \"muted\": %.2f, \"unmuted\": %.2f},\n", s1.maxPeak,
 			      s2.maxPeak, s3.maxPeak, s4.maxPeak);
 		json += buf;
+	} else if (mode == "app") { // P03-01: capture one running program; it must be playing sound
+		check(mixer.addStrip({"app", "App Audio", "wasapi_process_output_capture", 4, "window"}).ok(), "application strip");
+		check(mixer.setDevice("app", "x:x:" + micDevice).ok(), "program chosen", micDevice);
+		Seen heard;
+		const auto t0 = Clock::now();
+		while (Clock::now() - t0 < std::chrono::seconds(seconds)) {
+			const Seen s = observe(mixer, "app", 200);
+			heard.maxPeak = std::max(heard.maxPeak, s.maxPeak);
+		}
+		check(heard.maxPeak > -80, "sound from that program is received", std::to_string(heard.maxPeak));
 	} else {
 		mixer.addStrip({"desktop", "Desktop Audio", "wasapi_output_capture", 1});
 		if (!micDevice.empty())
