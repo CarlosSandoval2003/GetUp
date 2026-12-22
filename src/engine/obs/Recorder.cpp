@@ -15,6 +15,7 @@ namespace getup::obs {
 namespace {
 
 constexpr int kIdle = 0, kStarting = 1, kRecording = 2, kStopping = 3, kFinished = 4;
+constexpr int64_t kMinPauseMs = 100; // several audio blocks (~21 ms each)
 constexpr uint64_t kMinFreeBytes = 512ull * 1024 * 1024; // OBS warns below this too
 
 int64_t nowMs()
@@ -108,6 +109,7 @@ Recorder::Recorder(ObsRuntime &runtime) : rt_(runtime), shared_(std::make_unique
 
 void Recorder::onStart(void *p, calldata_t *)
 {
+	static_cast<Shared *>(p)->startMs = nowMs();
 	int expect = kStarting; // a stop that already won the race must not be overwritten
 	static_cast<Shared *>(p)->phase.compare_exchange_strong(expect, kRecording);
 }
@@ -116,6 +118,7 @@ void Recorder::onStop(void *p, calldata_t *cd)
 {
 	auto *s = static_cast<Shared *>(p);
 	s->stopCode = static_cast<int>(calldata_int(cd, "code"));
+	s->stopMs = nowMs();
 	s->phase = kFinished;
 }
 
@@ -238,6 +241,11 @@ Status Recorder::start(const RecorderConfig &cfg)
 
 	shared_->phase = kStarting;
 	shared_->stopCode = 0;
+	shared_->startMs = 0;
+	shared_->stopMs = 0;
+	pauseMs_ = pausedTotalMs_ = stopAskedMs_ = 0;
+	lowSpaceBytes_ = cfg.lowSpaceBytes;
+	stallStopMs_ = cfg.stallStopMs;
 	signal_handler_t *sh = obs_output_get_signal_handler(output_.get());
 	signal_handler_connect(sh, "start", onStart, shared_.get());
 	signal_handler_connect(sh, "stop", onStop, shared_.get());
@@ -249,7 +257,6 @@ Status Recorder::start(const RecorderConfig &cfg)
 		return err("output_start_failed", why);
 	}
 	last_.path = path;
-	startedMs_ = nowMs();
 	return {};
 }
 
@@ -262,11 +269,57 @@ Status Recorder::stop()
 	for (int from : {kStarting, kRecording}) {
 		int expect = from;
 		if (shared_->phase.compare_exchange_strong(expect, kStopping)) {
-			obs_output_stop(output_.get());
-			break;
+			settlePause();
+			stopAskedMs_ = nowMs();
+			obs_output_stop(output_.get()); // libobs unpauses a paused output before stopping it
+			return {};
 		}
 	}
+	// Asked again while finalizing: force it only once it is clearly stuck, so a double click never damages the file.
+	if (shared_->phase.load() == kStopping && nowMs() - stopAskedMs_ >= stallStopMs_)
+		obs_output_force_stop(output_.get());
 	return {}; // already stopping or finished: info() reports the end
+}
+
+Status Recorder::pause(bool on)
+{
+	if (!rt_.onOwnerThread())
+		return err("wrong_thread", "Engine calls must run on the thread that created the runtime.");
+	if (!output_ || shared_->phase.load() != kRecording)
+		return err("not_recording", "No recording is in progress.");
+	if (obs_output_paused(output_.get()) == on)
+		return {};
+	if (!obs_output_can_pause(output_.get()))
+		return err("output_unsupported", "This recording format cannot be paused.");
+	if (!on)
+		settlePause();
+	if (!obs_output_pause(output_.get(), on)) // refused while the previous pause or resume is still being applied
+		return err("pause_failed", on ? "The recording could not be paused. Try again." : "The recording could not be resumed. Try again.");
+	if (on) {
+		pauseMs_ = nowMs();
+	} else {
+		pausedTotalMs_ += nowMs() - pauseMs_;
+		pauseMs_ = 0;
+	}
+	return {};
+}
+
+// libobs loses an unpause that lands in the same audio block as its pause: the encoder stays paused and the file never
+// finalizes. Only a near-simultaneous double press ever waits here.
+void Recorder::settlePause() const
+{
+	if (pauseMs_)
+		std::this_thread::sleep_for(std::chrono::milliseconds((std::max<int64_t>)(0, pauseMs_ + kMinPauseMs - nowMs())));
+}
+
+double Recorder::elapsed() const
+{
+	const int64_t start = shared_->startMs.load();
+	if (!start)
+		return 0;
+	const int64_t stop = shared_->stopMs.load();
+	const int64_t end = pauseMs_ ? pauseMs_ : stop ? stop : nowMs(); // a stop from pause ends the media where it paused
+	return (std::max<int64_t>)(0, end - start - pausedTotalMs_) / 1000.0;
 }
 
 RecorderInfo Recorder::info()
@@ -276,7 +329,7 @@ RecorderInfo Recorder::info()
 		last_.frames = obs_output_get_total_frames(output_.get());
 		last_.droppedFrames = obs_output_get_frames_dropped(output_.get());
 		last_.bytes = obs_output_get_total_bytes(output_.get());
-		last_.seconds = (nowMs() - startedMs_) / 1000.0;
+		last_.seconds = elapsed();
 		if (last_.stopCode != OBS_OUTPUT_SUCCESS) {
 			const char *le = obs_output_get_last_error(output_.get());
 			last_.lastError = getup::redactSecrets(le && *le ? le : describeStop(last_.stopCode));
@@ -287,10 +340,17 @@ RecorderInfo Recorder::info()
 	if (output_) {
 		switch (shared_->phase.load()) {
 		case kStarting: r.state = RecorderState::Starting; break;
-		case kRecording: r.state = RecorderState::Recording; break;
+		case kRecording: r.state = obs_output_paused(output_.get()) ? RecorderState::Paused : RecorderState::Recording; break;
 		default: r.state = RecorderState::Stopping;
 		}
-		r.seconds = (nowMs() - startedMs_) / 1000.0;
+		r.seconds = elapsed();
+		std::error_code ec;
+		const auto space = std::filesystem::space(last_.path.parent_path(), ec);
+		if (!ec) {
+			r.freeBytes = space.available;
+			r.lowSpace = space.available < lowSpaceBytes_;
+		}
+		r.stalled = r.state == RecorderState::Stopping && stopAskedMs_ && nowMs() - stopAskedMs_ >= stallStopMs_;
 		r.bytes = obs_output_get_total_bytes(output_.get());
 		r.frames = obs_output_get_total_frames(output_.get());
 		r.droppedFrames = obs_output_get_frames_dropped(output_.get());

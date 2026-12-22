@@ -655,6 +655,46 @@ int main()
 			};
 			const RecorderInfo one = session(2500);
 			CHECK(one.lastError.empty() && one.stopCode == 0, "first recording ended cleanly: %s", one.lastError.c_str());
+			CHECK(rec.pause(true).error.code == "not_recording", "pause without a recording");
+			{ // pause / resume: the clock and the file stop while paused; low space is flagged; stop works from pause
+				RecorderConfig p = recCfg;
+				p.filenameFormat = "paused";
+				p.lowSpaceBytes = ~0ull;
+				CHECK_OK(rec.start(p));
+				CHECK(waitUntil([&] { return rec.info().state == RecorderState::Recording; }, 8000), "reaches Recording");
+				CHECK(rec.info().lowSpace && rec.info().freeBytes > 0, "low space flagged");
+				pumpFor(1000);
+				CHECK_OK(rec.pause(true));
+				CHECK_OK(rec.pause(false)); // back to back: must not leave the audio encoder paused
+				pumpFor(300);
+				CHECK_OK(rec.pause(true));
+				CHECK_OK(rec.pause(true)); // idempotent
+				CHECK(rec.info().state == RecorderState::Paused, "reports Paused");
+				const double at = rec.info().seconds;
+				pumpFor(1500);
+				CHECK(rec.info().seconds == at, "clock frozen while paused");
+				CHECK_OK(rec.pause(false));
+				pumpFor(1000);
+				CHECK(rec.info().state == RecorderState::Recording && rec.info().seconds > at + 0.5 && rec.info().seconds < at + 1.4,
+				      "clock resumes without the pause: %.2f -> %.2f", at, rec.info().seconds);
+				pumpFor(200);
+				CHECK_OK(rec.pause(true));
+				const double end = rec.info().seconds; // stop right away: the worst case
+				CHECK_OK(rec.stop());
+				CHECK(waitUntil([&] { return rec.info().state == RecorderState::Idle; }, 25000), "stop from pause finalizes");
+				CHECK(rec.info().lastError.empty() && rec.info().seconds == end && rec.info().frames < (end + 0.5) * 60,
+				      "paused time is not in the file: %.2fs %d frames", end, rec.info().frames);
+			}
+			{ // a stuck finalize can be forced by stopping again
+				RecorderConfig f = recCfg;
+				f.filenameFormat = "forced";
+				f.stallStopMs = 0;
+				CHECK_OK(rec.start(f));
+				CHECK(waitUntil([&] { return rec.info().state == RecorderState::Recording; }, 8000), "reaches Recording");
+				CHECK_OK(rec.stop());
+				CHECK_OK(rec.stop());
+				CHECK(waitUntil([&] { return rec.info().state == RecorderState::Idle; }, 25000), "forced stop reaches Idle");
+			}
 			std::error_code ec;
 			CHECK(one.path.filename() == "fixed.mkv" && fs::exists(one.path, ec) && fs::file_size(one.path, ec) > 20000,
 			      "file written: %s (%llu bytes)", one.path.string().c_str(), (unsigned long long)fs::file_size(one.path, ec));

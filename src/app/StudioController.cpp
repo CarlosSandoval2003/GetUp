@@ -534,13 +534,17 @@ void StudioController::pollRecording()
 	if (!recorder_)
 		return;
 	const RecorderInfo i = recorder_->info();
-	static const char *names[] = {"idle", "starting", "recording", "stopping"};
+	static const char *names[] = {"idle", "starting", "recording", "stopping", "paused"};
+	const bool wasLow = recording_.value("lowSpace").toBool();
 	const QString was = recording_.value("state").toString();
 	recording_ = {{"state", names[int(i.state)]},
 		      {"seconds", i.seconds},
 		      {"bytes", qulonglong(i.bytes)},
 		      {"frames", i.frames},
 		      {"dropped", i.droppedFrames},
+		      {"freeBytes", qulonglong(i.freeBytes)},
+		      {"lowSpace", i.lowSpace},
+		      {"stalled", i.stalled},
 		      {"path", QDir::toNativeSeparators(QString::fromStdString(i.path.string()))},
 		      {"error", QString::fromStdString(i.lastError)}};
 	if (i.state == RecorderState::Idle) {
@@ -549,6 +553,10 @@ void StudioController::pollRecording()
 			message_ = QString::fromStdString(i.lastError);
 			emit stateChanged();
 		}
+	}
+	if (i.lowSpace && !wasLow) {
+		message_ = QStringLiteral("Low disk space: %1 GB free in the recording folder.").arg(i.freeBytes / 1073741824.0, 0, 'f', 1);
+		emit stateChanged();
 	}
 	emit recordingChanged();
 }
@@ -1067,6 +1075,14 @@ void StudioController::stopRecording()
 	if (!recorder_)
 		return;
 	report(recorder_->stop());
+	pollRecording();
+}
+
+void StudioController::setRecordingPaused(bool paused)
+{
+	if (!recorder_)
+		return;
+	report(recorder_->pause(paused));
 	pollRecording();
 }
 

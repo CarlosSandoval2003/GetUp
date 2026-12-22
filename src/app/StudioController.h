@@ -52,8 +52,8 @@ class StudioController : public QObject {
 	Q_PROPERTY(bool canRedo READ canRedo NOTIFY stateChanged)
 	Q_PROPERTY(bool previewActive READ previewActive NOTIFY stateChanged)
 	// Recording of what is on air. Own notify signal: it ticks twice a second while recording and must not
-	// rebuild the scene and source lists. recording = {state: idle|starting|recording|stopping, seconds, bytes,
-	// frames, dropped, path, error}; recordingSettings = {directory, filenameFormat, container, videoEncoder,
+	// rebuild the scene and source lists. recording = {state: idle|starting|recording|paused|stopping, seconds, bytes,
+	// frames, dropped, freeBytes, lowSpace, stalled, path, error}; recordingSettings = {directory, filenameFormat, container, videoEncoder,
 	// audioEncoder, videoBitrate, audioBitrate}.
 	Q_PROPERTY(QVariantMap recording READ recording NOTIFY recordingChanged)
 	Q_PROPERTY(QVariantMap recordingSettings READ recordingSettings NOTIFY recordingChanged)
@@ -221,7 +221,8 @@ public:
 	static constexpr const char *kMonitorNames[] = {"off", "only", "both"};
 	Q_INVOKABLE void restartAudio(const QString &key); // manual retry: reopens the device
 	Q_INVOKABLE void startRecording(); // records the on-air scene with recordingSettings
-	Q_INVOKABLE void stopRecording();
+	Q_INVOKABLE void stopRecording(); // while finalizing and `stalled`, forces the file closed
+	Q_INVOKABLE void setRecordingPaused(bool paused);
 	// Projectors: a separate window showing the program (sceneId empty) or one scene, windowed or fullscreen (F11 / Esc in the
 	// window). One window per target; opening it again brings it forward. Windows of a deleted scene close by themselves.
 	Q_INVOKABLE void openProjector(const QString &sceneId, bool fullscreen = false);

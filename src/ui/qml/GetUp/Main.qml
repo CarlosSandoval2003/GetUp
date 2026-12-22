@@ -63,7 +63,7 @@ Window {
         if (!studio || !studio.engineReady) return
         const st = studio.recording.state
         if (st === "idle") studio.startRecording()
-        else if (st !== "stopping") studio.stopRecording()
+        else if (st !== "stopping" || studio.recording.stalled) studio.stopRecording()
     }
     // Window shortcuts. A focused text field keeps its own Ctrl+Z (it overrides the shortcut). Go live has no key on purpose:
     // a stray key must never start a broadcast.
@@ -76,6 +76,12 @@ Window {
         else if (st !== "stopping") studio.stopReplay()
     }
     Shortcut { objectName: "shortcutSaveReplay"; sequence: "Ctrl+Shift+S"; enabled: win.studio !== null && win.studio.replay.state === "buffering"; onActivated: win.studio.saveReplay() }
+    function togglePause() {
+        if (!studio) return
+        const st = studio.recording.state
+        if (st === "recording" || st === "paused") studio.setRecordingPaused(st === "recording")
+    }
+    Shortcut { objectName: "shortcutPause"; sequence: "Ctrl+Shift+P"; enabled: win.studio !== null; onActivated: win.togglePause() }
     Shortcut { objectName: "shortcutRecord"; sequence: "Ctrl+Shift+R"; enabled: win.studio !== null; onActivated: win.toggleRecording() }
 
     Rectangle {
@@ -540,13 +546,14 @@ Window {
                     visible: rec.state !== "idle"
                     height: Theme.controlHeight
                     verticalAlignment: Text.AlignVCenter
-                    color: rec.state === "recording" ? Theme.danger : Theme.textSecondary
+                    color: rec.state === "recording" ? Theme.danger : rec.state === "paused" ? Theme.warning : Theme.textSecondary
                     font.pixelSize: Theme.fontControl
                     font.weight: Font.DemiBold
                     font.features: { "tnum": 1 }
-                    text: (rec.state === "recording" ? "REC " : rec.state === "starting" ? "Starting " : "Finishing ") +
+                    text: (rec.state === "recording" ? "REC " : rec.state === "paused" ? "PAUSED " : rec.state === "starting" ? "Starting " : "Finishing ") +
                           win.clock(rec.seconds) + "  " + (rec.bytes / 1048576).toFixed(1) + " MB" +
-                          (rec.dropped > 0 ? "  dropped " + rec.dropped : "")
+                          (rec.dropped > 0 ? "  dropped " + rec.dropped : "") +
+                          (rec.lowSpace ? "  low disk: " + (rec.freeBytes / 1073741824).toFixed(1) + " GB free" : "")
                     Accessible.role: Accessible.StaticText
                     Accessible.name: text
                 }
@@ -603,13 +610,23 @@ Window {
                     onClicked: st === "idle" ? win.studio.startStreaming() : win.studio.stopStreaming()
                 }
                 GButton {
+                    objectName: "pauseButton"
                     readonly property string st: win.studio ? win.studio.recording.state : "idle"
+                    visible: st === "recording" || st === "paused"
+                    selected: st === "paused"
+                    text: st === "paused" ? "Resume recording" : "Pause recording"
+                    Accessible.description: "Shortcut Ctrl+Shift+P"
+                    onClicked: win.togglePause()
+                }
+                GButton {
+                    readonly property string st: win.studio ? win.studio.recording.state : "idle"
+                    readonly property bool stalled: win.studio !== null && win.studio.recording.stalled === true
                     primary: st === "idle"
                     danger: st !== "idle"
-                    busy: st === "starting" || st === "stopping"
-                    enabled: win.studio !== null && win.studio.engineReady && st !== "stopping"
-                    text: st === "idle" ? "Record" : "Stop recording"
-                    Accessible.description: "Shortcut Ctrl+Shift+R"
+                    busy: st === "starting" || (st === "stopping" && !stalled)
+                    enabled: win.studio !== null && win.studio.engineReady && (st !== "stopping" || stalled)
+                    text: st === "idle" ? "Record" : stalled ? "Force stop" : "Stop recording"
+                    Accessible.description: stalled ? "Finishing is taking too long. Forcing it can leave a damaged file." : "Shortcut Ctrl+Shift+R"
                     onClicked: win.toggleRecording()
                 }
             }

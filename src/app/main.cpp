@@ -451,6 +451,23 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		studio.setRecordingSetting("container", "mp4");
 		check(studio.recordingSettings()["container"].toString() == "mkv" && studio.message().startsWith("Stop the recording"), "settings locked while recording");
 		check(waitFor([&] { return studio.recording()["seconds"].toDouble() > 1.5 && studio.recording()["bytes"].toULongLong() > 0; }, 8000), "timer and size advance");
+		studio.setRecordingPaused(true);
+		check(studio.recording()["state"].toString() == "paused" && studio.message().isEmpty(), "recording pauses");
+		const int pi = QCoreApplication::arguments().indexOf("--screenshot"); // the paused transport bar, at the current and minimum width
+		if (pi >= 0 && pi + 1 < QCoreApplication::arguments().size()) {
+			const QString base = QCoreApplication::arguments().at(pi + 1);
+			waitFor([] { return false; }, 700);
+			check(win->grabWindow().save(QString(base).replace(".png", "-paused.png")), "paused screenshot saved");
+			const QSize was = win->size();
+			win->resize(win->minimumSize());
+			waitFor([] { return false; }, 700);
+			check(win->grabWindow().save(QString(base).replace(".png", "-paused-min.png")), "paused screenshot at minimum size saved");
+			win->resize(was);
+		}
+		studio.setRecordingSetting("container", "mp4");
+		check(studio.recordingSettings()["container"].toString() == "mkv", "settings stay locked while paused");
+		studio.setRecordingPaused(false);
+		check(studio.recording()["state"].toString() == "recording", "recording resumes");
 		studio.stopRecording();
 		check(waitFor([&] { return studio.recording()["state"].toString() == "idle"; }, 25000), "recording finalizes");
 		const QString file = studio.recording()["path"].toString();

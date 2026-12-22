@@ -38,6 +38,8 @@ struct RecorderConfig {
 	std::string audioEncoderId = "ffmpeg_aac";
 	int videoBitrateKbps = 6000;                        // CBR
 	int audioBitrateKbps = 160;
+	uint64_t lowSpaceBytes = 2ull * 1024 * 1024 * 1024; // RecorderInfo::lowSpace below this much free space
+	int stallStopMs = 5000; // a stop still running after this long may be forced by calling stop() again
 };
 
 // Validates both encoder ids and creates a CBR video encoder (2 s keyframes) plus an audio encoder bound to the engine's
@@ -45,12 +47,14 @@ struct RecorderConfig {
 Status makeEncoders(const std::string &videoId, const std::string &audioId, int videoKbps, int audioKbps, const char *name,
 		    obs_service_t *service, EncoderRef &video, EncoderRef &audio, size_t audioMixer = 0);
 
-enum class RecorderState { Idle, Starting, Recording, Stopping };
+enum class RecorderState { Idle, Starting, Recording, Stopping, Paused };
 
 struct RecorderInfo {
 	RecorderState state = RecorderState::Idle;
 	std::filesystem::path path; // the file being written, or the last one written
-	double seconds = 0;
+	double seconds = 0; // media time: from the output's start signal, pauses excluded
+	uint64_t freeBytes = 0; // free space in the recording folder, while a session is open
+	bool lowSpace = false, stalled = false; // stalled: finalizing takes too long, stop() now forces it
 	uint64_t bytes = 0;
 	int frames = 0, droppedFrames = 0;
 	std::string lastError; // set when the last session ended badly or could not start; cleared by start()
@@ -70,6 +74,7 @@ public:
 
 	Status start(const RecorderConfig &cfg);
 	Status stop(); // asks the output to finish; Idle is reported by info() once the file is closed
+	Status pause(bool on); // while Recording (or Paused, to resume); refused if the output cannot pause
 	RecorderInfo info();
 	bool active() { return info().state != RecorderState::Idle; }
 
@@ -77,6 +82,7 @@ private:
 	struct Shared { // touched by libobs signal threads
 		std::atomic<int> phase{0}; // 0 idle, 1 starting, 2 recording, 3 stopping, 4 finished (owner must reap)
 		std::atomic<int> stopCode{0};
+		std::atomic<int64_t> startMs{0}, stopMs{0}; // when libobs signalled start / stop
 	};
 	static void onStart(void *shared, calldata_t *); // libobs signal threads: atomics only
 	static void onStop(void *shared, calldata_t *);
@@ -89,7 +95,11 @@ private:
 	std::vector<EncoderRef> extraAudio_; // tracks beyond the first
 	OutputRef output_;
 	RecorderInfo last_;
-	int64_t startedMs_ = 0;
+	double elapsed() const; // seconds recorded so far
+	void settlePause() const; // call before anything that unpauses
+	int64_t pauseMs_ = 0, pausedTotalMs_ = 0, stopAskedMs_ = 0; // owner thread
+	uint64_t lowSpaceBytes_ = 0;
+	int stallStopMs_ = 0;
 };
 
 } // namespace getup::obs
