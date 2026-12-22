@@ -9,6 +9,7 @@
 //   --capture-matrix <out.json> [--media f] [--include-camera] [--exe <game.exe>]   one real instance per source class, PASS/SKIP/FAIL
 //   --record-audio <file.mkv> --audio-mode tone|devices|app [--seconds N] [--mic <device id|default|program.exe>] [--report f.json]   E2: Recorder + AudioMixer
 //   --stream <rtmp(s) url> --key K [--seconds N] [--delay S] [--expect-reconnect] [--report f.json]   E3: Streamer + AudioMixer to a (local) server
+//   --remux <folder> [--cancel-at PERCENT] [--quit-at PERCENT] [--reserve-mb N]   P03-05: every .mkv of the folder to MP4, one JSON line per job (no engine)
 //   --stage <root>                          runtime root (default: two levels above this exe)
 // Exit codes: 0 ok, 1 usage, 2 engine/recording failure, 77 graphics unsupported (ctest SKIP).
 #define WIN32_LEAN_AND_MEAN
@@ -22,6 +23,7 @@
 #include "Recording.h"
 #include "Audio.h"
 #include "Recorder.h"
+#include "Remux.h"
 #include "ReplayBuffer.h"
 #include "SourceCatalog.h"
 #include "StreamProbe.h"
@@ -29,6 +31,7 @@
 #include "TestSources.h"
 #include "VirtualCam.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -445,6 +448,34 @@ int runVirtualCamProbe(ObsRuntime &engine, int holdSeconds)
 	return failures ? 1 : 0;
 }
 
+// P03-05: folder in, so file names never pass through the ANSI command line. Results are UTF-8 JSON for scripts/verify-remux.py.
+int runRemuxProbe(const fs::path &folder, int cancelAt, int quitAt, int reserveMb)
+{
+	auto utf8 = [](const fs::path &p) { const auto s = p.filename().u8string(); return std::string(s.begin(), s.end()); };
+	RemuxQueue queue(uint64_t(reserveMb) * 1024 * 1024);
+	for (const auto &e : fs::directory_iterator(folder))
+		if (e.path().extension() == L".mkv")
+			if (const Status st = queue.add(e.path()); !st.ok())
+				std::fprintf(stderr, "add: %s\n", st.error.message.c_str());
+	static const char *names[] = {"queued", "working", "done", "failed", "cancelled"};
+	int maxWorking = 0;
+	for (bool busy = true; busy; std::this_thread::sleep_for(std::chrono::milliseconds(2))) {
+		const auto jobs = queue.jobs();
+		maxWorking = (std::max)(maxWorking, int(std::count_if(jobs.begin(), jobs.end(), [](const RemuxJob &j) { return j.state == RemuxState::Working; })));
+		busy = std::any_of(jobs.begin(), jobs.end(), [](const RemuxJob &j) { return j.state == RemuxState::Queued || j.state == RemuxState::Working; });
+		for (const RemuxJob &j : jobs) {
+			if (cancelAt >= 0 && j.state == RemuxState::Working && j.percent >= cancelAt)
+				queue.cancel(j.id);
+			if (quitAt >= 0 && j.percent >= quitAt)
+				return 0; // the queue is destroyed mid-job, as when the app closes
+		}
+	}
+	for (const RemuxJob &j : queue.jobs())
+		std::printf("{\"source\": \"%s\", \"state\": \"%s\", \"percent\": %d, \"target\": \"%s\", \"note\": \"%s\", \"maxWorking\": %d}\n", utf8(j.source).c_str(),
+			    names[int(j.state)], j.percent, utf8(j.target).c_str(), j.note.c_str(), maxWorking);
+	return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -457,7 +488,8 @@ int main(int argc, char **argv)
 	std::string out, record;
 	fs::path stage;
 	bool caps = false, sw = false, fade = false, filters = false, replay = false, camera = false;
-	std::string tracksContainer;
+	std::string tracksContainer, remux;
+	int cancelAt = -1, quitAt = -1, reserveMb = 512;
 	bool vcam = false;
 	int hold = 0;
 	std::string matrix, media, recCap, kind, exe, recAudio, audioMode, mic, reportFile, streamUrl, streamKey;
@@ -476,6 +508,10 @@ int main(int argc, char **argv)
 		else if (a == "--filters") filters = true;
 		else if (a == "--replay") replay = true;
 		else if (a == "--vcam") vcam = true;
+		else if (a == "--remux" && next()) remux = v;
+		else if (a == "--cancel-at" && next()) cancelAt = std::atoi(v.c_str());
+		else if (a == "--quit-at" && next()) quitAt = std::atoi(v.c_str());
+		else if (a == "--reserve-mb" && next()) reserveMb = std::atoi(v.c_str());
 		else if (a == "--hold" && next()) hold = std::atoi(v.c_str());
 		else if (a == "--tracks" && next()) tracksContainer = v;
 		else if (a == "--capture-matrix" && next()) matrix = v;
@@ -501,6 +537,8 @@ int main(int argc, char **argv)
 		else if (a == "--adapter" && next()) adapter = static_cast<uint32_t>(std::atoi(v.c_str()));
 		else return usage();
 	}
+	if (!remux.empty())
+		return runRemuxProbe(remux, cancelAt, quitAt, reserveMb);
 	if (vcam && (caps || !record.empty() || sw || !matrix.empty() || !recCap.empty() || !recAudio.empty() || !streamUrl.empty()))
 		return usage();
 	const bool doMatrix = !matrix.empty(), doRecCap = !recCap.empty(), doRecAudio = !recAudio.empty();

@@ -1,6 +1,7 @@
 #include "Studio.h"
 
 #include "Redact.h"
+#include "Utf8.h"
 #include "Uuid.h"
 
 #include <obs.h>
@@ -897,8 +898,6 @@ bool validId(const std::string &s) { return !s.empty() && s.size() <= 64; }
 // Settings keys that name a file on disk in the stock sources (image, media, text from file, luma/stinger files).
 const char *const kFileKeys[] = {"file", "local_file", "path"};
 
-std::filesystem::path utf8Path(const std::string &s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); }
-
 std::string str(obs_data_t *d, const char *k) { const char *v = obs_data_get_string(d, k); return v ? v : ""; }
 } // namespace
 
@@ -1054,8 +1053,8 @@ Status Studio::importJson(const std::string &json, std::vector<std::string> &war
 			for (const char *k : kFileKeys) {
 				const std::string path = str(settings.get(), k);
 				std::error_code ec;
-				if (!path.empty() && !std::filesystem::exists(utf8Path(path), ec))
-					warnings.push_back("Source '" + name + "': the file is missing: " + [&] { const auto u = utf8Path(path).filename().u8string(); return std::string(u.begin(), u.end()); }());
+				if (!path.empty() && !std::filesystem::exists(fromUtf8(path), ec))
+					warnings.push_back("Source '" + name + "': the file is missing: " + toUtf8(fromUtf8(path).filename()));
 			}
 	}
 	Id firstScene;

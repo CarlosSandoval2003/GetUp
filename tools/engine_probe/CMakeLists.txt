@@ -71,6 +71,9 @@ if(GETUP_FFMPEG_DIR AND Python3_FOUND)
     set_tests_properties(tracks_record_${_c} PROPERTIES FIXTURES_REQUIRED tracks_file_${_c} FIXTURES_SETUP tracks_recorded_${_c} SKIP_RETURN_CODE 77 TIMEOUT 60)
     set_tests_properties(tracks_verify_${_c} PROPERTIES FIXTURES_REQUIRED tracks_recorded_${_c} TIMEOUT 120)
   endforeach()
+  # P03-05: the two-track MKV above copied to MP4 by the app's remux queue; tracks, damaged input, cancel, kill and rerun.
+  add_test(NAME remux_mp4 COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-remux.py" "${GETUP_FFMPEG_DIR}" "${_probe}" "${CMAKE_BINARY_DIR}/tracks-ctest-mkv.mkv")
+  set_tests_properties(remux_mp4 PROPERTIES FIXTURES_REQUIRED tracks_recorded_mkv TIMEOUT 120)
   # E8: the virtual camera output fills its shared-memory queue with the on-air frame (the DirectShow filter itself is not needed).
   add_test(NAME vcam_queue COMMAND "${_probe}" --vcam)
   set_tests_properties(vcam_queue PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 RUN_SERIAL TRUE)

@@ -48,7 +48,7 @@ Window {
     }
     property bool renamingScene: false // the scene buttons give way to a name field for the on-air scene
     property bool managingLibrary: false // the scenes column shows collections/profiles instead of the scene list
-    property string outputTab: "stream" // which output the Output tab edits: stream | record | video
+    property string outputTab: "stream" // page of the Output tab: stream | record | video | convert
     function clock(sec) {
         const s = Math.floor(sec), p = n => (n < 10 ? "0" : "") + n
         return p(Math.floor(s / 3600)) + ":" + p(Math.floor(s / 60) % 60) + ":" + p(s % 60)
@@ -645,7 +645,7 @@ Window {
                 anchors.margins: Theme.space3
                 spacing: Theme.space2
                 Text {
-                    text: win.rightTab === "sources" ? "Sources in this scene" : win.rightTab === "inspector" ? "Inspector" : win.rightTab === "audio" ? "Audio devices" : win.outputTab === "stream" ? "Stream settings" : win.outputTab === "video" ? "Video settings" : "Recording settings"
+                    text: win.rightTab === "sources" ? "Sources in this scene" : win.rightTab === "inspector" ? "Inspector" : win.rightTab === "audio" ? "Audio devices" : win.outputTab === "stream" ? "Stream settings" : win.outputTab === "video" ? "Video settings" : win.outputTab === "convert" ? "Convert to MP4" : "Recording settings"
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontGroupTitle
                     font.weight: Font.DemiBold
@@ -715,6 +715,13 @@ Window {
                         Accessible.description: win.outputTab === "video" ? "Selected" : ""
                         onClicked: win.outputTab = "video"
                     }
+                    GButton {
+                        Layout.fillWidth: true
+                        text: "Convert"
+                        selected: win.outputTab === "convert"
+                        Accessible.description: win.outputTab === "convert" ? "Selected" : ""
+                        onClicked: win.outputTab = "convert"
+                    }
                 }
                 StreamPanel {
                     visible: win.rightTab === "output" && win.outputTab === "stream"
@@ -730,6 +737,12 @@ Window {
                 }
                 OutputPanel {
                     visible: win.rightTab === "output" && win.outputTab === "record"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    studio: win.studio
+                }
+                ConvertPanel {
+                    visible: win.rightTab === "output" && win.outputTab === "convert"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     studio: win.studio

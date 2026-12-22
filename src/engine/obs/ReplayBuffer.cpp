@@ -2,6 +2,7 @@
 
 #include "Recorder.h" // makeEncoders
 #include "Redact.h"
+#include "Utf8.h"
 
 #include <obs.h>
 
@@ -90,7 +91,7 @@ std::filesystem::path ReplayBuffer::lastReplayPath() const
 	std::filesystem::path p = last_.lastSaved;
 	if (ph && proc_handler_call(ph, "get_last_replay", &cd))
 		if (const char *s = calldata_string(&cd, "path"); s && *s)
-			p = std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(s)));
+			p = fromUtf8(s);
 	calldata_free(&cd);
 	return p;
 }
@@ -129,7 +130,7 @@ Status ReplayBuffer::start(const ReplayConfig &cfg)
 		return st;
 
 	DataRef os(obs_data_create());
-	obs_data_set_string(os.get(), "directory", cfg.directory.string().c_str());
+	obs_data_set_string(os.get(), "directory", toUtf8(cfg.directory).c_str());
 	obs_data_set_string(os.get(), "format", cfg.filenameFormat.c_str());
 	obs_data_set_string(os.get(), "extension", container->extension);
 	if (*container->muxerSettings)

@@ -2,6 +2,7 @@
 
 #include "TestSources.h"
 #include "Redact.h"
+#include "Utf8.h"
 
 #include <obs.h>
 
@@ -187,7 +188,7 @@ Result<std::unique_ptr<ObsRuntime>> ObsRuntime::create(const RuntimeConfig &conf
 			st.detail = "not staged";
 		} else {
 			obs_module_t *mod = nullptr;
-			const int rc = obs_open_module(&mod, dll.string().c_str(), (dir / "data").string().c_str());
+			const int rc = obs_open_module(&mod, toUtf8(dll).c_str(), toUtf8(dir / "data").c_str());
 			if (rc != MODULE_SUCCESS) {
 				st.detail = moduleError(rc);
 			} else if (!obs_init_module(mod)) {

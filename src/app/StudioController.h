@@ -3,6 +3,7 @@
 #include "ObsRuntime.h"
 #include "Preview.h"
 #include "Recorder.h"
+#include "Remux.h"
 #include "ReplayBuffer.h"
 #include "Projector.h"
 #include "VirtualCam.h"
@@ -16,6 +17,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantList>
 #include <QStringList>
 #include <QVariantMap>
@@ -60,6 +62,9 @@ class StudioController : public QObject {
 	// Replay buffer: keeps the last recordingSettings.replaySeconds of what is on air in memory; saveReplay() writes them to a
 	// file in the recording folder. replay = {state: idle|starting|buffering|stopping, saved, saving, lastSaved, error}.
 	Q_PROPERTY(QVariantMap replay READ replay NOTIFY replayChanged)
+	// Copies of MKV recordings to MP4, in the order they were asked for: [{id, name, url, target, state: queued|working|done|failed|cancelled,
+	// percent, note}]. target is the new file's name once done; note is the reason of a failure or what a cut recording was missing.
+	Q_PROPERTY(QVariantList conversions READ conversions NOTIFY conversionsChanged)
 	// Virtual camera: the program as a webcam for other programs. virtualCam = {state: idle|running|stopping, installed, error}.
 	// `installed` is false until the DirectShow filter is registered once as administrator (virtualcam-install.bat in the runtime).
 	Q_PROPERTY(QVariantMap virtualCam READ virtualCam NOTIFY virtualCamChanged)
@@ -134,6 +139,7 @@ public:
 	QVariantMap recordingSettings() const { return recSettings_; }
 	QVariantMap replay() const { return replay_; }
 	QVariantMap virtualCam() const { return vcam_; }
+	QVariantList conversions() const { return conversions_; }
 	QVariantMap videoSettings() const { return videoSettings_; }
 	QVariantMap gpu() const { return gpu_; }
 	QVariantList videoFpsChoices() const;
@@ -223,6 +229,11 @@ public:
 	Q_INVOKABLE void startRecording(); // records the on-air scene with recordingSettings
 	Q_INVOKABLE void stopRecording(); // while finalizing and `stalled`, forces the file closed
 	Q_INVOKABLE void setRecordingPaused(bool paused);
+	Q_INVOKABLE void convertToMp4(const QList<QUrl> &files);
+	Q_INVOKABLE void convertLastRecording();
+	Q_INVOKABLE void cancelConversion(int id);
+	Q_INVOKABLE void clearConversions(); // finished ones; the files stay
+	Q_INVOKABLE QUrl recordingFolder() const { return QUrl::fromLocalFile(recSettings_["directory"].toString()); }
 	// Projectors: a separate window showing the program (sceneId empty) or one scene, windowed or fullscreen (F11 / Esc in the
 	// window). One window per target; opening it again brings it forward. Windows of a deleted scene close by themselves.
 	Q_INVOKABLE void openProjector(const QString &sceneId, bool fullscreen = false);
@@ -274,6 +285,7 @@ signals:
 	void recordingChanged();
 	void replayChanged();
 	void virtualCamChanged();
+	void conversionsChanged();
 	void gpuChanged();
 	void appearanceChanged();
 	void projectorsChanged();
@@ -318,6 +330,7 @@ private:
 	std::unique_ptr<getup::obs::Recorder> recorder_; // finalizes an active file before the studio and runtime go
 	std::unique_ptr<getup::obs::ReplayBuffer> replayBuffer_; // same rule as recorder_
 	std::unique_ptr<getup::obs::VirtualCam> virtualCam_; // same rule as recorder_
+	std::unique_ptr<getup::obs::RemuxQueue> remux_; // cancels a running copy before the runtime goes
 	std::unique_ptr<getup::obs::Streamer> streamer_; // stops the stream before the recorder, studio and runtime go
 	std::unique_ptr<getup::obs::Preview> programPreview_; // Studio Mode's program display (declared after studio_: destroyed first)
 	std::vector<std::unique_ptr<Projector>> projectors_; // destroyed first: their displays go before studio_ and runtime_
@@ -325,6 +338,8 @@ private:
 	void pollRecording();
 	void pollReplay();
 	void pollVirtualCam();
+	void pollConversions();
+	void convert(const std::vector<std::filesystem::path> &files);
 	void pollStream();
 	getup::obs::Status applyRecordingSetting(const QString &key, const QVariant &value); // validation + state, no report/emit
 	getup::obs::Status applyVideo(const QVariantMap &next);
@@ -356,7 +371,7 @@ private:
 	QString monitorId_ = "default", monitorName_;
 	QString audioKeyOf(const QString &ownerId) const; // "audio:<key>" owns the filters of a mixer input
 	bool mixerFilter(const QString &filterId) const;
-	QTimer recTimer_, replayTimer_, vcamTimer_, streamTimer_, saveTimer_;
+	QTimer recTimer_, replayTimer_, vcamTimer_, remuxTimer_, streamTimer_, saveTimer_;
 	QString dataDir_, activeCollection_, activeProfile_, notice_;
 	QVariantList collectionList_, profileList_;
 	QVariantMap appearance_{{"theme", "system"}, {"highContrast", false}, {"reducedMotion", false}, {"reducedTransparency", false}, {"performance", false},
@@ -376,6 +391,7 @@ private:
 	QVariantList streamServers_;
 	QString streamService_, streamServer_, customServer_, streamKey_;
 	QVariantMap vcam_{{"state", "idle"}, {"installed", false}, {"error", ""}};
+	QVariantList conversions_;
 	QVariantMap recording_, recSettings_, replay_{{"state", "idle"}};
 	QVariantList videoEncoders_, audioEncoders_;
 	// The on-air item with this id (and its source), or false. Selection and edits only ever address the on-air scene.

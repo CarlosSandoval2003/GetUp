@@ -1,6 +1,7 @@
 #include "Recorder.h"
 
 #include "Redact.h"
+#include "Utf8.h"
 
 #include <obs.h>
 #include <util/bmem.h>
@@ -194,9 +195,10 @@ Status Recorder::start(const RecorderConfig &cfg)
 	bfree(raw);
 	if (name.empty() || name.find_first_of("/\\:") != std::string::npos)
 		return err("config_invalid", "The file name format must not contain / \\ or : and must not be empty.");
-	fs::path path = cfg.directory / name;
+	fs::path path = cfg.directory / fromUtf8(name);
+	const std::wstring stem = path.stem().wstring(), ext = path.extension().wstring();
 	for (int n = 1; fs::exists(path, ec); ++n) // never overwrite
-		path = cfg.directory / (path.stem().string().substr(0, path.stem().string().find(" (")) + " (" + std::to_string(n) + ")" + path.extension().string());
+		path = cfg.directory / (stem + L" (" + std::to_wstring(n) + L")" + ext);
 
 	// One audio encoder per selected track, each reading its own mixer (libobs mixes a source into the tracks its strip chose).
 	std::vector<size_t> trackIdx;
@@ -224,7 +226,7 @@ Status Recorder::start(const RecorderConfig &cfg)
 	}
 
 	DataRef os(obs_data_create());
-	obs_data_set_string(os.get(), "path", path.string().c_str());
+	obs_data_set_string(os.get(), "path", toUtf8(path).c_str());
 	if (*container->muxerSettings)
 		obs_data_set_string(os.get(), "muxer_settings", container->muxerSettings);
 	output_.reset(obs_output_create("ffmpeg_muxer", "getup rec", os.get(), nullptr));

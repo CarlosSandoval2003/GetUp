@@ -84,6 +84,8 @@ StudioController::StudioController(QObject *parent) : QObject(parent)
 	connect(&audioTimer_, &QTimer::timeout, this, &StudioController::pollAudio);
 	vcamTimer_.setInterval(500);
 	connect(&vcamTimer_, &QTimer::timeout, this, &StudioController::pollVirtualCam);
+	remuxTimer_.setInterval(250);
+	connect(&remuxTimer_, &QTimer::timeout, this, &StudioController::pollConversions);
 	replayTimer_.setInterval(500);
 	connect(&replayTimer_, &QTimer::timeout, this, &StudioController::pollReplay);
 	recTimer_.setInterval(500);
@@ -98,7 +100,7 @@ bool StudioController::start()
 {
 	RuntimeConfig cfg;
 	// <stage>/bin/64bit/GetUp.exe -> <stage>
-	cfg.stageRoot = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../..").toStdString();
+	cfg.stageRoot = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../..").toStdWString();
 	cfg.stageRoot = std::filesystem::weakly_canonical(cfg.stageRoot);
 	if (dataDir_.isEmpty())
 		dataDir_ = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -136,6 +138,7 @@ bool StudioController::start()
 	gpu_ = {{"active", int(cfg.adapter)}, {"saved", int(cfg.adapter)}, {"activeName", activeName}, {"choices", gpuChoices}, {"restartNeeded", false}};
 	studio_ = std::make_unique<Studio>(*runtime_);
 	recorder_ = std::make_unique<Recorder>(*runtime_);
+	remux_ = std::make_unique<RemuxQueue>();
 	replayBuffer_ = std::make_unique<ReplayBuffer>(*runtime_);
 	virtualCam_ = std::make_unique<VirtualCam>(*runtime_);
 	vcam_["installed"] = VirtualCam::installed();
@@ -545,7 +548,7 @@ void StudioController::pollRecording()
 		      {"freeBytes", qulonglong(i.freeBytes)},
 		      {"lowSpace", i.lowSpace},
 		      {"stalled", i.stalled},
-		      {"path", QDir::toNativeSeparators(QString::fromStdString(i.path.string()))},
+		      {"path", QDir::toNativeSeparators(QString::fromStdWString(i.path.wstring()))},
 		      {"error", QString::fromStdString(i.lastError)}};
 	if (i.state == RecorderState::Idle) {
 		recTimer_.stop();
@@ -685,7 +688,7 @@ void StudioController::pollReplay()
 	replay_ = {{"state", names[int(i.state)]},
 		   {"saved", i.saved},
 		   {"saving", i.saving},
-		   {"lastSaved", QDir::toNativeSeparators(QString::fromStdString(i.lastSaved.string()))},
+		   {"lastSaved", QDir::toNativeSeparators(QString::fromStdWString(i.lastSaved.wstring()))},
 		   {"error", QString::fromStdString(i.lastError)}};
 	if (i.state == ReplayState::Idle) {
 		replayTimer_.stop();
@@ -1084,6 +1087,72 @@ void StudioController::setRecordingPaused(bool paused)
 		return;
 	report(recorder_->pause(paused));
 	pollRecording();
+}
+
+void StudioController::convert(const std::vector<std::filesystem::path> &files)
+{
+	if (!remux_)
+		return;
+	Status first; // one refused file does not stop the others
+	for (const auto &f : files)
+		if (Status st = remux_->add(f); !st.ok() && first.ok())
+			first = st;
+	report(first);
+	remuxTimer_.start();
+	pollConversions();
+}
+
+void StudioController::convertToMp4(const QList<QUrl> &files)
+{
+	std::vector<std::filesystem::path> paths;
+	for (const QUrl &u : files)
+		paths.emplace_back(u.toLocalFile().toStdWString());
+	convert(paths);
+}
+
+void StudioController::convertLastRecording()
+{
+	if (recorder_)
+		convert({recorder_->info().path});
+}
+
+void StudioController::cancelConversion(int id)
+{
+	if (!remux_)
+		return;
+	remux_->cancel(id);
+	pollConversions();
+}
+
+void StudioController::clearConversions()
+{
+	if (!remux_)
+		return;
+	remux_->clearFinished();
+	pollConversions();
+}
+
+void StudioController::pollConversions()
+{
+	static const char *names[] = {"queued", "working", "done", "failed", "cancelled"};
+	QVariantList now;
+	bool busy = false;
+	for (const RemuxJob &j : remux_->jobs()) {
+		busy |= j.state == RemuxState::Queued || j.state == RemuxState::Working;
+		now.append(QVariantMap{{"id", j.id},
+				       {"name", QString::fromStdWString(j.source.filename().wstring())},
+				       {"url", QUrl::fromLocalFile(QString::fromStdWString(j.source.wstring()))},
+				       {"target", QString::fromStdWString(j.target.filename().wstring())},
+				       {"state", names[int(j.state)]},
+				       {"percent", j.percent},
+				       {"note", QString::fromStdString(j.note)}});
+	}
+	if (!busy)
+		remuxTimer_.stop();
+	if (now != conversions_) {
+		conversions_ = now;
+		emit conversionsChanged();
+	}
 }
 
 void StudioController::startReplay()

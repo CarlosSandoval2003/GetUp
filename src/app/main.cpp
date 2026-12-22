@@ -433,7 +433,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 
 	// Recording of the on-air scene through the same controller API as the Record button.
 	{
-		QTemporaryDir tmp;
+		QTemporaryDir tmp(QDir::tempPath() + QString::fromUtf8("/getup grabaci\xc3\xb3n XXXXXX")); // a non-ASCII folder, as in many user names
 		check(tmp.isValid(), "temp folder for the recording");
 		check(!studio.videoEncoders().isEmpty() && !studio.audioEncoders().isEmpty(), "encoder lists are offered to the UI");
 		studio.setRecordingSetting("directory", "C:\\getup-selftest-missing-folder");
@@ -473,6 +473,81 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		const QString file = studio.recording()["path"].toString();
 		check(QFileInfo(file).size() > 10000 && file.endsWith("selftest.mkv") && studio.recording()["error"].toString().isEmpty(), "file written and clean");
 		std::printf("  recorded %s (%lld bytes)\n", qPrintable(file), QFileInfo(file).size());
+
+		// P03-05: the Convert tab, through its own buttons. The media itself is checked by scripts/verify-remux.py.
+		win->setProperty("rightTab", "output");
+		win->setProperty("outputTab", "convert");
+		waitFor([] { return false; }, 200);
+		auto *list = win->findChild<QQuickItem *>("conversionList");
+		auto row = [&](int i, const char *key) { return studio.conversions().value(i).toMap()[key].toString(); };
+		auto idle = [&] {
+			for (const QVariant &c : studio.conversions())
+				if (const QString s = c.toMap()["state"].toString(); s == "queued" || s == "working")
+					return false;
+			return true;
+		};
+		auto click = [&](const char *name) { // visible and enabled only, like a real click
+			std::function<QQuickItem *(QQuickItem *)> find = [&](QQuickItem *at) -> QQuickItem * {
+				if (at->objectName() == name && at->isVisible() && at->isEnabled())
+					return at;
+				for (QQuickItem *c : at->childItems())
+					if (QQuickItem *hit = find(c))
+						return hit;
+				return nullptr;
+			};
+			QQuickItem *b = find(win->contentItem());
+			return b && QMetaObject::invokeMethod(b, "click");
+		};
+		const qint64 size = QFileInfo(file).size();
+		check(list && click("convertLast") && waitFor(idle, 10000) && row(0, "state") == "done", "Convert last recording makes an MP4");
+		check(QFileInfo(tmp.filePath(row(0, "target"))).size() > size / 2 && row(0, "target") == "selftest.mp4" && QFileInfo(file).size() == size, "next to the recording, which stays as it was");
+		check(!click("conversionAction"), "a finished conversion offers neither Cancel nor Try again");
+		QFile bad(tmp.filePath("broken.mkv"));
+		check(bad.open(QIODevice::WriteOnly) && bad.write(QByteArray(5000, 'x')) == 5000, "write a broken recording");
+		bad.close();
+		studio.convertToMp4({QUrl::fromLocalFile(tmp.filePath("notes.txt")), QUrl::fromLocalFile(bad.fileName())});
+		check(studio.message().startsWith("Only MKV"), "another file type is refused with a reason");
+		check(waitFor(idle, 10000) && studio.conversions().size() == 2 && row(1, "state") == "failed" && !row(1, "note").isEmpty(), "a broken recording fails with a reason and does not stop the rest");
+		QFile::remove(bad.fileName());
+		QFile::copy(file, bad.fileName());
+		waitFor([] { return false; }, 100);
+		check(click("conversionAction") && waitFor(idle, 10000) && studio.conversions().size() == 2 && row(1, "state") == "done", "Try again replaces the failed row and converts the repaired file");
+		const int ci = QCoreApplication::arguments().indexOf("--screenshot"); // every row state, at the current and minimum size
+		if (ci >= 0 && ci + 1 < QCoreApplication::arguments().size()) {
+			const QString base = QCoreApplication::arguments().at(ci + 1);
+			QList<QUrl> many;
+			for (int i = 0; i < 150; ++i) {
+				many << QUrl::fromLocalFile(tmp.filePath(QString("2026-12-22 18-30-%1 a long recording name.mkv").arg(i, 3, 10, QChar('0'))));
+				QFile::copy(file, many.last().toLocalFile());
+			}
+			studio.clearConversions();
+			waitFor([] { return false; }, 300);
+			check(win->grabWindow().save(QString(base).replace(".png", "-convert-empty.png")), "empty Convert tab screenshot saved");
+			QFile(bad.fileName()).resize(100);
+			studio.convertToMp4({QUrl::fromLocalFile(bad.fileName()), QUrl::fromLocalFile(file)});
+			studio.convertToMp4(many);
+			studio.cancelConversion(studio.conversions().value(2).toMap()["id"].toInt());
+			const QSize was = win->size();
+			waitFor([] { return false; }, 200);
+			win->grabWindow().save(QString(base).replace(".png", "-convert.png"));
+			win->resize(win->minimumSize());
+			waitFor([] { return false; }, 200);
+			auto progress = [&] {
+				for (int i = 0; i < studio.conversions().size(); ++i)
+					if (row(i, "state") == "working" && studio.conversions().value(i).toMap()["percent"].toInt() > 20)
+						return i;
+				return -1;
+			};
+			if (waitFor([&] { return progress() >= 0; }, 5000))
+				QMetaObject::invokeMethod(list, "positionViewAtIndex", Q_ARG(int, progress()), Q_ARG(int, 1)); // 1 = centered
+			QCoreApplication::processEvents();
+			win->grabWindow().save(QString(base).replace(".png", "-convert-min.png"));
+			win->resize(was);
+			for (const QVariant &c : studio.conversions())
+				studio.cancelConversion(c.toMap()["id"].toInt());
+			waitFor(idle, 5000);
+		}
+		check(click("conversionsClear") && studio.conversions().isEmpty() && QFileInfo::exists(tmp.filePath("selftest.mp4")), "clearing the list keeps the files");
 	}
 
 	// 2.10: extra containers and multitrack settings through the controller.
@@ -587,7 +662,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 
 	// Replay buffer through the controller API (Start replay / Save replay buttons).
 	{
-		QTemporaryDir tmp;
+		QTemporaryDir tmp(QDir::tempPath() + QString::fromUtf8("/getup grabaci\xc3\xb3n XXXXXX"));
 		check(tmp.isValid(), "temp folder for the replay");
 		studio.setRecordingSetting("directory", QDir::toNativeSeparators(tmp.path()));
 		studio.setRecordingSetting("filenameFormat", "selftest");
@@ -929,7 +1004,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		if (!studio.items().isEmpty())
 			studio.selectItem(studio.items().first().toMap()["id"].toString());
 		struct Page { const char *tab, *out; };
-		for (const Page &pg : {Page{"sources", ""}, Page{"inspector", ""}, Page{"output", "stream"}, Page{"output", "record"}, Page{"output", "video"}, Page{"audio", ""}}) {
+		for (const Page &pg : {Page{"sources", ""}, Page{"inspector", ""}, Page{"output", "stream"}, Page{"output", "record"}, Page{"output", "video"}, Page{"output", "convert"}, Page{"audio", ""}}) {
 			win->setProperty("rightTab", pg.tab);
 			if (*pg.out)
 				win->setProperty("outputTab", pg.out);

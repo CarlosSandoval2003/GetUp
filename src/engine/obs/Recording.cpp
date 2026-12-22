@@ -2,6 +2,7 @@
 
 #include "ObsRefs.h"
 #include "Redact.h"
+#include "Utf8.h"
 #include "TestSources.h"
 
 #include <obs.h>
@@ -130,7 +131,7 @@ RecordingResult recordFixture(ObsRuntime &rt, const RecordingRequest &req)
 	obs_encoder_set_audio(aenc.get(), obs_get_audio());
 
 	DataRef os(obs_data_create());
-	obs_data_set_string(os.get(), "path", req.outputPath.string().c_str());
+	obs_data_set_string(os.get(), "path", toUtf8(req.outputPath).c_str());
 	output.reset(obs_output_create("ffmpeg_muxer", "getup rec", os.get(), nullptr));
 	if (!output)
 		return fail(res, "output_unsupported", "The ffmpeg_muxer output is not available.");
