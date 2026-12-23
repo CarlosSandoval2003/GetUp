@@ -14,6 +14,8 @@
 #include "Studio.h"
 #include "TestSources.h"
 
+#include <obs.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -402,6 +404,45 @@ int main()
 						for (const PropertyDesc &p : *again.value)
 							kept |= p.name == listName && p.value == listValue;
 					CHECK(kept, "transition setting %s=%s survives export/import", listName.c_str(), listValue.c_str());
+				}
+			}
+
+			// ---- prepareScene: the captures of a scene run before it is on air; the hold ends with whatever happens to the scene ----
+			{
+				Studio ps(rt);
+				auto x = ps.createScene("X"), y = ps.createScene("Y");
+				auto cap = ps.createSource("window_capture", "No such window"); // never has a picture
+				auto item = cap ? ps.addItem(*y.value, *cap.value) : Result<Id>{};
+				CHECK(x && y, "prepare fixtures");
+				CHECK_OK(ps.setProgramScene(*x.value));
+				CHECK(ps.prepareScene("bogus").error.code == "not_found" && ps.preparedScene().empty() && ps.preparedReady(), "unknown scene refused");
+				if (item) {
+					auto showing = [&] { return obs_source_showing(ps.sourcePtr(*cap.value)); };
+					CHECK(!showing(), "a capture off air does not run");
+					CHECK_OK(ps.prepareScene(*y.value));
+					CHECK_OK(ps.prepareScene(*y.value)); // twice is one hold
+					CHECK(showing() && !ps.preparedReady() && ps.programScene() == *x.value, "prepared: it runs, off air, and is waited for");
+					CHECK_OK(ps.setVisible(*item.value, false));
+					CHECK(ps.preparedReady(), "a hidden capture is not waited for");
+					CHECK_OK(ps.undo());
+					CHECK(!ps.preparedReady(), "shown again, it is");
+					CHECK_OK(ps.prepareScene(*x.value));
+					CHECK(!showing() && ps.preparedReady(), "preparing another scene lets go of the first; the scene on air is always ready");
+					CHECK_OK(ps.prepareScene(*y.value));
+					CHECK_OK(ps.setProgramScene(*y.value));
+					CHECK(showing() && ps.preparedScene().empty(), "on air, it needs no hold");
+					CHECK_OK(ps.setProgramScene(*x.value));
+					CHECK(waitUntil([&] { return !showing(); }), "and it stops once it leaves the air: no hold was left behind");
+					CHECK_OK(ps.prepareScene(*y.value));
+					CHECK_OK(ps.prepareScene(""));
+					CHECK(!showing() && ps.preparedScene().empty(), "let go by hand");
+					CHECK_OK(ps.prepareScene(*y.value));
+					std::vector<std::string> warn;
+					CHECK_OK(ps.importJson(ps.exportJson(), warn));
+					CHECK(ps.preparedScene().empty() && ps.programScene() == *y.value, "saved while it waits: the scene about to go on air is the one on air after loading");
+					CHECK_OK(ps.prepareScene(*x.value));
+					CHECK_OK(ps.deleteScene(*x.value));
+					CHECK(ps.preparedScene().empty(), "deleting the prepared scene lets go of it");
 				}
 			}
 

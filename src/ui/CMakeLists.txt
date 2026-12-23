@@ -21,6 +21,8 @@ set_source_files_properties(qml/GetUp/GGlass.qml PROPERTIES QT_RESOURCE_ALIAS GG
 set_source_files_properties(qml/GetUp/AppearancePanel.qml PROPERTIES QT_RESOURCE_ALIAS AppearancePanel.qml)
 set_source_files_properties(qml/GetUp/ShortcutsPanel.qml PROPERTIES QT_RESOURCE_ALIAS ShortcutsPanel.qml)
 set_source_files_properties(qml/GetUp/FilterList.qml PROPERTIES QT_RESOURCE_ALIAS FilterList.qml)
+set_source_files_properties(qml/GetUp/PaneHandle.qml PROPERTIES QT_RESOURCE_ALIAS PaneHandle.qml)
+set_source_files_properties(qml/GetUp/CloseDialog.qml PROPERTIES QT_RESOURCE_ALIAS CloseDialog.qml)
 
 qt_add_library(getup_ui STATIC)
 qt_add_qml_module(
@@ -32,6 +34,7 @@ qt_add_qml_module(
             qml/GetUp/Inspector.qml qml/GetUp/PropertyEditor.qml qml/GetUp/OutputPanel.qml qml/GetUp/ClipsPanel.qml qml/GetUp/ConvertPanel.qml
             qml/GetUp/AudioMeter.qml qml/GetUp/AudioStrip.qml qml/GetUp/AudioMixer.qml qml/GetUp/AudioPanel.qml qml/GetUp/StreamPanel.qml qml/GetUp/LibraryPanel.qml qml/GetUp/VideoPanel.qml
             qml/GetUp/GIcon.qml qml/GetUp/GCheck.qml qml/GetUp/GGlass.qml qml/GetUp/AppearancePanel.qml qml/GetUp/ShortcutsPanel.qml qml/GetUp/FilterList.qml
+            qml/GetUp/PaneHandle.qml qml/GetUp/CloseDialog.qml
 )
 target_link_libraries(getup_ui PUBLIC Qt6::Quick PRIVATE Qt6::QuickControls2)
 target_include_directories(getup_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

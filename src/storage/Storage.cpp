@@ -168,7 +168,7 @@ bool Library::save(const QString &id, QJsonObject doc, QString *error) const
 		QJsonObject cur;
 		QString why;
 		if (!readObject(p, cur, why) || cur.value("name").toString().isEmpty()) {
-			if (error) *error = "Unknown document.";
+			if (error) *error = "The file to save to is missing or cannot be read.";
 			return false;
 		}
 		doc["name"] = cur.value("name");

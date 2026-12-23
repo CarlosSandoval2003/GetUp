@@ -8,6 +8,7 @@
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFont>
 #include <QJsonArray>
@@ -75,6 +76,29 @@ void pressKeys(int vk, int downs = 1, bool alt = true)
 	SendInput(UINT(in.size()), in.data(), sizeof(INPUT));
 }
 
+// The item with this objectName that the user sees, or null. Also finds delegates, which findChild does not.
+QQuickItem *shownItem(QQuickItem *at, const char *name)
+{
+	if (at->objectName() == name && at->isVisible())
+		return at;
+	for (QQuickItem *c : at->childItems())
+		if (QQuickItem *hit = shownItem(c, name))
+			return hit;
+	return nullptr;
+}
+
+bool clickItem(QQuickWindow *win, const char *name) // visible and enabled only, like a real click
+{
+	QQuickItem *b = win ? shownItem(win->contentItem(), name) : nullptr;
+	return b && b->isEnabled() && QMetaObject::invokeMethod(b, "click");
+}
+
+QString shownText(QQuickWindow *win, const char *name)
+{
+	const QQuickItem *i = shownItem(win->contentItem(), name);
+	return i ? i->property("text").toString() : QString();
+}
+
 // Sets a shortcut the way the Shortcuts page does, with a key event of the window. Returns why it was refused, empty when it was taken.
 QString assignKeys(StudioController &studio, QWindow *win, const QString &action, int vk, Qt::KeyboardModifiers m = Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier)
 {
@@ -101,12 +125,34 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		std::printf("SKIP engine: %s\n", qPrintable(studio.engineError()));
 		return studio.engineError().contains("Direct3D 11") ? 77 : 1;
 	}
-	check(waitFor([&] { return studio.previewDraws() > 10; }, 10000), "native preview draws frames inside the Qt window");
-	std::printf("  preview active=%d draws=%llu message='%s'\n", studio.previewActive(), studio.previewDraws(), qPrintable(studio.message()));
+	auto *closeDialog = win->findChild<QQuickWindow *>("closeDialog");
 	check(studio.scenes().size() == 1, "default scene exists");
+	{ // P03-08: an empty scene says so where its picture will be, and its buttons lead to the source lists
+		auto *host = win->findChild<QQuickItem *>("previewHost"), *picker = win->findChild<QQuickItem *>("picker");
+		check(shownItem(win->contentItem(), "emptyScene") && host && !host->isVisible(), "an empty scene explains itself instead of showing a black preview");
+		if (const int ei = QCoreApplication::arguments().indexOf("--screenshot"); ei >= 0 && ei + 1 < QCoreApplication::arguments().size()) {
+			const QString base = QCoreApplication::arguments().at(ei + 1);
+			const QSize was = win->size();
+			waitFor([] { return false; }, 500);
+			check(win->grabWindow().save(QString(base).replace(".png", "-empty.png")), "empty scene screenshot saved");
+			win->resize(win->minimumSize());
+			waitFor([] { return false; }, 500);
+			check(win->grabWindow().save(QString(base).replace(".png", "-empty-min.png")), "empty scene screenshot at the minimum size saved");
+			win->resize(was);
+		}
+		win->setProperty("rightTab", "audio");
+		check(clickItem(win, "emptyAdd-display") && win->property("rightTab").toString() == "sources" && picker && picker->property("kind").toString() == "display", "its Full screen button opens the list of displays");
+		check(picker && !picker->property("targets").toList().isEmpty(), "and the list is filled");
+		if (picker)
+			picker->setProperty("kind", "");
+	}
 
 	studio.addSource("color", "Gray");
 	check(studio.items().size() == 1, "color source added to the on-air scene");
+	check(!shownItem(win->contentItem(), "emptyScene") && waitFor([&] { return studio.previewDraws() > 10; }, 10000), "native preview draws frames inside the Qt window");
+	std::printf("  preview active=%d draws=%llu message='%s'\n", studio.previewActive(), studio.previewDraws(), qPrintable(studio.message()));
+	check(studio.saving()["state"].toString() == "pending" && shownText(win, "saveState").startsWith("Saving"), "a change is shown as not saved yet");
+	check(waitFor([&] { return studio.saving()["state"].toString() == "saved"; }, 5000) && shownText(win, "saveState") == "Saved", "and as saved once it is on disk");
 	{ // window shortcuts: the key matching is Qt's; here the wiring (enabled state and what they call) is checked
 		auto fire = [&](const char *name) {
 			QObject *sc = win->findChild<QObject *>(name);
@@ -399,6 +445,43 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		studio.deleteScene(b);
 		check(studio.scenes().size() >= 1 && sceneFlag("program") == air, "back to the original scene");
 
+		{ // a cut waits for the captures of the new scene to start, but not for ever: this one has no window to show
+			auto passed = [&](const QString &id, int ms) { return waitFor([&] { return sceneFlag("program") == id; }, ms); };
+			studio.addScene("Waits");
+			const QString waits = sceneFlag("program");
+			studio.addCapture("window", "No such window:None:none.exe", "Missing");
+			studio.selectScene(air);
+			check(sceneFlag("program") == air, "a scene without captures is on air at once");
+			QElapsedTimer clock;
+			clock.start();
+			studio.selectScene(waits);
+			check(sceneFlag("program") == air && sceneFlag("editing") == waits && studio.items().size() == 1, "a capture without a picture holds the cut; the lists already show the new scene");
+			const bool cut = passed(waits, 2000);
+			std::printf("  cut after %lld ms\n", clock.elapsed());
+			check(cut && clock.elapsed() >= 290 && clock.elapsed() < 1000, "and the cut happens anyway after 0.3 s");
+			studio.selectScene(air);
+			studio.selectScene(waits);
+			studio.selectScene(air);
+			check(!passed(waits, 600) && sceneFlag("program") == air && sceneFlag("editing") == air, "changing your mind during the wait: the last scene chosen wins");
+			studio.selectScene(waits);
+			studio.setStudioMode(true);
+			check(sceneFlag("program") == waits && sceneFlag("preview") == waits, "entering Studio Mode during the wait finishes the cut");
+			studio.selectScene(air);
+			studio.transitionToProgram();
+			check(sceneFlag("program") == air && sceneFlag("preview") == waits, "Transition to a scene that is ready is immediate");
+			studio.transitionToProgram();
+			check(sceneFlag("program") == air && sceneFlag("preview") == waits, "Transition waits for the captures too");
+			studio.transitionToProgram();
+			check(sceneFlag("program") == air && sceneFlag("preview") == waits, "pressed twice it goes there and back");
+			studio.transitionToProgram();
+			check(passed(waits, 2000) && sceneFlag("preview") == air, "and the scenes swap when it is done");
+			studio.setStudioMode(false);
+			studio.selectScene(air);
+			studio.selectScene(waits);
+			studio.deleteScene(waits);
+			check(sceneFlag("program") == air && sceneFlag("editing") == air && !passed(waits, 500), "deleting the scene that was about to go on air");
+		}
+
 		// E6 filters through the controller (what the Inspector's Filters section calls).
 		{
 			studio.addSource("color", "Filtered");
@@ -509,6 +592,13 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		check(studio.recordingSettings()["container"].toString() == "mkv", "settings stay locked while paused");
 		studio.setRecordingPaused(false);
 		check(studio.recording()["state"].toString() == "recording", "recording resumes");
+		check(win->title() == "Recording - GetUp" && shownText(win, "recordStatus").startsWith("REC "), "the title bar and the status line show the recording");
+		check(!win->close() && win->isVisible() && closeDialog && closeDialog->isVisible() && closeDialog->property("reasons").toList().size() == 1, "closing GetUp while it records asks first");
+		if (pi >= 0 && pi + 1 < QCoreApplication::arguments().size()) {
+			waitFor([] { return false; }, 500);
+			check(closeDialog->grabWindow().save(QString(QCoreApplication::arguments().at(pi + 1)).replace(".png", "-close.png")), "close dialog screenshot saved");
+		}
+		check(clickItem(closeDialog, "closeKeep") && !closeDialog->isVisible() && studio.recording()["state"].toString() == "recording", "Keep GetUp open leaves the recording alone");
 		studio.stopRecording();
 		check(waitFor([&] { return studio.recording()["state"].toString() == "idle"; }, 25000), "recording finalizes");
 		const QString file = studio.recording()["path"].toString();
@@ -527,18 +617,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 					return false;
 			return true;
 		};
-		auto click = [&](const char *name) { // visible and enabled only, like a real click
-			std::function<QQuickItem *(QQuickItem *)> find = [&](QQuickItem *at) -> QQuickItem * {
-				if (at->objectName() == name && at->isVisible() && at->isEnabled())
-					return at;
-				for (QQuickItem *c : at->childItems())
-					if (QQuickItem *hit = find(c))
-						return hit;
-				return nullptr;
-			};
-			QQuickItem *b = find(win->contentItem());
-			return b && QMetaObject::invokeMethod(b, "click");
-		};
+		auto click = [&](const char *name) { return clickItem(win, name); };
 		const qint64 size = QFileInfo(file).size();
 		check(list && click("convertLast") && waitFor(idle, 10000) && row(0, "state") == "done", "Convert last recording makes an MP4");
 		check(QFileInfo(tmp.filePath(row(0, "target"))).size() > size / 2 && row(0, "target") == "selftest.mp4" && QFileInfo(file).size() == size, "next to the recording, which stays as it was");
@@ -766,16 +845,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 				check(studio.message().isEmpty(), "Explorer opens the folder of a replay");
 				waitFor([] { return false; }, 6000);
 			}
-			std::function<QQuickItem *(QQuickItem *)> topAction = [&](QQuickItem *at) -> QQuickItem * {
-				if (at->objectName() == "clipAction" && at->isVisible())
-					return at;
-				for (QQuickItem *c : at->childItems())
-					if (QQuickItem *hit = topAction(c))
-						return hit;
-				return nullptr;
-			};
-			QQuickItem *action = topAction(win->contentItem());
-			check(action && QMetaObject::invokeMethod(action, "click") && studio.clips().size() == 1 && onDisk().size() == 1 && QFileInfo::exists(file), "its button takes it off the list and touches no file");
+			check(clickItem(win, "clipAction") && studio.clips().size() == 1 && onDisk().size() == 1 && QFileInfo::exists(file), "its button takes it off the list and touches no file");
 			win->setProperty("rightTab", "sources");
 			win->setProperty("outputTab", "stream");
 		}
@@ -840,7 +910,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 	{
 		check(studio.audioKeys() == QStringList({"desktop", "mic", "app"}) && studio.audioError().isEmpty(), "mixer has desktop, mic and app strips");
 		check(studio.audio()["desktop"].toMap()["state"].toString() == "present", "desktop audio captures the default output from the start");
-		check(studio.audio()["mic"].toMap()["state"].toString() == "off", "microphone is off until the user chooses a device");
+		check(studio.audio()["mic"].toMap()["state"].toString() == "off" && shownText(win, "micStatus") == "Mic off", "microphone is off until the user chooses a device, and the status line says so");
 		check(waitFor([&] { return studio.audioLevels().contains("desktop"); }, 2000) && !studio.audioLevels().contains("mic"), "meters are published only for capturing strips");
 		const QVariantList outputs = studio.audioDevices("desktop");
 		check(!outputs.isEmpty() && outputs.first().toMap()["value"].toString() == "default", "device list comes from the module, default first");
@@ -888,6 +958,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		const QString ghost = "{0.0.1.00000000}.{00000000-0000-0000-0000-00000000dead}";
 		studio.setAudioDevice("mic", ghost);
 		check(studio.audio()["mic"].toMap()["state"].toString() == "missing" && studio.audio()["mic"].toMap()["deviceId"].toString() == ghost, "unknown mic device reported as missing, choice kept");
+		check(shownText(win, "micStatus") == "Mic not found", "the status line reports the missing microphone");
 		const int ai = QCoreApplication::arguments().indexOf("--screenshot");
 		if (ai >= 0 && ai + 1 < QCoreApplication::arguments().size()) {
 			win->setProperty("rightTab", "audio");
@@ -1175,6 +1246,55 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		}
 		studio.setAppearance("highContrast", false);
 		studio.setAppearance("theme", "system");
+		win->setProperty("settingsPage", "");
+	}
+	// P03-08: panel dividers by keyboard and by mouse; the choice survives a small window, is saved and can be reset.
+	{
+		auto *left = win->findChild<QQuickItem *>("leftHandle"), *right = win->findChild<QQuickItem *>("rightHandle");
+		auto width = [](QQuickItem *h) { return h->property("value").toInt(); };
+		const QPoint corner(60, 70);
+		win->setGeometry(QRect(corner, QSize(1280, 720)));
+		check(left && right && waitFor([&] { return win->property("width").toInt() == 1280; }, 2000) && width(left) == 220 && width(right) == 300, "the side panels start at their standard width");
+		auto key = [&](Qt::Key k) {
+			QKeyEvent down(QEvent::KeyPress, k, Qt::NoModifier);
+			QCoreApplication::sendEvent(win, &down);
+		};
+		auto drag = [&](QQuickItem *h, qreal dx) {
+			const QPointF from = h->mapToScene(QPointF(h->width() / 2, h->height() / 2));
+			auto send = [&](QEvent::Type t, QPointF p, bool down) {
+				QMouseEvent ev(t, p, win->mapToGlobal(p), t == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, down ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+				QCoreApplication::sendEvent(win, &ev);
+			};
+			send(QEvent::MouseButtonPress, from, true);
+			for (int i = 1; i <= 4; ++i) {
+				send(QEvent::MouseMove, from + QPointF(dx * i / 4, 0), true);
+				waitFor([] { return false; }, 30); // the divider moves with its panel between two events
+			}
+			send(QEvent::MouseButtonRelease, from + QPointF(dx, 0), false);
+		};
+		left->forceActiveFocus(Qt::TabFocusReason);
+		key(Qt::Key_Right);
+		key(Qt::Key_Right);
+		check(width(left) == 252, "the arrow keys resize the scenes panel");
+		drag(right, -60);
+		check(width(right) == 360, "dragging the other divider resizes the right panel by the same distance");
+		drag(right, -900);
+		check(win->width() - 48 - width(left) - width(right) == 370, "the panels never take the room the preview and the mixer need");
+		drag(right, win->width());
+		check(width(right) == 300, "nor get narrower than their content");
+		drag(right, -60);
+		win->resize(win->minimumSize());
+		check(waitFor([&] { return width(left) + width(right) <= win->minimumWidth() - 48 - 370; }, 2000), "a small window narrows the panels");
+		win->resize(1280, 720);
+		check(waitFor([&] { return width(left) == 252 && width(right) == 360; }, 2000), "and a large one gives them their chosen width back");
+		check(win->position() == corner, "resizing the window does not move it");
+		waitFor([&] { return studio.saving()["state"].toString() == "saved"; }, 5000);
+		QFile f(studio.dataFolder() + "/config/app.json");
+		const QJsonObject l = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object().value("layout").toObject() : QJsonObject();
+		check(l.value("leftWidth").toInt() == 252 && l.value("rightWidth").toInt() == 360 && l.value("width").toInt() == 1280 && !l.value("maximized").toBool(true), "the layout is in app.json");
+		win->setProperty("settingsPage", "look");
+		check(clickItem(win, "resetLayout") && width(left) == 220 && width(right) == 300, "Reset window layout restores the standard widths");
+		check(waitFor([&] { return win->position() != corner && QGuiApplication::primaryScreen()->availableGeometry().contains(win->geometry()); }, 2000), "and puts the whole window in the middle of the main screen");
 		win->setProperty("settingsPage", "");
 	}
 	// P03-07: global shortcuts, with real key presses. F13-F19 plus three modifiers: nothing else on the computer reacts to them.
@@ -1571,17 +1691,166 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		check(QDir().rename(col, moved) && QFile(col).open(QIODevice::WriteOnly), "sabotage: the collections folder is now a file");
 		studio.addScene("Unsaved scene");
 		studio.saveNow();
-		check(studio.notice().contains("could not be saved"), "a failed save is reported");
+		auto *dialog = win->findChild<QQuickWindow *>("closeDialog");
+		auto unsaved_ = [&] { return !studio.saving()["error"].toString().isEmpty(); };
+		check(unsaved_() && shownText(win, "saveState") == "Not saved", "a failed save is reported");
+		studio.addSource("color", "Another change");
+		check(unsaved_(), "and stays reported while the next save is pending");
+		check(!win->close() && win->isVisible() && dialog && dialog->isVisible() && dialog->property("reasons").toList().size() == 1, "closing GetUp with unsaved changes asks first");
+		check(waitFor([&] { const QQuickItem *b = shownItem(dialog->contentItem(), "closeAnyway"); return b && b->mapToScene(QPointF(0, b->height())).y() < dialog->height(); }, 1000), "the dialog is tall enough for its last button");
+		check(clickItem(dialog, "closeRetry") && dialog->isVisible() && win->isVisible(), "a new try that fails too does not close it");
+		if (const int si = QCoreApplication::arguments().indexOf("--screenshot"); si >= 0 && si + 1 < QCoreApplication::arguments().size()) {
+			waitFor([] { return false; }, 500);
+			check(dialog->grabWindow().save(QCoreApplication::arguments().at(si + 1)), "unsaved changes dialog screenshot saved");
+			check(win->grabWindow().save(QString(QCoreApplication::arguments().at(si + 1)).replace(".png", "-window.png")), "unsaved changes banner screenshot saved");
+		}
+		check(clickItem(dialog, "closeKeep") && !dialog->isVisible() && win->isVisible(), "Keep GetUp open goes back to the window");
 		QFile::remove(col);
 		check(QDir().rename(moved, col), "restore the folder");
 		studio.saveNow();
-		studio.dismissNotice();
+		check(!unsaved_() && shownText(win, "saveState") == "Saved", "saving works again and nothing is reported");
+		check(QDir().rename(col, moved), "the folder disappears while GetUp is open");
 		studio.saveNow();
-		check(studio.notice().isEmpty(), "saving works again and nothing new is reported");
+		check(!unsaved_() && QDir(col).entryList({"*.json"}).size() == 1, "the next save writes the open scenes again");
+		check(QDir(col).removeRecursively() && QDir().rename(moved, col), "the folder is back");
+		studio.saveNow();
 		const QString unsaved = studio.scenes().last().toMap()["id"].toString();
 		studio.selectScene(studio.scenes().first().toMap()["id"].toString()); // the on-air scene cannot be deleted
 		studio.deleteScene(unsaved);
 		check(studio.scenes().size() == 2, "test scene removed");
+		check(QDir().rename(col, moved) && QFile(col).open(QIODevice::WriteOnly) && !win->close(), "sabotage again and close");
+		QFile::remove(col);
+		check(QDir().rename(moved, col) && clickItem(dialog, "closeRetry") && !win->isVisible(), "a new try that works saves the change and closes GetUp");
+	}
+	// scripts/verify-session.py: a whole local session (session), the studio after a restart (session2), Windows ending the session (session3).
+	auto indicator = [&](const char *name) { return shownText(win, name); };
+	const bool micOpen = QCoreApplication::arguments().contains("--mic"); // without it the microphone is only recorded muted
+	const QRect place(80, 60, 1240, 700);
+	if (phase == "session") {
+		auto *dialog = win->findChild<QQuickWindow *>("closeDialog");
+		const QVariantList screens = studio.targets("display");
+		if (screens.isEmpty()) {
+			std::printf("SKIP no display to capture\n");
+			return 77;
+		}
+		const QString game = studio.scenes().first().toMap()["id"].toString();
+		studio.renameScene(game, "Game");
+		studio.addCapture("display", screens.first().toMap()["value"].toString(), "Screen");
+		studio.addScene("Break");
+		studio.addSource("color", "Card");
+		const QString pause = studio.scenes().last().toMap()["id"].toString();
+		studio.moveScene(pause, -1);
+		studio.selectScene(game);
+		check(waitFor([&] { return studio.captureStatus(studio.items().value(0).toMap()["id"].toString()) == "producing"; }, 5000), "the screen is captured");
+		QStringList waits;
+		for (int i = 0; i < 5; ++i) {
+			studio.selectScene(pause);
+			waitFor([] { return false; }, 400); // long enough for the capture to stop
+			QElapsedTimer clock;
+			clock.start();
+			studio.selectScene(game);
+			waitFor([&] { return studio.scenes().last().toMap()["program"].toBool(); }, 2000);
+			waits << QString::number(clock.elapsed());
+		}
+		std::printf("  back to the screen after %s ms\n", qPrintable(waits.join(", ")));
+
+		studio.applyTrackPreset("isolated");
+		studio.setAudioMuted("mic", true);
+		studio.setAudioDevice("mic", "default");
+		const bool hasMic = waitFor([&] { return studio.audio()["mic"].toMap()["state"].toString() == "present"; }, 3000);
+		std::printf("MIC %d\n", hasMic);
+		if (hasMic) {
+			check(indicator("micStatus") == "Mic muted", "the status line says the microphone is muted");
+			studio.setAudioMuted("mic", false); // nothing records yet
+			check(waitFor([&] { return indicator("micStatus") == "Mic on"; }, 3000), "and that it is on");
+			studio.setAudioTracks("mic", 4);
+			studio.setRecordingSetting("tracks", 1);
+			check(indicator("micStatus") == "Mic on, not in the recording", "and that no recorded track carries it");
+			studio.applyTrackPreset("isolated");
+			studio.setAudioMuted("mic", !micOpen);
+		}
+		QDir().mkpath(studio.dataFolder() + "/rec");
+		studio.setRecordingSetting("directory", studio.dataFolder() + "/rec");
+		studio.setRecordingSetting("filenameFormat", "session");
+		studio.setRecordingSetting("replaySeconds", 5);
+		auto rec = [&] { return studio.recording()["state"].toString(); };
+		studio.startReplay();
+		studio.startRecording();
+		check(waitFor([&] { return rec() == "recording" && studio.replay()["state"].toString() == "buffering"; }, 10000), "recording and replay buffer run");
+		waitFor([] { return false; }, 2500);
+		studio.selectScene(pause);
+		waitFor([] { return false; }, 1500);
+		studio.setRecordingPaused(true);
+		check(rec() == "paused" && indicator("recordStatus").startsWith("PAUSED ") && win->title() == "Recording paused - GetUp", "a pause is shown");
+		waitFor([] { return false; }, 1500); // must not be in the file
+		studio.setRecordingPaused(false);
+		waitFor([] { return false; }, 1000);
+		studio.selectScene(game);
+		waitFor([] { return false; }, 2000);
+		studio.saveReplay();
+		check(waitFor([&] { return studio.clips().size() == 1; }, 15000), "a replay is saved while recording");
+
+		win->setGeometry(place);
+		win->setProperty("leftWidth", 260);
+		win->setProperty("rightWidth", 330);
+		win->setProperty("rightTab", "output");
+		win->setProperty("outputTab", "convert");
+		waitFor([] { return false; }, 300);
+		PostMessageW(reinterpret_cast<HWND>(win->winId()), WM_CLOSE, 0, 0); // the X of the window
+		check(waitFor([&] { return dialog && dialog->isVisible(); }, 3000) && win->isVisible() && rec() == "recording" && dialog->property("reasons").toList().size() == 2, "closing asks about the recording and the replay buffer, and stops nothing yet");
+		check(clickItem(dialog, "closeAnyway") && dialog->property("stopping").toBool(), "Stop and close stops them first");
+		check(waitFor([&] { return !win->isVisible(); }, 25000) && rec() == "idle" && studio.recording()["error"].toString().isEmpty(), "and the window closes once the files are finished");
+		std::printf("RECORDING %s\nREPLAY %s\n", qPrintable(studio.recording()["path"].toString()), qPrintable(studio.replay()["lastSaved"].toString()));
+	}
+	if (phase == "session2") {
+		check(studio.notice().isEmpty(), "nothing to report: the last session closed normally");
+		auto scene = [&](int i) { return studio.scenes().value(i).toMap(); };
+		check(studio.scenes().size() == 2 && scene(0)["name"].toString() == "Break" && scene(1)["name"].toString() == "Game" && scene(1)["program"].toBool(), "scenes in the order they were put, the same one on air");
+		check(waitFor([&] { return studio.captureStatus(studio.items().value(0).toMap()["id"].toString()) == "producing"; }, 5000), "the screen capture works again by itself");
+		const QVariantMap mic = studio.audio()["mic"].toMap();
+		check(mic["deviceId"].toString() == "default" && mic["muted"].toBool() == !micOpen && mic["tracks"].toInt() == 5 && studio.recordingSettings()["tracks"].toInt() == 15, "microphone, its mute and the tracks are back");
+		const QRect g = win->geometry();
+		std::printf("  window %d,%d %dx%d\n", g.x(), g.y(), g.width(), g.height());
+		check(g == place && win->visibility() == QWindow::Windowed, "the window opens where it was");
+		check(win->findChild<QQuickItem *>("leftHandle")->property("value").toInt() == 260 && win->findChild<QQuickItem *>("rightHandle")->property("value").toInt() == 330, "with its panels as wide as they were");
+		check(win->property("rightTab").toString() == "output" && win->property("outputTab").toString() == "convert", "on the same page");
+		check(studio.clips().size() == 1 && !studio.clips()[0].toMap()["missing"].toBool(), "the replay is in the list");
+		studio.convertToMp4({QUrl::fromLocalFile(studio.dataFolder() + "/rec/session.mkv")});
+		check(waitFor([&] { return studio.conversions().value(0).toMap()["state"].toString() == "done"; }, 20000), "the recording of the last session converts to MP4");
+		studio.startRecording();
+		check(waitFor([&] { return studio.recording()["state"].toString() == "recording"; }, 10000), "the restored studio records");
+		waitFor([] { return false; }, 1500);
+		studio.selectScene(scene(0)["id"].toString());
+		waitFor([] { return false; }, 1500);
+		studio.selectScene(scene(1)["id"].toString());
+		waitFor([] { return false; }, 700);
+		studio.stopRecording();
+		check(waitFor([&] { return studio.recording()["state"].toString() == "idle"; }, 25000), "and finishes its file");
+		std::printf("RECORDING %s\n", qPrintable(studio.recording()["path"].toString()));
+		studio.openProjector("");
+		win->showMaximized();
+		waitFor([] { return false; }, 500);
+		check(win->close() && !win->isVisible() && studio.projectorCount() == 0, "with nothing running GetUp closes without a question, projector included");
+	}
+	if (phase == "session3") {
+		check(win->visibility() == QWindow::Maximized, "a maximized window opens maximized");
+		win->showNormal();
+		waitFor([&] { return win->geometry() == place; }, 2000);
+		const QRect g = win->geometry();
+		std::printf("  window %d,%d %dx%d\n", g.x(), g.y(), g.width(), g.height());
+		check(g == place, "and goes back to the size it had before");
+		studio.setRecordingSetting("container", "mp4"); // unreadable unless it is finished
+		studio.startReplay();
+		studio.startRecording();
+		check(waitFor([&] { return studio.recording()["state"].toString() == "recording" && studio.replay()["state"].toString() == "buffering"; }, 10000), "recording, with the replay buffer on, when Windows ends the session");
+		waitFor([] { return false; }, 2000);
+		std::printf("RECORDING %s\n", qPrintable(studio.recording()["path"].toString()));
+		studio.renameScene(studio.scenes().first().toMap()["id"].toString(), "Last second"); // the autosave would be 1.5 s away
+		std::fflush(stdout);
+		const HWND hwnd = reinterpret_cast<HWND>(win->winId());
+		SendMessageW(hwnd, WM_QUERYENDSESSION, 0, LPARAM(ENDSESSION_LOGOFF));
+		SendMessageW(hwnd, WM_ENDSESSION, TRUE, LPARAM(ENDSESSION_LOGOFF));
+		TerminateProcess(GetCurrentProcess(), failed ? 1 : 43); // Windows may do this as soon as the message is answered
 	}
 	if (phase == "hold") { // keeps the data folder open until the file "release" appears (scripts/verify-persist.py)
 		waitFor([] { return false; }, 2600); // let this window finish its own startup autosave before anyone watches the files
@@ -1627,7 +1896,24 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.setVideoSetting("fps", "60");
 		check(studio.message().isEmpty() && studio.videoSettings()["width"].toInt() == 1920 && studio.videoSettings()["fps"].toString() == "60", "after stopping, it changes again");
 	}
-	if (phase == "clean") {
+	const QRect onLast(QGuiApplication::screens().last()->availableGeometry().topLeft() + QPoint(40, 60), QSize(1000, 600));
+	if (phase == "clean:moved") {
+		const QRect g = win->geometry();
+		std::printf("  window %d,%d %dx%d\n", g.x(), g.y(), g.width(), g.height());
+		check(g == onLast, "a window left on the last screen opens there with exactly the same size");
+	}
+	if (phase == "clean:layout") { // app.json holds a layout that cannot be used: another screen, wrong types
+		const QRect g = win->geometry();
+		std::printf("  window %d,%d %dx%d\n", g.x(), g.y(), g.width(), g.height());
+		check(win->screen()->availableGeometry().contains(g) && g.size() == QSize(1000, 600), "a window that was on a screen that is gone opens on this one, with its size");
+		check(win->findChild<QQuickItem *>("leftHandle")->property("value").toInt() == 220 && win->findChild<QQuickItem *>("rightHandle")->property("value").toInt() == 300 && win->property("rightTab").toString() == "sources", "panel widths and tab that cannot be used are ignored");
+		win->setGeometry(onLast);
+		waitFor([] { return false; }, 300);
+		win->setGeometry(onLast); // the first move may have changed the scale
+		check(waitFor([&] { return win->geometry() == onLast; }, 2000), "the window moves to the last screen");
+		waitFor([] { return false; }, 300); // QML stores the layout in its next event
+	}
+	if (phase.startsWith("clean")) {
 		check(studio.notice().isEmpty(), "after a normal exit there is no crash notice");
 		check(studio.clips().size() == 2 && !studio.clips()[0].toMap()["missing"].toBool(), "the replay that was being saved when the app closed is in the list");
 		check(studio.scenes().size() == 2 && studio.streamSettings()["hasKey"].toBool() && studio.recordingSettings()["container"].toString() == "mp4" && studio.videoSettings()["width"].toInt() == 1920 && studio.videoSettings()["fps"].toString() == "60", "everything is still there (canvas as the video phase left it)");
@@ -1661,14 +1947,28 @@ int main(int argc, char *argv[])
 		studio.setDataDir(selftestData.path());
 	QQmlApplicationEngine engine;
 	QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
-	if (!smoke) // the smoke test has no GPU/engine by design (offscreen, software scene graph)
+	QVariantMap layout;
+	if (!smoke) { // the smoke test has no GPU/engine by design (offscreen, software scene graph)
 		engine.rootContext()->setContextProperty("studioController", &studio);
+		layout = studio.savedLayout();
+		layout["visible"] = false; // shown below, in its place
+		engine.setInitialProperties(layout);
+	}
 	engine.loadFromModule("GetUp", "Main");
 	if (engine.rootObjects().isEmpty())
 		return 1; // local QML loads synchronously, so empty means the scene failed
 	auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
 
 	if (!smoke) {
+		// Again, now that the window exists on its screen: Qt creates it with the frame of the main screen's scale, and on a screen with
+		// another one it came out 8 px taller at every start.
+		win->setGeometry(layout["x"].toInt(), layout["y"].toInt(), layout["width"].toInt(), layout["height"].toInt());
+		layout["maximized"].toBool() ? win->showMaximized() : win->show();
+		// Also emitted when Windows ends the session, and then nothing after it is sure to run: neither destructors nor a question.
+		QObject::connect(&app, &QCoreApplication::aboutToQuit, &studio, [&studio, win] {
+			studio.shutdown();
+			win->setProperty("closeConfirmed", true);
+		});
 		win->setProperty("studio", QVariant::fromValue(&studio));
 		studio.start(); // before attaching, so a preview created on attach finds a running engine
 		if (auto *host = win->findChild<PreviewHost *>("previewHost"))

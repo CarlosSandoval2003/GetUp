@@ -98,6 +98,7 @@ Studio::~Studio() { clearAll(); }
 
 void Studio::clearAll()
 {
+	releasePrepared();
 	obs_set_output_source(0, nullptr); // program channel stops referencing the scene first
 	transition_.reset();
 	transitionType_ = kCutTransition;
@@ -192,6 +193,8 @@ Status Studio::deleteScene(const Id &id)
 	redo_.clear();
 	if (id == preview_)
 		preview_.clear();
+	if (id == prepared_)
+		releasePrepared();
 	scenes_.erase(it);
 	sceneOrder_.erase(std::remove(sceneOrder_.begin(), sceneOrder_.end(), id), sceneOrder_.end());
 	dropOrphans();
@@ -752,8 +755,10 @@ Status Studio::setProgramScene(const Id &id)
 	// inputs. Swapping the channel's scene directly dropped ~20 ms of audio at the cut (measured).
 	obs_source_t *scene = obs_scene_get_source(it->second.scene.get());
 	const bool first = program_.empty();
-	if (Status st = ensureTransition(); !st.ok())
+	if (Status st = ensureTransition(); !st.ok()) {
+		releasePrepared();
 		return st;
+	}
 	if (first) {
 		obs_transition_set(transition_.get(), scene);
 		obs_set_output_source(0, transition_.get());
@@ -762,7 +767,44 @@ Status Studio::setProgramScene(const Id &id)
 		obs_transition_start(transition_.get(), OBS_TRANSITION_MODE_AUTO, uint32_t(ms), scene); // false = already on it
 	}
 	program_ = id;
+	releasePrepared(); // after the transition took the scene, so its captures never stop in between
 	return {};
+}
+
+Status Studio::prepareScene(const Id &id)
+{
+	REQUIRE_OWNER();
+	if (!id.empty() && !scenes_.count(id))
+		return err("not_found", "Unknown scene.");
+	if (id == prepared_)
+		return {};
+	releasePrepared();
+	if (!id.empty())
+		obs_source_inc_showing(sceneSource(id)); // libobs keeps the count right when items change meanwhile
+	prepared_ = id;
+	return {};
+}
+
+void Studio::releasePrepared()
+{
+	if (obs_source_t *scene = sceneSource(prepared_))
+		obs_source_dec_showing(scene);
+	prepared_.clear();
+}
+
+bool Studio::preparedReady() const
+{
+	if (prepared_ == program_)
+		return true;
+	for (const auto &[id, item] : items_) {
+		// The item's own flag: off air, libobs puts off hiding a source that has sound, so its active tree still lists it.
+		if (item.scene != prepared_ || !obs_sceneitem_visible(itemPtr(id)))
+			continue;
+		const SourceRec &s = sources_.at(item.source);
+		if ((s.typeId == "monitor_capture" || s.typeId == "window_capture" || s.typeId == "game_capture") && obs_source_get_base_width(s.source.get()) == 0)
+			return false;
+	}
+	return true;
 }
 
 Status Studio::setPreviewScene(const Id &id)
@@ -905,7 +947,7 @@ std::string Studio::exportJson() const
 {
 	DataRef root(obs_data_create());
 	obs_data_set_int(root.get(), "version", 1);
-	obs_data_set_string(root.get(), "program", program_.c_str());
+	obs_data_set_string(root.get(), "program", (prepared_.empty() ? program_ : prepared_).c_str()); // a scene about to go on air counts as on air
 	{
 		DataRef t(obs_data_create());
 		obs_data_set_string(t.get(), "type", transitionType_.c_str());

@@ -13,6 +13,7 @@
 #include "Vault.h"
 #include "Studio.h"
 
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QLockFile>
 #include <QObject>
@@ -98,6 +99,9 @@ class StudioController : public QObject {
 	Q_PROPERTY(QVariantList collections READ collections NOTIFY libraryChanged)
 	Q_PROPERTY(QVariantList profiles READ profiles NOTIFY libraryChanged)
 	Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
+	// Autosave: {state: saved | pending | failed | off (another window has this setup open), error}. error is why the last try failed and
+	// stays until one works.
+	Q_PROPERTY(QVariantMap saving READ saving NOTIFY savingChanged)
 	Q_PROPERTY(QString dataFolder READ dataFolder CONSTANT)
 	Q_PROPERTY(QVariantList videoEncoders READ videoEncoders NOTIFY recordingChanged)
 	Q_PROPERTY(QVariantList containers READ containers CONSTANT) // recording formats: [{key, label, multiTrack}]
@@ -157,6 +161,7 @@ public:
 	QVariantList collections() const { return collectionList_; }
 	QVariantList profiles() const { return profileList_; }
 	QString notice() const { return notice_; }
+	QVariantMap saving() const { return saving_; }
 	QString dataFolder() const { return QDir::toNativeSeparators(dataDir_); }
 	QVariantMap streaming() const { return streaming_; }
 	QVariantMap streamSettings() const { return streamSettings_; }
@@ -294,7 +299,10 @@ public:
 	Q_INVOKABLE void dismissNotice();
 	Q_INVOKABLE void saveNow(); // writes the active collection and profile now (the autosave calls this)
 	void setDataDir(const QString &dir) { dataDir_ = dir; } // before start(); default is the user's local app data
-	void shutdown(); // final save and the clean-exit marker; idempotent
+	QVariantMap savedLayout(); // before start(): Main.qml properties that open the window as it was left
+	Q_INVOKABLE QVariantMap centredPlace(QSize size = {}) const; // {x, y, width, height} in the middle of the main screen; no size: the standard one
+	Q_INVOKABLE void setLayout(const QVariantMap &l); // {x, y, width, height, maximized, leftWidth, rightWidth, rightTab, outputTab}, any of them
+	void shutdown(); // final save, running files finished and the clean-exit marker; idempotent
 	~StudioController() override;
 	Q_INVOKABLE void undo();
 	Q_INVOKABLE void redo();
@@ -315,6 +323,7 @@ signals:
 	void libraryChanged();
 	void videoChanged();
 	void noticeChanged();
+	void savingChanged();
 	void streamChanged();
 	void audioChanged();
 	void audioKeysChanged();
@@ -323,6 +332,12 @@ signals:
 private:
 	void report(const getup::obs::Status &s);
 	void refresh();
+	void cutTo(const getup::obs::Id &scene); // on air as soon as its captures have a picture, or kCutWaitMs later
+	void finishCut(); // a cut that is still waiting happens now
+	// Measured starts: 65 to 203 ms. shortcut: a scene whose window or game is not open waits all of it at every cut; remember those if it bothers.
+	static constexpr int kCutWaitMs = 300;
+	QTimer cutTimer_;
+	QDeadlineTimer cutDeadline_;
 	// preview editing (StudioPreviewEdit.cpp)
 	struct Drag {
 		bool active = false, moved = false;
@@ -335,7 +350,7 @@ private:
 		getup::SnapTargets targets;
 	} drag_;
 	QVariantList propertyList(obs_source_t *source);
-	getup::obs::Id editScene() const; // what the lists, the inspector and the preview edit: Preview in Studio Mode, else Program
+	getup::obs::Id editScene() const; // what the lists, the inspector and the preview edit: Preview in Studio Mode, else Program (or the scene about to be)
 	void syncDisplays();              // bind the edit display to the right scene (or the program) after any change
 	void attachDisplay(PreviewHost *host, std::unique_ptr<getup::obs::Preview> &slot, bool edit);
 	bool studioMode_ = false;
@@ -419,7 +434,10 @@ private:
 	QString startupNote_; // shown with the first notice (e.g. the saved GPU could not be used)
 	bool applyAppearance(const QString &key, const QVariant &value); // false: unknown key or wrong value
 	QString appDocPath() const;
-	void saveAppDoc();
+	bool saveAppDoc(); // false: see `saving`, and the next save tries again
+	bool appDirty_ = false;
+	QVariantMap layout_, saving_{{"state", "off"}, {"error", ""}};
+	void setSaving(const QString &state, const QString &error = {});
 	QVariantMap videoSettings_{{"width", 1920}, {"height", 1080}, {"fps", "60"}};
 	std::unique_ptr<getup::storage::Library> collectionsLib_, profilesLib_;
 	std::unique_ptr<getup::storage::Vault> vault_;

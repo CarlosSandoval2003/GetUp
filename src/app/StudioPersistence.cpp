@@ -6,8 +6,10 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFile>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QStandardPaths>
 #include <QUrl>
 
@@ -33,8 +35,19 @@ QString summarize(const QStringList &parts, int maxParts = 4)
 
 void StudioController::markDirty()
 {
-	if (persistReady_ && !loading_ && !shutDown_)
-		saveTimer_.start();
+	if (!persistReady_ || loading_ || shutDown_)
+		return;
+	saveTimer_.start();
+	setSaving("pending", saving_["error"].toString());
+}
+
+void StudioController::setSaving(const QString &state, const QString &error)
+{
+	const QVariantMap next{{"state", state}, {"error", error}};
+	if (next == saving_)
+		return;
+	saving_ = next;
+	emit savingChanged();
 }
 
 void StudioController::resetProfileDefaults()
@@ -197,21 +210,17 @@ void StudioController::loadActive(QStringList &notes)
 	const LoadResult app = getup::storage::loadJson(QDir(dataDir_).filePath("config/app.json"));
 	if (!app.note.isEmpty())
 		notes << app.note;
-	auto resolve = [&](getup::storage::Library &L, const QString &wanted, const char *what) {
+	auto resolve = [](getup::storage::Library &L, const QString &wanted) {
 		const auto all = L.list();
 		for (const auto &e : all)
 			if (e.id == wanted)
 				return wanted;
 		if (!all.isEmpty())
 			return all.first().id;
-		QString err;
-		const QString id = L.create("Default", {}, &err);
-		if (id.isEmpty())
-			notes << QString("Your %1 cannot be saved: %2").arg(what, err);
-		return id;
+		return L.create("Default", {}); // empty when it cannot be written: the first autosave tries again and reports it
 	};
-	activeProfile_ = resolve(*profilesLib_, app.doc.value("activeProfile").toString(), "profile");
-	activeCollection_ = resolve(*collectionsLib_, app.doc.value("activeCollection").toString(), "scenes");
+	activeProfile_ = resolve(*profilesLib_, app.doc.value("activeProfile").toString());
+	activeCollection_ = resolve(*collectionsLib_, app.doc.value("activeCollection").toString());
 	applyProfile(activeProfile_, notes);
 	applyCollection(activeCollection_, notes);
 	loadHotkeys(app.doc.value("hotkeys").toObject());
@@ -248,8 +257,6 @@ void StudioController::saveClips()
 void StudioController::initPersistence()
 {
 	loading_ = true;
-	if (dataDir_.isEmpty())
-		dataDir_ = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
 	QDir().mkpath(QDir(dataDir_).filePath("state"));
 	instanceLock_ = std::make_unique<QLockFile>(QDir(dataDir_).filePath("state/instance.lock"));
 	instanceLock_->setStaleLockTime(0); // no age limit (Qt never renews it, so a live GetUp would lose it after 30 s); a lock of a dead process is still taken over
@@ -295,13 +302,70 @@ void StudioController::saveNow()
 		return;
 	saveTimer_.stop();
 	QString err, fail;
-	if (!activeCollection_.isEmpty() && !collectionsLib_->save(activeCollection_, collectionDoc(), &err))
-		fail = err;
-	if (!activeProfile_.isEmpty() && !profilesLib_->save(activeProfile_, profileDoc(), &err))
-		fail = err;
-	const QString failed = fail.isEmpty() ? QString() : "Your changes could not be saved: " + fail;
-	if (!fail.isEmpty() && notice_ != failed)
-		setNotice({failed});
+	auto save = [&](getup::storage::Library &L, QString &id, QJsonObject doc, const QVariantList &known) {
+		for (const QVariant &e : known) // with its name the document is complete: a file that was deleted meanwhile is written again
+			if (e.toMap()["id"].toString() == id)
+				doc["name"] = e.toMap()["name"].toString();
+		if (id.isEmpty()) { // it could not be created when GetUp started
+			id = L.create("Default", doc, &err);
+			appDirty_ = true;
+			refreshLibraries();
+		}
+		if (id.isEmpty() || !L.save(id, doc, &err))
+			fail = err;
+	};
+	save(*collectionsLib_, activeCollection_, collectionDoc(), collectionList_);
+	save(*profilesLib_, activeProfile_, profileDoc(), profileList_);
+	const bool app = !appDirty_ || saveAppDoc();
+	if (!fail.isEmpty())
+		setSaving("failed", fail);
+	else if (app)
+		setSaving("saved");
+}
+
+// One screen, not the desktop: with two monitors the middle of the desktop is between them.
+QVariantMap StudioController::centredPlace(QSize size) const
+{
+	const QRect room = QGuiApplication::primaryScreen()->availableGeometry();
+	if (size.isEmpty())
+		size = QSize(1280, 720).boundedTo(room.size() * 0.92);
+	size = size.boundedTo(room.size()).expandedTo({940, 480}); // the minimum size in Main.qml stays a hard floor
+	return {{"x", qMax(room.x(), room.x() + (room.width() - size.width()) / 2)}, {"y", qMax(room.y(), room.y() + (room.height() - size.height()) / 2)},
+		{"width", size.width()}, {"height", size.height()}};
+}
+
+// Anything that cannot be used as it was saved is left out, so the default applies: a window on a screen that is gone opens centred.
+QVariantMap StudioController::savedLayout()
+{
+	const QJsonObject o = getup::storage::loadJson(appDocPath()).doc.value("layout").toObject();
+	auto number = [&](const char *key) { return qBound(-100000, o.value(key).toInt(), 100000); };
+	const QRect want(number("x"), number("y"), number("width"), number("height"));
+	QVariantMap place = centredPlace(want.size());
+	if (want.isValid())
+		for (const QScreen *s : QGuiApplication::screens())
+			if (const QRect bar = s->availableGeometry() & QRect(want.x(), want.y() - 30, want.width(), 30); bar.width() >= 100 && bar.height() >= 10) // enough title bar to drag it by
+				place = {{"x", want.x()}, {"y", want.y()}, {"width", want.width()}, {"height", want.height()}};
+	layout_.insert(place);
+	for (const char *key : {"leftWidth", "rightWidth"})
+		if (number(key) > 0)
+			layout_[key] = number(key);
+	const std::pair<const char *, QStringList> tabs[] = {{"rightTab", {"sources", "inspector", "output", "audio"}}, {"outputTab", {"stream", "record", "video", "clips", "convert"}}};
+	for (const auto &[key, known] : tabs)
+		if (known.contains(o.value(key).toString()))
+			layout_[key] = o.value(key).toString();
+	layout_["maximized"] = o.value("maximized").toBool();
+	return layout_;
+}
+
+void StudioController::setLayout(const QVariantMap &l)
+{
+	QVariantMap next = layout_;
+	next.insert(l);
+	if (next == layout_)
+		return;
+	layout_ = next;
+	appDirty_ = true;
+	markDirty();
 }
 
 void StudioController::shutdown()
@@ -309,11 +373,12 @@ void StudioController::shutdown()
 	if (shutDown_)
 		return;
 	hotkeys_.reset(); // nothing may start or stop an output from here on
+	saveNow(); // first: when Windows is shutting down it may not wait for the files below
+	recorder_.reset(); // finishes a running recording
 	if (replayBuffer_) { // a replay asked for just before closing still gets written and listed
 		replayBuffer_->close();
 		pollReplay();
 	}
-	saveNow();
 	shutDown_ = true;
 	saveTimer_.stop();
 	if (persistReady_)

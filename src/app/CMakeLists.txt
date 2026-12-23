@@ -30,4 +30,8 @@ if(Python3_FOUND)
   add_test(NAME theme_contrast COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-theme.py")
   add_test(NAME persist_restart COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-persist.py" "${GETUP_STAGE_DIR}/bin/64bit/GetUp.exe" ${GETUP_FFMPEG_DIR})
   set_tests_properties(persist_restart PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 420 RUN_SERIAL TRUE ENVIRONMENT_MODIFICATION "${_app_env}")
+  if(GETUP_FFMPEG_DIR) # P03-08: record, replay, close, restart, restore, Windows logoff; the files are read back
+    add_test(NAME session_restart COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-session.py" "${GETUP_FFMPEG_DIR}" "${GETUP_STAGE_DIR}/bin/64bit/GetUp.exe")
+    set_tests_properties(session_restart PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180 RUN_SERIAL TRUE ENVIRONMENT_MODIFICATION "${_app_env}")
+  endif()
 endif()

@@ -136,6 +136,12 @@ public:
 	// --- program (cut). Safe while an output is running: libobs swaps the channel source atomically.
 	Status setProgramScene(const Id &scene);
 	Id programScene() const { return program_; }
+	// libobs stops captures while their scene is off air, and Windows Graphics Capture needs some frames to start again: a cut straight
+	// to them opens black. prepareScene keeps a scene showing, still off air, until it goes on air, is deleted or another one is prepared
+	// ("" lets go). preparedReady: every visible capture in it has a picture. One without a target never does: set a time limit.
+	Status prepareScene(const Id &scene);
+	Id preparedScene() const { return prepared_; }
+	bool preparedReady() const;
 	// The transition used by setProgramScene: type (empty = keep) and duration in ms (negative = keep; ignored by "cut").
 	// Changing the type while on air swaps the program channel's source (OBS does the same); its settings (direction, color,
 	// file...) are edited through the property editor under kTransitionSourceId and saved with the collection.
@@ -193,6 +199,7 @@ private:
 	void push(Command c);
 	void dropOrphans(); // frees attached sources that no scene uses and no history entry can bring back (a camera would stay open otherwise)
 	void clearAll();
+	void releasePrepared();
 	Status err(const char *code, std::string msg) const;
 
 	ObsRuntime &rt_;
@@ -205,7 +212,7 @@ private:
 	SourceRef transition_; // owns program channel 0 once a scene is on air (created on first use)
 	std::string transitionType_ = kCutTransition;
 	int durationMs_ = 300;
-	Id program_, preview_;
+	Id program_, preview_, prepared_;
 	std::vector<Command> undo_, redo_;
 	static constexpr size_t kMaxUndo = 100;
 };

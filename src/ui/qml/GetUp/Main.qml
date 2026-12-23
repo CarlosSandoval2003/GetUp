@@ -7,15 +7,13 @@ import GetUp
 
 Window {
     id: win
-    // Start inside the usable desktop on small or scaled screens; the minimum size stays a hard floor.
-    width: Math.max(minimumWidth, Math.min(1280, Screen.desktopAvailableWidth * 0.92))
-    height: Math.max(minimumHeight, Math.min(720, Screen.desktopAvailableHeight * 0.92))
+    width: 1280 // C++ sets the size and place before the window opens (StudioController::savedLayout)
+    height: 720
     minimumWidth: 940 // left 220 + right 300 + margins leave the center column the ~370 px its mixer strips need; fits a 1080p screen at 200 %
     minimumHeight: 480 // the mixer scrolls when short, so the previews and both command rows stay visible; fits a 1080p screen at 200 %
-    x: Math.max(0, (Screen.desktopAvailableWidth - width) / 2)
-    y: Math.max(0, (Screen.desktopAvailableHeight - height) / 2)
     visible: true
-    title: "GetUp"
+    title: [studio && studio.streaming.state === "live" ? "Live" : "", // the taskbar shows it when the window is minimized or covered
+            studio && studio.recording.state === "recording" ? "Recording" : studio && studio.recording.state === "paused" ? "Recording paused" : "", "GetUp"].filter(s => s !== "").join(" - ")
     color: Theme.canvas
     // Controls without a GetUp wrapper (tooltips, scroll bars, spin box) take their colours from here.
     palette {
@@ -36,6 +34,102 @@ Window {
     property string settingsPage: "" // the scenes column shows preferences instead: "" | look | keys
     // Set from C++ (main.cpp); null in the offscreen smoke test, which has no engine.
     property var studio: null
+    // Layout kept between sessions (config/app.json). C++ sets these, x, y, width and height before the window opens.
+    property real leftWidth: 220
+    property real rightWidth: 300
+    property bool maximized: false
+    // What the side panels may share: the center column keeps the 370 px its mixer strips need, so in a small window they are narrower than chosen.
+    readonly property real sideRoom: width - Theme.space3 * 4 - 370
+    readonly property real rightShown: Math.max(300, Math.min(rightWidth, sideRoom - 220))
+    readonly property real leftShown: Math.max(220, Math.min(leftWidth, sideRoom - rightShown))
+    function keepLayout() {
+        if (!studio || (visibility !== Window.Windowed && visibility !== Window.Maximized)) return
+        maximized = visibility === Window.Maximized
+        const l = { maximized: maximized, leftWidth: leftWidth, rightWidth: rightWidth, rightTab: rightTab, outputTab: outputTab }
+        studio.setLayout(maximized ? l : Object.assign(l, { x: x, y: y, width: width, height: height })) // maximized: the size to go back to stays
+    }
+    function resetLayout() {
+        leftWidth = 220
+        rightWidth = 300
+        showNormal()
+        Object.assign(win, studio.centredPlace())
+    }
+    // Later, not at once: while maximizing, the size changes before `visibility` does.
+    onXChanged: Qt.callLater(keepLayout)
+    onYChanged: Qt.callLater(keepLayout)
+    onWidthChanged: Qt.callLater(keepLayout)
+    onHeightChanged: Qt.callLater(keepLayout)
+    onVisibilityChanged: Qt.callLater(keepLayout)
+    onLeftWidthChanged: Qt.callLater(keepLayout)
+    onRightWidthChanged: Qt.callLater(keepLayout)
+    onRightTabChanged: Qt.callLater(keepLayout)
+    onOutputTabChanged: Qt.callLater(keepLayout)
+
+    // Closing asks first when it would end something or lose changes.
+    property bool closeConfirmed: false
+    onClosing: (close) => {
+        if (!studio) return
+        if (!closeConfirmed) {
+            studio.saveNow()
+            if (closeDialog.reasons.length > 0) {
+                close.accepted = false
+                if (visibility === Window.Minimized) visibility = maximized ? Window.Maximized : Window.Windowed // Windows hides a dialog with its window
+                closeDialog.ask()
+                return
+            }
+        }
+        studio.closeProjectors() // their windows would keep GetUp running
+    }
+    CloseDialog {
+        id: closeDialog
+        objectName: "closeDialog"
+        studio: win.studio
+        onConfirmed: { hide(); win.closeConfirmed = true; win.close() }
+    }
+
+    component Status: Text { // one entry of the status line. mark: a dot or a glyph, so that colour is not the only sign
+        property string mark: ""
+        height: Theme.controlHeight
+        leftPadding: mark === "" ? 0 : mark === "dot" ? 14 : 20
+        verticalAlignment: Text.AlignVCenter
+        color: Theme.textSecondary
+        font.pixelSize: Theme.fontControl
+        font.weight: Font.DemiBold
+        font.features: { "tnum": 1 }
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
+        Rectangle { visible: parent.mark === "dot"; width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: parent.color }
+        GIcon { visible: parent.mark !== "" && parent.mark !== "dot"; name: visible ? parent.mark : ""; color: parent.color; anchors.verticalCenter: parent.verticalCenter }
+    }
+    component Banner: Rectangle { // stays above the preview until its reason is gone
+        id: banner
+        property string text: ""
+        property string action: ""
+        property color edge: Theme.warning
+        signal acted()
+        visible: text !== ""
+        implicitHeight: bannerRow.implicitHeight + Theme.space2 * 2
+        radius: Theme.radiusMd
+        color: Theme.surface
+        border.width: 1
+        border.color: edge
+        RowLayout {
+            id: bannerRow
+            anchors.fill: parent
+            anchors.margins: Theme.space2
+            spacing: Theme.space2
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontCaption
+                text: banner.text
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: text
+            }
+            GButton { text: banner.action; onClicked: banner.acted() }
+        }
+    }
     // Right panel: the source list (with the add-source flow) or the inspector of the selected source.
     property string rightTab: "sources"
     FileDialog {
@@ -92,11 +186,11 @@ Window {
     RowLayout {
         anchors.fill: parent
         anchors.margins: Theme.space3
-        spacing: Theme.space3
+        spacing: 0 // the dividers are the gaps
 
         // ---- scenes ----
         Rectangle {
-            Layout.preferredWidth: 220
+            Layout.preferredWidth: win.leftShown
             Layout.fillHeight: true
             radius: Theme.radiusLg
             color: Theme.surface
@@ -106,13 +200,27 @@ Window {
                 anchors.fill: parent
                 anchors.margins: Theme.space3
                 spacing: Theme.space2
-                Text {
-                    text: win.settingsPage === "look" ? "Appearance" : win.settingsPage === "keys" ? "Shortcuts" : "Scenes"
-                    color: Theme.textPrimary
-                    font.pixelSize: Theme.fontGroupTitle
-                    font.weight: Font.DemiBold
-                    Accessible.role: Accessible.Heading
-                    Accessible.name: text
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        Layout.fillWidth: true
+                        text: win.settingsPage === "look" ? "Appearance" : win.settingsPage === "keys" ? "Shortcuts" : "Scenes"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontGroupTitle
+                        font.weight: Font.DemiBold
+                        Accessible.role: Accessible.Heading
+                        Accessible.name: text
+                    }
+                    Text {
+                        objectName: "saveState"
+                        readonly property var saving: win.studio ? win.studio.saving : ({ state: "off", error: "" })
+                        visible: win.studio !== null && win.studio.engineReady
+                        text: saving.error !== "" ? "Not saved" : saving.state === "off" ? "Not being saved" : saving.state === "pending" ? "Saving\u2026" : "Saved"
+                        color: saving.error !== "" ? Theme.danger : saving.state === "off" ? Theme.warning : Theme.textTertiary
+                        font.pixelSize: Theme.fontCaption
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: "Scenes and settings: " + text
+                    }
                 }
                 RowLayout {
                     visible: win.settingsPage === ""
@@ -285,6 +393,7 @@ Window {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     studio: win.studio
+                    onResetLayout: win.resetLayout()
                 }
                 ShortcutsPanel {
                     visible: win.settingsPage === "keys"
@@ -315,36 +424,34 @@ Window {
             }
         }
 
+        PaneHandle {
+            objectName: "leftHandle"
+            Layout.fillHeight: true
+            label: "Scenes panel"
+            value: win.leftShown
+            from: 220
+            to: win.sideRoom - win.rightShown
+            onMoved: (v) => win.leftWidth = v
+        }
+
         // ---- preview ----
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: Theme.space2
 
-            Rectangle { // what loading the saved setup did (crash recovery, left-out sources); stays until dismissed
-                visible: win.studio !== null && win.studio.notice !== ""
+            Banner { // what loading the saved setup did (crash recovery, left-out sources)
                 Layout.fillWidth: true
-                implicitHeight: noticeRow.implicitHeight + Theme.space2 * 2
-                radius: Theme.radiusMd
-                color: Theme.surface
-                border.width: 1
-                border.color: Theme.warning
-                RowLayout {
-                    id: noticeRow
-                    anchors.fill: parent
-                    anchors.margins: Theme.space2
-                    spacing: Theme.space2
-                    Text {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        color: Theme.textPrimary
-                        font.pixelSize: Theme.fontCaption
-                        text: win.studio ? win.studio.notice : ""
-                        Accessible.role: Accessible.AlertMessage
-                        Accessible.name: text
-                    }
-                    GButton { text: "Dismiss"; onClicked: win.studio.dismissNotice() }
-                }
+                text: win.studio ? win.studio.notice : ""
+                action: "Dismiss"
+                onActed: win.studio.dismissNotice()
+            }
+            Banner {
+                Layout.fillWidth: true
+                text: win.studio && win.studio.saving.error !== "" ? "Your latest changes are not saved: " + win.studio.saving.error : ""
+                action: "Try again"
+                edge: Theme.danger
+                onActed: win.studio.saveNow()
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -366,6 +473,8 @@ Window {
                         Accessible.name: "Preview: the scene being edited"
                     }
                 Rectangle {
+                    id: previewFrame
+                    readonly property bool empty: win.studio !== null && win.studio.engineReady && win.studio.items.length === 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     radius: Theme.radiusLg
@@ -377,10 +486,54 @@ Window {
                     PreviewHost {
                         id: preview
                         objectName: "previewHost"
-                        // The native child window paints above QML, so it must be hidden for the error text below to show.
-                        visible: win.studio !== null && win.studio.engineReady
+                        // The native child window paints above QML, so it must be hidden for the texts below to show.
+                        visible: win.studio !== null && win.studio.engineReady && !previewFrame.empty
                         anchors.fill: parent
                         anchors.margins: 1
+                    }
+                    ColumnLayout {
+                        objectName: "emptyScene"
+                        visible: previewFrame.empty
+                        anchors.centerIn: parent
+                        width: Math.min(parent.width - Theme.space3 * 2, 420)
+                        spacing: Theme.space2
+                        Text {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                            text: "This scene has no sources"
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontBody
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        Text {
+                            visible: previewFrame.height > 130
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            text: "It stays black until you add one. Images, videos and text are under Sources."
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontCaption
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
+                        RowLayout {
+                            Layout.alignment: Qt.AlignHCenter
+                            spacing: Theme.space2
+                            Repeater {
+                                model: [{ kind: "display", label: "Full screen" }, { kind: "window", label: "Program window" }, { kind: "video_device", label: "Camera" }]
+                                delegate: GButton {
+                                    required property var modelData
+                                    objectName: "emptyAdd-" + modelData.kind
+                                    text: modelData.label
+                                    enabled: previewFrame.empty && win.studio.sourceKinds.some(k => k.key === modelData.kind && k.available)
+                                    Accessible.name: "Add source: " + modelData.label
+                                    onClicked: { win.rightTab = "sources"; picker.open(modelData.kind); pickerRefresh.forceActiveFocus(focusReason) }
+                                }
+                            }
+                        }
                     }
                     Text {
                         anchors.centerIn: parent
@@ -561,52 +714,47 @@ Window {
                     Accessible.role: Accessible.StaticText
                     Accessible.name: text
                 }
-                Text {
+                Status {
+                    // Whether GetUp hears the microphone: always here, because the mixer can be scrolled away.
+                    objectName: "micStatus"
+                    readonly property var mic: win.studio && win.studio.audio.mic ? win.studio.audio.mic : null
+                    readonly property bool deaf: mic !== null && win.studio.audioLevels.mic !== undefined && !win.studio.audioLevels.mic.receiving
+                    readonly property bool leftOut: mic !== null && (mic.monitor === "only" || (mic.tracks & win.studio.recordingSettings.tracks) === 0)
+                    readonly property bool on: mic !== null && mic.state === "present" && !mic.muted
+                    visible: mic !== null
+                    mark: on ? "mic" : "micOff"
+                    color: !visible || mic.state === "off" ? Theme.textSecondary : on && !deaf && !leftOut ? Theme.textPrimary : Theme.warning
+                    text: !visible ? "" : mic.state === "off" ? "Mic off" : mic.state === "missing" ? "Mic not found" : mic.muted ? "Mic muted"
+                        : deaf ? "Mic on, no sound arrives" : leftOut ? "Mic on, not in the recording" : "Mic on"
+                }
+                Status {
                     // Status of the output: always visible, because a recording must never run unnoticed.
                     readonly property var rec: win.studio ? win.studio.recording : ({ state: "idle" })
+                    objectName: "recordStatus"
                     visible: rec.state !== "idle"
-                    height: Theme.controlHeight
-                    verticalAlignment: Text.AlignVCenter
+                    mark: rec.state === "recording" ? "dot" : ""
                     color: rec.state === "recording" ? Theme.danger : rec.state === "paused" ? Theme.warning : Theme.textSecondary
-                    font.pixelSize: Theme.fontControl
-                    font.weight: Font.DemiBold
-                    font.features: { "tnum": 1 }
                     text: (rec.state === "recording" ? "REC " : rec.state === "paused" ? "PAUSED " : rec.state === "starting" ? "Starting " : "Finishing ") +
                           win.clock(rec.seconds) + "  " + (rec.bytes / 1048576).toFixed(1) + " MB" +
                           (rec.dropped > 0 ? "  dropped " + rec.dropped : "") +
                           (rec.lowSpace ? "  low disk: " + (rec.freeBytes / 1073741824).toFixed(1) + " GB free" : "")
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: text
                 }
-                Text {
+                Status {
                     readonly property var rb: win.studio ? win.studio.replay : ({ state: "idle" })
                     readonly property int full: win.studio ? win.studio.recordingSettings.replaySeconds : 0
                     visible: rb.state !== "idle"
-                    height: Theme.controlHeight
-                    verticalAlignment: Text.AlignVCenter
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.fontControl
-                    font.weight: Font.DemiBold
-                    font.features: { "tnum": 1 }
                     text: (rb.state === "buffering" ? (rb.buffered < full ? "REPLAY " + Math.floor(rb.buffered) + " of " : "REPLAY ready, ") + full + " s"
                                                     : rb.state === "starting" ? "Replay starting" : "Replay ending") +
                           (rb.saving ? "  saving\u2026" : rb.saved > 0 ? "  saved " + rb.saved + ", last " + Math.round(rb.lastSeconds) + " s" : "")
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: text
                 }
-                Text {
+                Status {
                     readonly property var str: win.studio ? win.studio.streaming : ({ state: "idle" })
                     visible: str.state !== "idle"
-                    height: Theme.controlHeight
-                    verticalAlignment: Text.AlignVCenter
+                    mark: str.state === "live" ? "dot" : ""
                     color: str.state === "live" ? Theme.danger : Theme.warning
-                    font.pixelSize: Theme.fontControl
-                    font.weight: Font.DemiBold
-                    font.features: { "tnum": 1 }
                     text: (str.state === "live" ? "LIVE " : str.state === "connecting" ? "Connecting " : str.state === "reconnecting" ? "Reconnecting " : "Ending ") +
                           (str.state === "live" || str.state === "stopping" ? win.clock(str.seconds) + "  " + Math.round(str.kbps) + " kbps" : "") +
                           (str.dropped > 0 ? "  dropped " + str.dropped : "")
-                    Accessible.role: Accessible.StaticText
                     Accessible.name: text + " to " + str.host
                 }
                 GButton {
@@ -655,9 +803,20 @@ Window {
             }
         }
 
+        PaneHandle {
+            objectName: "rightHandle"
+            Layout.fillHeight: true
+            side: -1
+            label: "Sources and settings panel"
+            value: win.rightShown
+            from: 300
+            to: win.sideRoom - win.leftShown
+            onMoved: (v) => win.rightWidth = v
+        }
+
         // ---- items of the on-air scene ----
         Rectangle {
-            Layout.preferredWidth: 300
+            Layout.preferredWidth: win.rightShown
             Layout.fillHeight: true
             radius: Theme.radiusLg
             color: Theme.surface
@@ -901,6 +1060,7 @@ Window {
                 // Inline picker (not a popup: the native preview window would paint over an overlay).
                 ColumnLayout {
                     id: picker
+                    objectName: "picker"
                     property string kind: ""
                     property var targets: []
                     visible: win.rightTab === "sources" && kind !== ""
@@ -910,7 +1070,7 @@ Window {
                     function refresh() { targets = win.studio.targets(kind) }
                     RowLayout {
                         Layout.fillWidth: true
-                        GButton { text: "Refresh"; onClicked: picker.refresh() }
+                        GButton { id: pickerRefresh; text: "Refresh"; onClicked: picker.refresh() }
                         GButton { text: "Cancel"; onClicked: picker.kind = "" }
                     }
                     Text {

@@ -7,6 +7,7 @@ import QtQuick.Layouts
 ColumnLayout {
     id: root
     property var studio: null
+    signal resetLayout()
     readonly property var a: studio ? studio.appearance : ({})
     spacing: Theme.space2
 
@@ -39,6 +40,13 @@ ColumnLayout {
             Accessible.description: forced ? "Turned on in Windows settings" : ""
             onToggled: root.studio.setAppearance(modelData.key, checked)
         }
+    }
+    GButton {
+        objectName: "resetLayout"
+        Layout.fillWidth: true
+        text: "Reset window layout"
+        Accessible.description: "Gives the window and its panels their standard size"
+        onClicked: root.resetLayout()
     }
     Item { Layout.fillHeight: true }
 }

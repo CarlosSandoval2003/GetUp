@@ -78,11 +78,17 @@ const char *typeName(PropType t)
 
 StudioController::~StudioController() { shutdown(); }
 
-StudioController::StudioController(QObject *parent) : QObject(parent)
+StudioController::StudioController(QObject *parent) : QObject(parent), dataDir_(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
 {
 	saveTimer_.setSingleShot(true);
 	saveTimer_.setInterval(1500); // debounce: a drag or a typed value is one save
 	connect(&saveTimer_, &QTimer::timeout, this, &StudioController::saveNow);
+	cutTimer_.setTimerType(Qt::PreciseTimer);
+	cutTimer_.setInterval(10);
+	connect(&cutTimer_, &QTimer::timeout, this, [this] {
+		if (!studio_ || studio_->preparedReady() || cutDeadline_.hasExpired())
+			finishCut();
+	});
 	audioTimer_.setInterval(33);
 	connect(&audioTimer_, &QTimer::timeout, this, &StudioController::pollAudio);
 	vcamTimer_.setInterval(500);
@@ -105,8 +111,6 @@ bool StudioController::start()
 	// <stage>/bin/64bit/GetUp.exe -> <stage>
 	cfg.stageRoot = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../..").toStdWString();
 	cfg.stageRoot = std::filesystem::weakly_canonical(cfg.stageRoot);
-	if (dataDir_.isEmpty())
-		dataDir_ = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
 	// Before the engine, so an engine failure is still shown in the chosen theme. Unknown or mistyped values keep the default.
 	const QJsonObject look = getup::storage::loadJson(appDocPath()).doc.value("appearance").toObject();
 	for (auto it = look.begin(); it != look.end(); ++it)
@@ -247,7 +251,9 @@ Id StudioController::editScene() const
 {
 	if (!studio_)
 		return {};
-	return studioMode_ && !studio_->previewScene().empty() ? studio_->previewScene() : studio_->programScene();
+	if (studioMode_ && !studio_->previewScene().empty())
+		return studio_->previewScene();
+	return studio_->preparedScene().empty() ? studio_->programScene() : studio_->preparedScene();
 }
 
 void StudioController::syncDisplays()
@@ -262,6 +268,7 @@ void StudioController::setStudioMode(bool on)
 {
 	if (!studio_ || on == studioMode_)
 		return;
+	finishCut();
 	studioMode_ = on;
 	selected_.clear();
 	// Entering: Preview starts on the scene that is on air (like OBS), so nothing jumps. Leaving: Preview is dropped.
@@ -287,8 +294,33 @@ void StudioController::transitionToProgram()
 {
 	if (!studio_ || !studioMode_)
 		return;
+	finishCut(); // pressed again while the last one waits: two transitions
 	selected_.clear(); // the edited scene changes with the swap
-	report(studio_->transitionToProgram());
+	const Id next = studio_->previewScene();
+	if (next.empty() || next == studio_->programScene())
+		return report(studio_->transitionToProgram()); // refused, with the reason
+	cutTo(next);
+}
+
+void StudioController::cutTo(const Id &scene)
+{
+	if (cutTimer_.isActive() && scene == studio_->preparedScene())
+		return; // already waiting for it
+	if (Status st = studio_->prepareScene(scene); !st.ok())
+		return report(st);
+	if (studio_->preparedReady())
+		return finishCut();
+	cutDeadline_.setRemainingTime(kCutWaitMs);
+	cutTimer_.start();
+	report({}); // the lists already show the new scene
+}
+
+void StudioController::finishCut()
+{
+	cutTimer_.stop();
+	const Id next = studio_ ? studio_->preparedScene() : Id{};
+	if (!next.empty())
+		report(next == studio_->previewScene() ? studio_->transitionToProgram() : studio_->setProgramScene(next));
 }
 
 void StudioController::report(const Status &s)
@@ -419,10 +451,11 @@ void StudioController::selectScene(const QString &id)
 	if (!studio_)
 		return;
 	if (studioMode_) {
+		finishCut();
 		selected_.clear();
 		return report(studio_->setPreviewScene(id.toStdString())); // Studio Mode: only Transition puts it on air
 	}
-	report(studio_->setProgramScene(id.toStdString()));
+	cutTo(id.toStdString());
 }
 
 void StudioController::duplicateScene(const QString &id)
@@ -442,6 +475,7 @@ void StudioController::deleteScene(const QString &id)
 {
 	if (!studio_)
 		return;
+	finishCut();
 	const std::vector<SceneInfo> all = studio_->scenes();
 	if (all.size() < 2) // the program channel always needs a scene
 		return report(Status{Error{"last_scene", "The last scene cannot be deleted.", {}}});
@@ -450,6 +484,7 @@ void StudioController::deleteScene(const QString &id)
 			return report(Status{Error{"scene_active", "The scene on air cannot be deleted: send another scene to Program first.", {}}});
 		for (const SceneInfo &s : all)
 			if (s.id != studio_->programScene()) {
+				// shortcut: this cut does not wait, so its captures open black for some frames; use cutTo if deleting while on air matters
 				if (Status st = studio_->setProgramScene(s.id); !st.ok())
 					return report(st);
 				break;
@@ -591,14 +626,18 @@ void StudioController::pollVirtualCam()
 
 QString StudioController::appDocPath() const { return QDir(dataDir_).filePath("config/app.json"); }
 
-void StudioController::saveAppDoc()
+bool StudioController::saveAppDoc()
 {
-	getup::storage::saveJson(appDocPath(), {{"activeCollection", activeCollection_}, {"activeProfile", activeProfile_}, {"gpuAdapter", gpu_["saved"].toInt()},
+	QString why;
+	appDirty_ = !getup::storage::saveJson(appDocPath(), {{"activeCollection", activeCollection_}, {"activeProfile", activeProfile_}, {"gpuAdapter", gpu_["saved"].toInt()},
 		{"monitorDevice", monitorId_}, {"monitorDeviceName", monitorName_},
 		{"appearance", QJsonObject{{"theme", appearance_["theme"].toString()}, {"highContrast", appearance_["highContrast"].toBool()},
 			{"reducedMotion", appearance_["reducedMotion"].toBool()}, {"reducedTransparency", appearance_["reducedTransparency"].toBool()},
 			{"performance", appearance_["performance"].toBool()}}},
-		{"hotkeys", hotkeysDoc()}});
+		{"hotkeys", hotkeysDoc()}, {"layout", QJsonObject::fromVariantMap(layout_)}}, &why);
+	if (appDirty_)
+		setSaving("failed", why);
+	return !appDirty_;
 }
 
 bool StudioController::applyAppearance(const QString &key, const QVariant &value)

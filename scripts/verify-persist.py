@@ -50,7 +50,12 @@ held = ctypes.windll.user32.RegisterHotKey(None, 1, 7, 0x84)  # Ctrl+Alt+Shift+F
 check("another program takes the keys of a saved shortcut", held != 0)
 phase("video", 0)
 ctypes.windll.user32.UnregisterHotKey(None, 1)
-phase("clean", 0)
+app_doc = data / "config/app.json"
+doc = json.loads(app_doc.read_text(encoding="utf8"))
+doc["layout"] = {"x": 9000, "y": -5000, "width": 1000, "height": 600, "leftWidth": "wide", "rightWidth": -7, "rightTab": "nope"}
+app_doc.write_text(json.dumps(doc), encoding="utf8")
+phase("clean:layout", 0)
+phase("clean:moved", 0)
 
 # A second window while the first one is open: it must not write anything.
 holder = launch("hold")
