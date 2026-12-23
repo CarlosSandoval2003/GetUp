@@ -31,7 +31,6 @@ Window {
     Binding { target: Theme; property: "reducedMotion"; value: win.look.reducedMotion === true || win.look.systemReducedMotion === true }
     Binding { target: Theme; property: "reducedTransparency"; value: win.look.reducedTransparency === true || win.look.systemReducedTransparency === true }
     Binding { target: Theme; property: "performance"; value: win.look.performance === true }
-    property string settingsPage: "" // the scenes column shows preferences instead: "" | look | keys
     // Set from C++ (main.cpp); null in the offscreen smoke test, which has no engine.
     property var studio: null
     // Layout kept between sessions (config/app.json). C++ sets these, x, y, width and height before the window opens.
@@ -45,7 +44,7 @@ Window {
     function keepLayout() {
         if (!studio || (visibility !== Window.Windowed && visibility !== Window.Maximized)) return
         maximized = visibility === Window.Maximized
-        const l = { maximized: maximized, leftWidth: leftWidth, rightWidth: rightWidth, rightTab: rightTab, outputTab: outputTab }
+        const l = { maximized: maximized, leftWidth: leftWidth, rightWidth: rightWidth, rightTab: rightTab, filesTab: filesTab }
         studio.setLayout(maximized ? l : Object.assign(l, { x: x, y: y, width: width, height: height })) // maximized: the size to go back to stays
     }
     function resetLayout() {
@@ -63,7 +62,10 @@ Window {
     onLeftWidthChanged: Qt.callLater(keepLayout)
     onRightWidthChanged: Qt.callLater(keepLayout)
     onRightTabChanged: Qt.callLater(keepLayout)
-    onOutputTabChanged: Qt.callLater(keepLayout)
+    onFilesTabChanged: Qt.callLater(keepLayout)
+
+    readonly property var saving: studio ? studio.saving : ({ state: "off", error: "" })
+    readonly property string saveText: saving.error !== "" ? "Not saved" : saving.state === "off" ? "Not being saved" : saving.state === "pending" ? "Saving\u2026" : "Saved"
 
     // Closing asks first when it would end something or lose changes.
     property bool closeConfirmed: false
@@ -78,7 +80,16 @@ Window {
                 return
             }
         }
+        settings.close()
         studio.closeProjectors() // their windows would keep GetUp running
+    }
+    SettingsWindow {
+        id: settings
+        objectName: "settings"
+        palette: win.palette
+        studio: win.studio
+        saveText: win.saveText
+        onResetLayout: win.resetLayout()
     }
     CloseDialog {
         id: closeDialog
@@ -142,7 +153,7 @@ Window {
     }
     property bool renamingScene: false // the scene buttons give way to a name field for the on-air scene
     property bool managingLibrary: false // the scenes column shows collections/profiles instead of the scene list
-    property string outputTab: "stream" // page of the Output tab: stream | record | video | clips | convert
+    property string filesTab: "clips" // page of the Files tab: clips | convert
     function clock(sec) {
         const s = Math.floor(sec), p = n => (n < 10 ? "0" : "") + n
         return p(Math.floor(s / 3600)) + ":" + p(Math.floor(s / 60) % 60) + ":" + p(s % 60)
@@ -160,7 +171,7 @@ Window {
         else if (st !== "stopping" || studio.recording.stalled) studio.stopRecording()
     }
     // Window shortcuts. A focused text field keeps its own Ctrl+Z (it overrides the shortcut). Go live has no key on purpose:
-    // a stray key must never start a broadcast. The Ctrl+Shift ones are also listed in StudioHotkeys.cpp, so no global shortcut takes them away.
+    // a stray key must never start a broadcast. The Ctrl+Shift ones also work in the Settings window, and are listed in StudioHotkeys.cpp, so no global shortcut takes them away.
     Shortcut { objectName: "shortcutUndo"; sequences: [StandardKey.Undo]; enabled: win.studio !== null && win.studio.canUndo; onActivated: win.studio.undo() }
     Shortcut { objectName: "shortcutRedo"; sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: win.studio !== null && win.studio.canRedo; onActivated: win.studio.redo() }
     function toggleReplay() {
@@ -169,14 +180,14 @@ Window {
         if (st === "idle") studio.startReplay()
         else if (st !== "stopping") studio.stopReplay()
     }
-    Shortcut { objectName: "shortcutSaveReplay"; sequence: "Ctrl+Shift+S"; enabled: win.studio !== null && win.studio.replay.state === "buffering"; onActivated: win.studio.saveReplay() }
+    Shortcut { objectName: "shortcutSaveReplay"; sequence: "Ctrl+Shift+S"; context: Qt.ApplicationShortcut; enabled: win.studio !== null && !closeDialog.visible && win.studio.replay.state === "buffering"; onActivated: win.studio.saveReplay() }
     function togglePause() {
         if (!studio) return
         const st = studio.recording.state
         if (st === "recording" || st === "paused") studio.setRecordingPaused(st === "recording")
     }
-    Shortcut { objectName: "shortcutPause"; sequence: "Ctrl+Shift+P"; enabled: win.studio !== null; onActivated: win.togglePause() }
-    Shortcut { objectName: "shortcutRecord"; sequence: "Ctrl+Shift+R"; enabled: win.studio !== null; onActivated: win.toggleRecording() }
+    Shortcut { objectName: "shortcutPause"; sequence: "Ctrl+Shift+P"; context: Qt.ApplicationShortcut; enabled: win.studio !== null && !closeDialog.visible; onActivated: win.togglePause() }
+    Shortcut { objectName: "shortcutRecord"; sequence: "Ctrl+Shift+R"; context: Qt.ApplicationShortcut; enabled: win.studio !== null && !closeDialog.visible; onActivated: win.toggleRecording() }
 
     Rectangle {
         id: appContent
@@ -204,7 +215,7 @@ Window {
                     Layout.fillWidth: true
                     Text {
                         Layout.fillWidth: true
-                        text: win.settingsPage === "look" ? "Appearance" : win.settingsPage === "keys" ? "Shortcuts" : "Scenes"
+                        text: "Scenes"
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontGroupTitle
                         font.weight: Font.DemiBold
@@ -213,17 +224,15 @@ Window {
                     }
                     Text {
                         objectName: "saveState"
-                        readonly property var saving: win.studio ? win.studio.saving : ({ state: "off", error: "" })
                         visible: win.studio !== null && win.studio.engineReady
-                        text: saving.error !== "" ? "Not saved" : saving.state === "off" ? "Not being saved" : saving.state === "pending" ? "Saving\u2026" : "Saved"
-                        color: saving.error !== "" ? Theme.danger : saving.state === "off" ? Theme.warning : Theme.textTertiary
+                        text: win.saveText
+                        color: win.saving.error !== "" ? Theme.danger : win.saving.state === "off" ? Theme.warning : Theme.textTertiary
                         font.pixelSize: Theme.fontCaption
                         Accessible.role: Accessible.StaticText
                         Accessible.name: "Scenes and settings: " + text
                     }
                 }
                 RowLayout {
-                    visible: win.settingsPage === ""
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GCombo {
@@ -241,14 +250,14 @@ Window {
                     }
                 }
                 LibraryPanel {
-                    visible: win.managingLibrary && win.settingsPage === ""
+                    visible: win.managingLibrary
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     studio: win.studio
                 }
                 ListView {
                     id: sceneList
-                    visible: !win.managingLibrary && win.settingsPage === ""
+                    visible: !win.managingLibrary
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -312,7 +321,7 @@ Window {
                     }
                 }
                 RowLayout {
-                    visible: !win.managingLibrary && win.settingsPage === ""
+                    visible: !win.managingLibrary
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GButton {
@@ -335,7 +344,7 @@ Window {
                     }
                 }
                 RowLayout {
-                    visible: !win.managingLibrary && win.settingsPage === "" && !win.renamingScene
+                    visible: !win.managingLibrary && !win.renamingScene
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GButton {
@@ -360,7 +369,7 @@ Window {
                     }
                 }
                 RowLayout { // projectors: separate windows (F11 inside one toggles fullscreen)
-                    visible: !win.managingLibrary && win.settingsPage === "" && !win.renamingScene
+                    visible: !win.managingLibrary && !win.renamingScene
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GButton {
@@ -380,46 +389,13 @@ Window {
                 }
                 GField {
                     id: sceneName
-                    visible: !win.managingLibrary && win.settingsPage === "" && win.renamingScene
+                    visible: !win.managingLibrary && win.renamingScene
                     Layout.fillWidth: true
                     label: "Scene name"
                     value: win.onAirScene() ? win.onAirScene().name : ""
                     onCommitted: (v) => win.studio.renameScene(win.onAirScene().id, v)
                     onFinished: win.renamingScene = false
                     onVisibleChanged: if (visible) focusEntry()
-                }
-                AppearancePanel {
-                    visible: win.settingsPage === "look"
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    studio: win.studio
-                    onResetLayout: win.resetLayout()
-                }
-                ShortcutsPanel {
-                    visible: win.settingsPage === "keys"
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    studio: win.studio
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.space1
-                    GButton {
-                        id: leftPageButton
-                        objectName: "openAppearance"
-                        Layout.fillWidth: true
-                        compact: true
-                        text: win.settingsPage === "" ? "Appearance" : "Back to scenes"
-                        onClicked: win.settingsPage = win.settingsPage === "" ? "look" : ""
-                    }
-                    GButton {
-                        objectName: "openShortcuts"
-                        visible: win.settingsPage === ""
-                        Layout.fillWidth: true
-                        compact: true
-                        text: "Shortcuts"
-                        onClicked: { leftPageButton.forceActiveFocus(focusReason); win.settingsPage = "keys" } // this button is about to go
-                    }
                 }
             }
         }
@@ -686,7 +662,7 @@ Window {
                     id: mixer
                     width: mixerScroll.width
                     studio: win.studio
-                    onChooseDevice: win.rightTab = "audio"
+                    onChooseDevice: settings.open("audio")
                 }
             }
 
@@ -777,7 +753,7 @@ Window {
                     text: st === "idle" ? "Go live" : "Stop stream"
                     danger: st !== "idle"
                     busy: st === "connecting" || st === "reconnecting" || st === "stopping"
-                    Accessible.description: st === "idle" ? "Starts sending video and audio to the server chosen in Output, Stream" : "Stops sending to " + win.studio.streaming.host
+                    Accessible.description: st === "idle" ? "Starts sending video and audio to the server chosen in Settings, Stream" : "Stops sending to " + win.studio.streaming.host
                     onClicked: st === "idle" ? win.studio.startStreaming() : win.studio.stopStreaming()
                 }
                 GButton {
@@ -800,6 +776,13 @@ Window {
                     Accessible.description: stalled ? "Finishing is taking too long. Forcing it can leave a damaged file." : "Shortcut Ctrl+Shift+R"
                     onClicked: win.toggleRecording()
                 }
+                GButton {
+                    objectName: "openSettings"
+                    glyph: "settings"
+                    text: parent.width > 450 ? "Settings" : "" // in the smallest window its word would take a row from the preview
+                    Accessible.name: "Settings"
+                    onClicked: settings.open("")
+                }
             }
         }
 
@@ -807,7 +790,7 @@ Window {
             objectName: "rightHandle"
             Layout.fillHeight: true
             side: -1
-            label: "Sources and settings panel"
+            label: "Sources and files panel"
             value: win.rightShown
             from: 300
             to: win.sideRoom - win.leftShown
@@ -827,7 +810,7 @@ Window {
                 anchors.margins: Theme.space3
                 spacing: Theme.space2
                 Text {
-                    text: win.rightTab === "sources" ? "Sources in this scene" : win.rightTab === "inspector" ? "Inspector" : win.rightTab === "audio" ? "Audio devices" : win.outputTab === "stream" ? "Stream settings" : win.outputTab === "video" ? "Video settings" : win.outputTab === "clips" ? "Saved replays" : win.outputTab === "convert" ? "Convert to MP4" : "Recording settings"
+                    text: win.rightTab === "sources" ? "Sources in this scene" : win.rightTab === "inspector" ? "Inspector" : win.rightTab === "audio" ? "Audio properties" : win.filesTab === "clips" ? "Saved replays" : "Convert to MP4"
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontGroupTitle
                     font.weight: Font.DemiBold
@@ -853,17 +836,17 @@ Window {
                     }
                     GButton {
                         Layout.fillWidth: true
-                        text: "Output"
-                        selected: win.rightTab === "output"
-                        Accessible.description: win.rightTab === "output" ? "Selected" : ""
-                        onClicked: win.rightTab = "output"
-                    }
-                    GButton {
-                        Layout.fillWidth: true
                         text: "Audio"
                         selected: win.rightTab === "audio"
                         Accessible.description: win.rightTab === "audio" ? "Selected" : ""
                         onClicked: win.rightTab = "audio"
+                    }
+                    GButton {
+                        Layout.fillWidth: true
+                        text: "Files"
+                        selected: win.rightTab === "files"
+                        Accessible.description: win.rightTab === "files" ? "Selected" : ""
+                        onClicked: win.rightTab = "files"
                     }
                 }
                 AudioPanel {
@@ -873,77 +856,32 @@ Window {
                     studio: win.studio
                 }
                 RowLayout {
-                    visible: win.rightTab === "output"
-                    Layout.fillWidth: true
-                    spacing: Theme.space1
-                    GButton {
-                        Layout.fillWidth: true
-                        text: "Stream"
-                        selected: win.outputTab === "stream"
-                        Accessible.description: win.outputTab === "stream" ? "Selected" : ""
-                        onClicked: win.outputTab = "stream"
-                    }
-                    GButton {
-                        Layout.fillWidth: true
-                        text: "Record"
-                        selected: win.outputTab === "record"
-                        Accessible.description: win.outputTab === "record" ? "Selected" : ""
-                        onClicked: win.outputTab = "record"
-                    }
-                    GButton {
-                        Layout.fillWidth: true
-                        text: "Video"
-                        selected: win.outputTab === "video"
-                        Accessible.description: win.outputTab === "video" ? "Selected" : ""
-                        onClicked: win.outputTab = "video"
-                    }
-                }
-                RowLayout { // the first row holds settings, this one the files they produced
-                    visible: win.rightTab === "output"
+                    visible: win.rightTab === "files"
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GButton {
                         Layout.fillWidth: true
                         text: "Replays"
-                        selected: win.outputTab === "clips"
-                        Accessible.description: win.outputTab === "clips" ? "Selected" : ""
-                        onClicked: win.outputTab = "clips"
+                        selected: win.filesTab === "clips"
+                        Accessible.description: win.filesTab === "clips" ? "Selected" : ""
+                        onClicked: win.filesTab = "clips"
                     }
                     GButton {
                         Layout.fillWidth: true
                         text: "Convert"
-                        selected: win.outputTab === "convert"
-                        Accessible.description: win.outputTab === "convert" ? "Selected" : ""
-                        onClicked: win.outputTab = "convert"
+                        selected: win.filesTab === "convert"
+                        Accessible.description: win.filesTab === "convert" ? "Selected" : ""
+                        onClicked: win.filesTab = "convert"
                     }
                 }
-                StreamPanel {
-                    visible: win.rightTab === "output" && win.outputTab === "stream"
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    studio: win.studio
-                }
-                VideoPanel {
-                    visible: win.rightTab === "output" && win.outputTab === "video"
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    studio: win.studio
-                }
-                OutputPanel {
-                    objectName: "outputPanel"
-                    visible: win.rightTab === "output" && win.outputTab === "record"
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    studio: win.studio
-                }
                 ClipsPanel {
-                    visible: win.rightTab === "output" && win.outputTab === "clips"
+                    visible: win.rightTab === "files" && win.filesTab === "clips"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     studio: win.studio
                 }
                 ConvertPanel {
-                    visible: win.rightTab === "output" && win.outputTab === "convert"
+                    visible: win.rightTab === "files" && win.filesTab === "convert"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     studio: win.studio
@@ -1045,7 +983,7 @@ Window {
                             ToolTip.visible: hovered
                             ToolTip.text: !modelData.available ? modelData.reason
                                          : !offered ? "Target selection for this source class is not implemented yet."
-                                         : picks ? (modelData.key === "game" ? "Choose the running game. It must run on the same GPU as GetUp (Output > Video > Graphics adapter)." : "Choose what to capture. It is captured live; GetUp's own window can appear inside a full-screen capture.")
+                                         : picks ? (modelData.key === "game" ? "Choose the running game. It must run on the same GPU as GetUp (Settings > Advanced > Graphics adapter)." : "Choose what to capture. It is captured live; GetUp's own window can appear inside a full-screen capture.")
                                          : files ? "Choose a file on this computer"
                                          : modelData.key === "text" ? "Adds text; edit the words, font and colour in the Inspector"
                                          : "Adds a solid color"

@@ -99,7 +99,31 @@ QString shownText(QQuickWindow *win, const char *name)
 	return i ? i->property("text").toString() : QString();
 }
 
-// Sets a shortcut the way the Shortcuts page does, with a key event of the window. Returns why it was refused, empty when it was taken.
+void sendKey(QWindow *win, Qt::Key k, const QString &text = {})
+{
+	QKeyEvent down(QEvent::KeyPress, k, Qt::NoModifier, text), up(QEvent::KeyRelease, k, Qt::NoModifier, text);
+	QCoreApplication::sendEvent(win, &down);
+	QCoreApplication::sendEvent(win, &up);
+}
+
+QString spokenName(QObject *o) // what a screen reader announces
+{
+	QAccessibleInterface *a = o ? QAccessible::queryAccessibleInterface(o) : nullptr;
+	return a ? a->text(QAccessible::Name) : QString();
+}
+
+// Opens the Settings window the way its button does, on a page (and on a tab of the Output page).
+QQuickWindow *openSettings(QQuickWindow *win, const char *page, const char *outputTab = "")
+{
+	auto *settings = win->findChild<QQuickWindow *>("settings");
+	QMetaObject::invokeMethod(settings, "open", Q_ARG(QVariant, page));
+	if (*outputTab)
+		settings->setProperty("outputTab", outputTab);
+	waitFor([] { return false; }, 200);
+	return settings;
+}
+
+// Sets a shortcut the way the Hotkeys page does, with a key event of the window. Returns why it was refused, empty when it was taken.
 QString assignKeys(StudioController &studio, QWindow *win, const QString &action, int vk, Qt::KeyboardModifiers m = Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier)
 {
 	studio.captureHotkey(action);
@@ -274,9 +298,6 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			waitFor([] { return false; }, 600);
 			const QString base = QCoreApplication::arguments().at(si + 1);
 			check(win->grabWindow().save(base), "screenshot saved");
-			win->setProperty("rightTab", "output");
-			waitFor([] { return false; }, 400);
-			check(win->grabWindow().save(QString(base).replace(".png", "-output.png")), "output tab screenshot saved");
 		}
 	}
 
@@ -568,13 +589,21 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		check(!studio.message().isEmpty(), "unknown recording setting refused");
 		studio.setRecordingSetting("container", "avi");
 		check(studio.recordingSettings()["container"].toString() == "mkv", "unknown container refused, setting unchanged");
-		studio.setRecordingSetting("directory", QDir::toNativeSeparators(tmp.path()));
+		studio.setRecordingSetting("directory", QUrl::fromLocalFile(tmp.path())); // what Browse gives
+		check(studio.recordingSettings()["directory"].toString() == QDir::toNativeSeparators(tmp.path()), "a folder chosen with Browse is kept as a path");
 		studio.setRecordingSetting("filenameFormat", "selftest");
+		QQuickWindow *settings = openSettings(win, "output", "recording");
+		check(!shownItem(settings->contentItem(), "lockNote"), "recording settings are open while nothing records");
 		studio.startRecording();
 		check(studio.recording()["state"].toString() != "idle" && studio.message().isEmpty(), "recording starts");
 		check(waitFor([&] { return studio.recording()["state"].toString() == "recording"; }, 8000), "reaches the recording state");
 		studio.setRecordingSetting("container", "mp4");
 		check(studio.recordingSettings()["container"].toString() == "mkv" && studio.message().startsWith("Stop the recording"), "settings locked while recording");
+		check(shownText(settings, "lockNote").startsWith("Recording") && shownText(settings, "settingsStatus").startsWith("Stop the recording"), "Settings says why, and why a change was refused");
+		settings->setProperty("page", "stream");
+		waitFor([] { return false; }, 100);
+		check(!shownItem(settings->contentItem(), "lockNote"), "a recording does not lock the stream settings");
+		settings->close();
 		check(waitFor([&] { return studio.recording()["seconds"].toDouble() > 1.5 && studio.recording()["bytes"].toULongLong() > 0; }, 8000), "timer and size advance");
 		studio.setRecordingPaused(true);
 		check(studio.recording()["state"].toString() == "paused" && studio.message().isEmpty(), "recording pauses");
@@ -606,9 +635,9 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		check(QFileInfo(file).size() > 10000 && file.endsWith("selftest.mkv") && studio.recording()["error"].toString().isEmpty(), "file written and clean");
 		std::printf("  recorded %s (%lld bytes)\n", qPrintable(file), QFileInfo(file).size());
 
-		// P03-05: the Convert tab, through its own buttons. The media itself is checked by scripts/verify-remux.py.
-		win->setProperty("rightTab", "output");
-		win->setProperty("outputTab", "convert");
+		// P03-05: Files, Convert, through its own buttons. The media itself is checked by scripts/verify-remux.py.
+		win->setProperty("rightTab", "files");
+		win->setProperty("filesTab", "convert");
 		waitFor([] { return false; }, 200);
 		auto *list = win->findChild<QQuickItem *>("conversionList");
 		auto row = [&](int i, const char *key) { return studio.conversions().value(i).toMap()[key].toString(); };
@@ -808,7 +837,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		check(QFileInfo(file).size() > 10000 && file.contains("Replay selftest") && file.endsWith(".mkv"), "replay file written in the recording folder");
 		std::printf("  replay %s (%lld bytes)\n", qPrintable(file), QFileInfo(file).size());
 
-		// P03-06: the list of saved replays (Output > Replays).
+		// P03-06: the list of saved replays (Files > Replays).
 		{
 			auto clip = [&](int i) { return studio.clips().value(i).toMap(); };
 			auto onDisk = [&] {
@@ -825,8 +854,8 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			check(onDisk().size() == 2 && onDisk()[0].toObject().value("path").toString() == second, "the list is on disk as soon as a replay is saved");
 			studio.showClip(tmp.filePath("other.mkv"));
 			check(!studio.message().isEmpty(), "a file that is not in the list is never opened");
-			win->setProperty("rightTab", "output");
-			win->setProperty("outputTab", "clips");
+			win->setProperty("rightTab", "files");
+			win->setProperty("filesTab", "clips");
 			QFile::remove(second);
 			studio.showClip(second);
 			check(studio.message().contains("moved or deleted") && clip(0)["missing"].toBool(), "a deleted replay is marked, not opened");
@@ -848,7 +877,6 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			}
 			check(clickItem(win, "clipAction") && studio.clips().size() == 1 && onDisk().size() == 1 && QFileInfo::exists(file), "its button takes it off the list and touches no file");
 			win->setProperty("rightTab", "sources");
-			win->setProperty("outputTab", "stream");
 		}
 
 		// 2.8: image, media and text sources through the controller. The media file is the real replay just written.
@@ -997,15 +1025,6 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		studio.setStreamSetting("key", "SELFTEST-KEY-123");
 		check(studio.streamSettings()["hasKey"].toBool() && !QVariant(studio.streamSettings()).toString().contains("SELFTEST-KEY") &&
 			      !studio.streamSettings().values().contains("SELFTEST-KEY-123"), "the key is never read back");
-		const int sti = QCoreApplication::arguments().indexOf("--screenshot");
-		if (sti >= 0 && sti + 1 < QCoreApplication::arguments().size()) {
-			studio.setStreamSetting("service", "Twitch");
-			win->setProperty("rightTab", "output");
-			win->setProperty("outputTab", "stream");
-			waitFor([] { return false; }, 400);
-			check(win->grabWindow().save(QString(QCoreApplication::arguments().at(sti + 1)).replace(".png", "-stream.png")), "stream tab screenshot saved");
-			studio.setStreamSetting("service", "");
-		}
 		studio.setStreamSetting("server", "rtmp://127.0.0.1:1/live");
 		studio.setStreamSetting("retries", 0);
 		studio.startStreaming();
@@ -1060,12 +1079,6 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			win->setProperty("managingLibrary", true);
 			waitFor([] { return false; }, 400);
 			check(win->grabWindow().save(QString(QCoreApplication::arguments().at(mi + 1)).replace(".png", "-library.png")), "library screenshot saved");
-			win->setProperty("managingLibrary", false);
-			win->setProperty("rightTab", "output");
-			win->setProperty("outputTab", "video");
-			waitFor([] { return false; }, 400);
-			check(win->grabWindow().save(QString(QCoreApplication::arguments().at(mi + 1)).replace(".png", "-video.png")), "video tab screenshot saved");
-			win->setProperty("managingLibrary", true);
 			// The native Windows file dialogs really open (and are closed again here).
 			for (const char *name : {"exportDialog", "importDialog"}) {
 				QObject *dlg = win->findChild<QObject *>(name);
@@ -1161,58 +1174,110 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			studio.undo();
 		}
 	}
-	// Keyboard-only walk: Tab through each page of the right panel. Every stop needs an accessible name (what a screen reader
+	// Keyboard-only walk: Tab through each page of the right panel and of Settings. Every stop needs an accessible name (what a screen reader
 	// announces, read through QAccessible), focus must come back to where it started (no trap), and the walk must reach the main commands.
 	{
-		auto press = [&](Qt::Key k) {
-			QKeyEvent down(QEvent::KeyPress, k, Qt::NoModifier), up(QEvent::KeyRelease, k, Qt::NoModifier);
-			QCoreApplication::sendEvent(win, &down);
-			QCoreApplication::sendEvent(win, &up);
-		};
-		if (!studio.items().isEmpty())
-			studio.selectItem(studio.items().first().toMap()["id"].toString());
-		struct Page { const char *tab, *out, *left = ""; };
-		for (const Page &pg : {Page{"sources", ""}, Page{"inspector", ""}, Page{"output", "stream"}, Page{"output", "record"}, Page{"output", "video"}, Page{"output", "clips"}, Page{"output", "convert"}, Page{"audio", ""}, Page{"sources", "", "look"}, Page{"sources", "", "keys"}}) {
-			win->setProperty("rightTab", pg.tab);
-			win->setProperty("settingsPage", "");
-			if (auto *open = win->findChild<QQuickItem *>(*pg.left == 'k' ? "openShortcuts" : "openAppearance"); open && *pg.left) {
-				open->forceActiveFocus(Qt::TabFocusReason);
-				QMetaObject::invokeMethod(open, "clicked");
-				check(win->property("settingsPage").toString() == pg.left && win->activeFocusItem() && win->activeFocusItem()->isVisible(), "opening a preferences page keeps the keyboard focus");
-			}
-			if (*pg.out)
-				win->setProperty("outputTab", pg.out);
-			waitFor([] { return false; }, 400);
+		auto walk = [&](QQuickWindow *w, const QString &label, int least) {
 			QSet<QQuickItem *> seen;
-			QStringList unnamed, names;
+			QStringList unnamed, names, hidden;
 			bool cycled = false;
 			for (int i = 0; i < 250 && !cycled; ++i) {
-				press(Qt::Key_Tab);
-				QQuickItem *f = win->activeFocusItem();
+				sendKey(w, Qt::Key_Tab);
+				QQuickItem *f = w->activeFocusItem();
 				if (!f)
 					continue;
 				if (seen.contains(f)) { cycled = true; break; }
 				seen.insert(f);
-				QAccessibleInterface *a = QAccessible::queryAccessibleInterface(f);
-				const QString name = a ? a->text(QAccessible::Name) : QString();
-				names << name;
-				if (name.trimmed().isEmpty())
+				names << spokenName(f);
+				if (names.last().trimmed().isEmpty())
 					unnamed << QString("%1#%2").arg(f->metaObject()->className(), f->objectName());
+				for (QQuickItem *p = f->parentItem(); p; p = p->parentItem())
+					if (p->clip() && !p->boundingRect().adjusted(-1, -1, 1, 1).contains(f->mapRectToItem(p, {0, 0, f->width(), f->height()}))) // the boundingRect of a field is its text
+						hidden << names.last();
 			}
-			const QString label = QString("keyboard walk %1%2%3%4").arg(pg.tab, *pg.out ? "/" : "", pg.out, *pg.left ? QString(" + ") + pg.left : QString());
-			check(cycled && seen.size() > 15, qPrintable(label + ": Tab cycles through the page, no keyboard trap"));
+			check(cycled && seen.size() >= least, qPrintable(QString("keyboard walk %1: Tab cycles through the page, no keyboard trap").arg(label)));
 			if (!unnamed.isEmpty())
 				std::printf("INFO unnamed focus stops on %s: %s\n", qPrintable(label), qPrintable(unnamed.join(", ")));
-			check(unnamed.isEmpty(), qPrintable(label + ": every stop has an accessible name"));
-			if (pg.tab == QString("sources")) {
-				check(names.contains("Go live") && names.contains("Record") && names.contains("Studio Mode"), "the walk reaches Go live, Record and Studio Mode");
+			check(unnamed.isEmpty(), qPrintable(QString("keyboard walk %1: every stop has an accessible name").arg(label)));
+			if (w != win) {
+				if (!hidden.isEmpty())
+					std::printf("INFO out of view on %s: %s\n", qPrintable(label), qPrintable(hidden.join(", ")));
+				check(hidden.isEmpty(), qPrintable(QString("keyboard walk %1: every stop scrolls into view").arg(label)));
 			}
-			if (*pg.left == 'k') // rows below the fold too
-				check(names.contains("Start recording: no keys") && names.contains("Switch to scene " + studio.scenes().last().toMap()["name"].toString() + ": no keys"), "the walk reaches the first and the last shortcut");
+			return names;
+		};
+		if (!studio.items().isEmpty())
+			studio.selectItem(studio.items().first().toMap()["id"].toString());
+		for (const auto &[tab, files] : {std::pair{"sources", "clips"}, {"inspector", "clips"}, {"audio", "clips"}, {"files", "clips"}, {"files", "convert"}}) {
+			win->setProperty("rightTab", tab);
+			win->setProperty("filesTab", files);
+			waitFor([] { return false; }, 400);
+			const QStringList names = walk(win, tab == QString("files") ? QString("files/%1").arg(files) : QString(tab), 16);
+			if (tab == QString("sources"))
+				check(names.contains("Go live") && names.contains("Record") && names.contains("Studio Mode") && names.contains("Settings"), "the walk reaches Go live, Record, Studio Mode and Settings");
 		}
-		win->setProperty("settingsPage", "");
 		win->setProperty("rightTab", "sources");
-		win->setProperty("outputTab", "stream");
+		win->setProperty("filesTab", "clips");
+
+		// Settings (P07-04): one place, its pages in the order of OBS.
+		auto *settings = win->findChild<QQuickWindow *>("settings");
+		settings->setProperty("page", "appearance"); // the button opens the page used last
+		const bool opened = clickItem(win, "openSettings") && waitFor([&] { return spokenName(settings->activeFocusItem()) == "Appearance"; }, 2000);
+		if (!opened)
+			std::printf("INFO the focus is on %s\n", qPrintable(QDebug::toString(settings->activeFocusItem())));
+		check(opened && settings->isVisible(), "the Settings button opens Settings with the focus on its list of pages");
+		QStringList order;
+		for (int i = 0; i < 8; ++i) {
+			order << settings->property("page").toString();
+			sendKey(settings, Qt::Key_Down);
+		}
+		if (order.last() != "advanced")
+			std::printf("INFO pages: %s\n", qPrintable(order.join(" ")));
+		check(order.join(" ") == "appearance stream output audio video hotkeys accessibility advanced", "Down walks its pages in the order of OBS");
+		const struct { const char *page, *tab; int least; QStringList has; } pages[] = {
+			{"appearance", "", 5, {"Theme", "Performance mode (no effects or motion)", "Reset window layout"}},
+			{"stream", "", 5, {"Service", "Server address", "Stream key"}},
+			{"output", "streaming", 9, {"Stream audio encoder", "Stream video encoder", "Video bitrate (kbps)"}},
+			{"output", "recording", 18, {"Recording folder", "Browse for the recording folder", "Recording format", "Video encoder", "Audio encoder", "Record audio track 1, on", "Video bitrate (kbps)"}},
+			{"output", "audio", 8, {"Stream audio bitrate (kbps)", "Recording audio bitrate (kbps)"}},
+			{"output", "replay", 7, {"Maximum replay time (s)"}},
+			{"audio", "", 10, {"Desktop Audio device", "Mic/Aux device", "App Audio program", "Monitoring device"}},
+			{"video", "", 6, {"Resolution", "Width (px)", "Height (px)", "Frames per second"}},
+			{"hotkeys", "", 10, {"Use global hotkeys", "Start recording: no keys", "Switch to scene " + studio.scenes().last().toMap()["name"].toString() + ": no keys"}}, // rows below the fold too
+			{"accessibility", "", 2, {}}, // boxes that Windows forces on are not stops
+			{"advanced", "", 6, {"Graphics adapter", "File name format", "Duration (s)", "Maximum attempts"}}};
+		const QSize was = settings->size();
+		settings->resize(settings->minimumSize());
+		for (const auto &pg : pages) {
+			openSettings(win, pg.page, pg.tab);
+			const QString label = QString("settings %1 %2").arg(pg.page, pg.tab).trimmed();
+			const QStringList names = walk(settings, label, pg.least);
+			QStringList missing;
+			for (const QString &n : pg.has)
+				if (!names.contains(n))
+					missing << n;
+			if (!missing.isEmpty())
+				std::printf("INFO not reached: %s\nINFO reached: %s\n", qPrintable(missing.join(", ")), qPrintable(names.join(", ")));
+			check(missing.isEmpty(), qPrintable(label + ": the walk reaches its settings"));
+		}
+		settings->resize(was);
+		const QString format = studio.recordingSettings()["filenameFormat"].toString();
+		auto edit = [&](const char *text) {
+			openSettings(win, "advanced");
+			for (int i = 0; i < 20 && spokenName(settings->activeFocusItem()) != "File name format"; ++i)
+				sendKey(settings, Qt::Key_Tab);
+			settings->activeFocusItem()->setProperty("text", "");
+			sendKey(settings, Qt::Key_A, text);
+		};
+		edit("x");
+		sendKey(settings, Qt::Key_Escape);
+		check(settings->isVisible() && studio.recordingSettings()["filenameFormat"].toString() == format, "Esc in a field drops the edit and keeps Settings open");
+		sendKey(settings, Qt::Key_Escape);
+		check(!settings->isVisible(), "the next Esc closes Settings");
+		edit("y");
+		settings->close();
+		check(waitFor([&] { return studio.recordingSettings()["filenameFormat"].toString() == "y"; }, 1000), "closing Settings in the middle of an edit keeps what was typed");
+		studio.setRecordingSetting("filenameFormat", format);
 	}
 	// P07-01: appearance preferences reach the theme, persist, reject junk, and the panel is keyboard operable.
 	{
@@ -1222,8 +1287,8 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		};
 		const int si = QCoreApplication::arguments().indexOf("--screenshot");
 		const QString base = si >= 0 && si + 1 < QCoreApplication::arguments().size() ? QCoreApplication::arguments().at(si + 1) : QString();
-		win->setProperty("settingsPage", "look");
 		win->setProperty("rightTab", "sources");
+		auto *settings = openSettings(win, "appearance");
 		const struct { const char *name, *theme; bool contrast; const char *canvas; } looks[] = {
 			{"dark", "dark", false, "#101116"}, {"light", "light", false, "#f4f4f7"}, {"hc-dark", "dark", true, "#000000"}, {"hc-light", "light", true, "#ffffff"}};
 		for (const auto &l : looks) {
@@ -1234,7 +1299,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			check(forced || win->color() == QColor(l.canvas), qPrintable(QString("theme %1 reaches the window").arg(l.name)));
 			check(saved().value("theme").toString() == l.theme && saved().value("highContrast").toBool() == l.contrast, "appearance is saved in app.json");
 			if (!base.isEmpty())
-				check(win->grabWindow().save(QString(base).replace(".png", QString("-look-%1.png").arg(l.name))), l.name);
+				check(win->grabWindow().save(QString(base).replace(".png", QString("-look-%1.png").arg(l.name))) && settings->grabWindow().save(QString(base).replace(".png", QString("-settings-%1.png").arg(l.name))), l.name);
 		}
 		studio.setAppearance("theme", "neon");
 		check(!studio.message().isEmpty() && studio.appearance()["theme"].toString() == "light", "unknown theme refused");
@@ -1247,7 +1312,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		}
 		studio.setAppearance("highContrast", false);
 		studio.setAppearance("theme", "system");
-		win->setProperty("settingsPage", "");
+		settings->close();
 	}
 	// P03-08: panel dividers by keyboard and by mouse; the choice survives a small window, is saved and can be reset.
 	{
@@ -1293,10 +1358,10 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		QFile f(studio.dataFolder() + "/config/app.json");
 		const QJsonObject l = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object().value("layout").toObject() : QJsonObject();
 		check(l.value("leftWidth").toInt() == 252 && l.value("rightWidth").toInt() == 360 && l.value("width").toInt() == 1280 && !l.value("maximized").toBool(true), "the layout is in app.json");
-		win->setProperty("settingsPage", "look");
-		check(clickItem(win, "resetLayout") && width(left) == 220 && width(right) == 300, "Reset window layout restores the standard widths");
+		auto *settings = openSettings(win, "appearance");
+		check(clickItem(settings, "resetLayout") && width(left) == 220 && width(right) == 300, "Reset window layout restores the standard widths");
 		check(waitFor([&] { return win->position() != corner && QGuiApplication::primaryScreen()->availableGeometry().contains(win->geometry()); }, 2000), "and puts the whole window in the middle of the main screen");
-		win->setProperty("settingsPage", "");
+		settings->close();
 	}
 	// P03-07: global shortcuts, with real key presses. F13-F19 plus three modifiers: nothing else on the computer reacts to them.
 	{
@@ -1393,11 +1458,11 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		check(studio.hotkeys()["capturing"].toString().isEmpty() && row("record.stop")["note"].toString().isEmpty(), "a click elsewhere cancels and the shortcuts come back");
 
 		// The page with a real keyboard. A process that just got a hotkey may take the foreground; if Windows still says no, this part is skipped aloud.
-		win->setProperty("settingsPage", "keys");
+		auto *settings = openSettings(win, "hotkeys");
 		pressKeys(VK_F18);
 		waitFor([] { return false; }, 300);
-		win->requestActivate();
-		if (waitFor([&] { return GetForegroundWindow() == reinterpret_cast<HWND>(win->winId()); }, 3000)) {
+		settings->requestActivate();
+		if (waitFor([&] { return GetForegroundWindow() == reinterpret_cast<HWND>(settings->winId()); }, 3000)) {
 			studio.captureHotkey("mute:mic");
 			pressKeys('R', 1, false);
 			check(waitFor([&] { return studio.hotkeys()["problemId"].toString() == "mute:mic"; }, 3000) && rec() == "idle", "real Ctrl+Shift+R while choosing: refused, and nothing starts recording");
@@ -1408,23 +1473,32 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			pressKeys(VK_F13); // assigned to Start recording
 			check(waitFor([&] { return studio.hotkeys()["problem"].toString().contains("Start recording"); }, 3000) && rec() == "idle", "pressing keys that are in use reports it instead of running them");
 			studio.clearHotkey("mute:mic");
+			studio.setRecordingSetting("directory", QDir::toNativeSeparators(dir.path()));
+			pressKeys('R', 1, false);
+			check(waitFor([&] { return rec() == "recording"; }, 10000), "Ctrl+Shift+R records from the Settings window too");
+			waitFor([] { return false; }, 500);
+			pressKeys('R', 1, false);
+			check(waitFor([&] { return rec() == "idle"; }, 25000), "and stops");
+			studio.setRecordingSetting("directory", oldDir);
 		} else {
 			std::printf("SKIP real keyboard capture: Windows did not give GetUp the focus\n");
 		}
-		win->setProperty("settingsPage", "");
+		settings->close();
 	}
-	// Layout worst cases for review (only with --screenshot): both outputs busy, Studio Mode with a timed transition, the Record and Sources tabs,
-	// the transition options popup. Each state is grabbed at the current and at the smallest supported size.
+	// Layout worst cases for review (only with --screenshot): every page of Settings, both outputs busy, Studio Mode with a timed transition, the
+	// Sources tab, the transition options popup. Each state is grabbed at the current and at the smallest supported size.
 	if (const int ui = QCoreApplication::arguments().indexOf("--screenshot"); ui >= 0 && ui + 1 < QCoreApplication::arguments().size()) {
 		const QString base = QCoreApplication::arguments().at(ui + 1);
-		auto shot = [&](const char *name) {
-			const QSize full = win->size();
-			waitFor([] { return false; }, 500);
-			check(win->grabWindow().save(QString(base).replace(".png", QString("-%1.png").arg(name))), name);
-			win->resize(win->minimumWidth(), win->minimumHeight());
-			waitFor([] { return false; }, 500);
-			check(win->grabWindow().save(QString(base).replace(".png", QString("-%1-min.png").arg(name))), name);
-			win->resize(full);
+		auto shot = [&](const char *name, QQuickWindow *w = nullptr) {
+			w = w ? w : win;
+			const QSize full = w->size();
+			const int settle = w == win ? 500 : 200; // Settings has no preview to wait for
+			waitFor([] { return false; }, settle);
+			check(w->grabWindow().save(QString(base).replace(".png", QString("-%1.png").arg(name))), name);
+			w->resize(w->minimumWidth(), w->minimumHeight());
+			waitFor([] { return false; }, settle);
+			check(w->grabWindow().save(QString(base).replace(".png", QString("-%1-min.png").arg(name))), name);
+			w->resize(full);
 			waitFor([] { return false; }, 300);
 		};
 		QTemporaryDir tmp;
@@ -1432,35 +1506,34 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		studio.setRecordingSetting("directory", QDir::toNativeSeparators(tmp.path()));
 		studio.setRecordingSetting("filenameFormat", "uishot");
 		studio.setRecordingSetting("replaySeconds", 3);
-		win->setProperty("rightTab", "output");
-		win->setProperty("outputTab", "clips");
+		win->setProperty("rightTab", "files");
 		while (!studio.clips().isEmpty())
 			studio.removeClip(studio.clips().first().toMap()["path"].toString());
 		shot("clips-empty");
 		win->setProperty("rightTab", "sources");
 		shot("sources");
-		win->setProperty("settingsPage", "keys");
+		QQuickWindow *settings = openSettings(win, "hotkeys");
 		RegisterHotKey(nullptr, 1, MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_F20); // plays the other program
 		assignKeys(studio, win, "record.pause", VK_F20);
 		assignKeys(studio, win, "replay.save", 'R', Qt::ControlModifier | Qt::ShiftModifier);
 		if (auto *list = win->findChild<QQuickItem *>("hotkeyList"))
 			list->setProperty("contentY", list->property("originY"));
-		shot("shortcuts");
+		shot("settings-hotkeys", settings);
 		UnregisterHotKey(nullptr, 1);
 		studio.captureHotkey("record.stop");
-		shot("shortcuts-capture");
+		shot("settings-hotkeys-capture", settings);
 		studio.clearHotkey("record.pause");
-		win->setProperty("settingsPage", "");
-		win->setProperty("rightTab", "output");
-		win->setProperty("outputTab", "record");
 		studio.setRecordingSetting("container", "mp4");
-		shot("record");
-		if (auto *panel = win->findChild<QQuickItem *>("outputPanel")) {
-			panel->setProperty("contentY", panel->property("contentHeight").toReal() - panel->height());
-			shot("record-end");
-			panel->setProperty("contentY", 0);
+		studio.setStreamSetting("service", "Twitch");
+		studio.setStreamSetting("key", "SELFTEST-KEY-123");
+		for (const auto &[page, tab] : {std::pair{"appearance", ""}, {"stream", ""}, {"output", "streaming"}, {"output", "recording"}, {"output", "audio"}, {"output", "replay"}, {"audio", ""}, {"video", ""}, {"accessibility", ""}, {"advanced", ""}}) {
+			openSettings(win, page, tab);
+			shot(qPrintable(QString("settings-%1%2").arg(page, tab)), settings);
 		}
+		studio.setStreamSetting("key", "");
+		studio.setStreamSetting("service", "");
 		studio.setRecordingSetting("container", "mkv");
+		settings->close();
 		const QVariantList types = studio.transitionTypes();
 		if (types.size() > 1) {
 			studio.setStudioMode(true);
@@ -1479,6 +1552,8 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		waitFor([&] { return studio.recording()["state"].toString() == "recording" && studio.replay()["state"].toString() == "buffering"; }, 10000);
 		waitFor([] { return false; }, 1500);
 		shot("busy");
+		shot("settings-busy", openSettings(win, "output", "recording"));
+		settings->close();
 		studio.stopReplay();
 		studio.stopRecording();
 		waitFor([&] { return studio.recording()["state"].toString() == "idle" && studio.replay()["state"].toString() == "idle"; }, 25000);
@@ -1794,13 +1869,15 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		win->setGeometry(place);
 		win->setProperty("leftWidth", 260);
 		win->setProperty("rightWidth", 330);
-		win->setProperty("rightTab", "output");
-		win->setProperty("outputTab", "convert");
+		win->setProperty("rightTab", "files");
+		win->setProperty("filesTab", "convert");
+		const QQuickWindow *settings = openSettings(win, "output", "recording");
 		waitFor([] { return false; }, 300);
 		PostMessageW(reinterpret_cast<HWND>(win->winId()), WM_CLOSE, 0, 0); // the X of the window
 		check(waitFor([&] { return dialog && dialog->isVisible(); }, 3000) && win->isVisible() && rec() == "recording" && dialog->property("reasons").toList().size() == 2, "closing asks about the recording and the replay buffer, and stops nothing yet");
 		check(clickItem(dialog, "closeAnyway") && dialog->property("stopping").toBool(), "Stop and close stops them first");
 		check(waitFor([&] { return !win->isVisible(); }, 25000) && rec() == "idle" && studio.recording()["error"].toString().isEmpty(), "and the window closes once the files are finished");
+		check(!settings->isVisible(), "with the Settings window that was open");
 		std::printf("RECORDING %s\nREPLAY %s\n", qPrintable(studio.recording()["path"].toString()), qPrintable(studio.replay()["lastSaved"].toString()));
 	}
 	if (phase == "session2") {
@@ -1814,7 +1891,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		std::printf("  window %d,%d %dx%d\n", g.x(), g.y(), g.width(), g.height());
 		check(g == place && win->visibility() == QWindow::Windowed, "the window opens where it was");
 		check(win->findChild<QQuickItem *>("leftHandle")->property("value").toInt() == 260 && win->findChild<QQuickItem *>("rightHandle")->property("value").toInt() == 330, "with its panels as wide as they were");
-		check(win->property("rightTab").toString() == "output" && win->property("outputTab").toString() == "convert", "on the same page");
+		check(win->property("rightTab").toString() == "files" && win->property("filesTab").toString() == "convert", "on the same page");
 		check(studio.clips().size() == 1 && !studio.clips()[0].toMap()["missing"].toBool(), "the replay is in the list");
 		studio.convertToMp4({QUrl::fromLocalFile(studio.dataFolder() + "/rec/session.mkv")});
 		check(waitFor([&] { return studio.conversions().value(0).toMap()["state"].toString() == "done"; }, 20000), "the recording of the last session converts to MP4");
@@ -1873,7 +1950,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		check(QFileInfo(col.filePath()).lastModified() == before && QDir(studio.dataFolder() + "/config/collections").entryList({"*.json"}, QDir::Files).size() == 1, "it writes nothing to the folder");
 	}
 	if (phase == "video") {
-		check(studio.notice().contains("global shortcuts are not active"), "a saved shortcut that another program took is reported at startup");
+		check(studio.notice().contains("global hotkeys are not active"), "a saved shortcut that another program took is reported at startup");
 		check(studio.hotkeys()["rows"].toMap()["mute:desktop"].toMap()["note"].toString().contains("another program"), "and marked on its row");
 		studio.dismissNotice();
 		check(studio.videoSettings()["width"].toInt() == 1080 && studio.videoSettings()["height"].toInt() == 1920 && studio.videoSettings()["fps"].toString() == "30", "video settings restored from the profile");

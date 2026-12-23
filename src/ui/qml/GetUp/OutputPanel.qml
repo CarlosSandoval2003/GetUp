@@ -1,185 +1,221 @@
 import QtQuick
-import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import GetUp
 
-// Recording settings. Changes apply to the next recording; they are locked while one runs (the running
-// output keeps the settings it started with, so editing them would only mislead).
-Flickable {
+// How the stream, the recording and the replays are encoded and where they are written, one tab each. Changes apply to the next one.
+ColumnLayout {
     id: root
     property var studio: null
+    property string tab: "streaming" // streaming | recording | audio | replay
+    readonly property var stream: studio ? studio.streamSettings : ({})
     readonly property var s: studio ? studio.recordingSettings : ({})
     readonly property var rec: studio ? studio.recording : ({ state: "idle" })
-    readonly property bool busy: rec.state !== "idle" || (studio ? studio.replay.state !== "idle" : false)
     function set(key, v) { studio.setRecordingSetting(key, v) }
-    function encoderChoices(list) { return (list || []).map(e => ({ label: e.label, value: e.id, disabled: false })) }
+    function encoderChoices(list) { return (list || []).map(e => ({ label: e.label, value: e.id })) }
+    spacing: Theme.space4
 
-    clip: true
-    contentWidth: width
-    contentHeight: col.implicitHeight
-    boundsBehavior: Flickable.StopAtBounds
-    ScrollBar.vertical: ScrollBar {}
+    component Bitrate: SettingsPage.Field { numeric: true; from: 100; to: 100000; stepSize: 500; label: "Video bitrate"; unit: "kbps" }
+    component AudioBitrate: SettingsPage.Field { numeric: true; from: 32; to: 1024; stepSize: 32; label: "Audio bitrate"; unit: "kbps" }
 
-    ColumnLayout {
-        id: col
-        width: root.width - Theme.space3
-        spacing: Theme.space2
-
-        Text {
-            visible: root.busy
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            color: Theme.warning
-            font.pixelSize: Theme.fontCaption
-            text: "Recording or replay buffer in progress: stop it to change these settings."
+    RowLayout {
+        spacing: Theme.space1
+        Repeater {
+            model: [{ key: "streaming", label: "Streaming" }, { key: "recording", label: "Recording" }, { key: "audio", label: "Audio" }, { key: "replay", label: "Replay buffer" }]
+            delegate: GButton {
+                required property var modelData
+                text: modelData.label
+                selected: root.tab === modelData.key
+                Accessible.description: selected ? "Selected" : ""
+                onClicked: root.tab = modelData.key
+            }
         }
-        GField {
-            Layout.fillWidth: true
-            enabled: !root.busy
-            label: "Folder"
-            value: root.s.directory !== undefined ? root.s.directory : ""
-            onCommitted: (v) => root.set("directory", v)
-        }
-        Text { text: "Format"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption }
-        GCombo {
-            Layout.fillWidth: true
-            enabled: !root.busy
-            current: root.s.container !== undefined ? root.s.container : "mkv"
-            model: root.studio ? root.studio.containers.map(c => ({ label: c.label, value: c.key, disabled: false })) : []
-            Accessible.name: "Format"
-            onPicked: (v) => root.set("container", v)
-        }
-        Text {
-            visible: root.s.container === "mp4" || root.s.container === "mov"
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            color: Theme.warning
-            font.pixelSize: Theme.fontCaption
-            text: "If GetUp or the PC stops during the recording, this format can leave an unplayable file. MKV or Fragmented MP4 survive it."
-        }
-        Text { text: "Audio tracks recorded"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption }
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: Theme.space1
-            readonly property bool single: root.studio ? root.studio.containers.some(c => c.key === root.s.container && !c.multiTrack) : false
-            Repeater {
-                model: 6
-                delegate: GButton {
-                    required property int index
-                    readonly property bool on: root.s.tracks !== undefined && (root.s.tracks & (1 << index)) !== 0
+    }
+    SettingsPage {
+        id: streaming
+        visible: root.tab === "streaming"
+        studio: root.studio
+        SettingsPage.Group {
+            title: "Streaming settings"
+            lock: streaming.streamLock
+            SettingsPage.Entry {
+                label: "Audio encoder"
+                GCombo {
                     Layout.fillWidth: true
-                    compact: true
-                    text: String(index + 1)
-                    selected: on
-                    enabled: !root.busy
-                    Accessible.name: "Record audio track " + (index + 1) + ", " + (on ? "on" : "off")
-                    onClicked: {
-                        const single = parent.single
-                        const next = single ? (1 << index) : (on ? root.s.tracks & ~(1 << index) : root.s.tracks | (1 << index))
-                        if (next !== 0) root.set("tracks", next) // at least one track stays on
-                    }
+                    current: root.stream.audioEncoder !== undefined ? root.stream.audioEncoder : ""
+                    model: root.encoderChoices(root.studio ? root.studio.audioEncoders : [])
+                    Accessible.name: "Stream audio encoder"
+                    onPicked: (v) => root.studio.setStreamSetting("audioEncoder", v)
+                }
+            }
+            SettingsPage.Entry {
+                label: "Video encoder"
+                GCombo {
+                    Layout.fillWidth: true
+                    current: root.stream.videoEncoder !== undefined ? root.stream.videoEncoder : ""
+                    model: root.encoderChoices(root.studio ? root.studio.videoEncoders : [])
+                    Accessible.name: "Stream video encoder"
+                    onPicked: (v) => root.studio.setStreamSetting("videoEncoder", v)
                 }
             }
         }
-        Text {
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            color: Theme.textTertiary
-            font.pixelSize: Theme.fontCaption
-            text: "Each audio input chooses which tracks it feeds in the Audio tab. FLV carries one track."
+        SettingsPage.Group {
+            title: "Encoder settings"
+            enabled: streaming.streamLock === ""
+            Bitrate {
+                value: root.stream.videoBitrate
+                onCommitted: (v) => root.studio.setStreamSetting("videoBitrate", v)
+            }
         }
-        Text { text: "Video encoder"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption }
-        GCombo {
-            Layout.fillWidth: true
-            enabled: !root.busy
-            current: root.s.videoEncoder !== undefined ? root.s.videoEncoder : ""
-            model: root.encoderChoices(root.studio ? root.studio.videoEncoders : [])
-            Accessible.name: "Video encoder"
-            onPicked: (v) => root.set("videoEncoder", v)
+    }
+    SettingsPage {
+        id: recording
+        objectName: "recordingPage"
+        visible: root.tab === "recording"
+        studio: root.studio
+        SettingsPage.Group {
+            title: "Recording settings"
+            lock: recording.recordingLock
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.space2
+                SettingsPage.Field {
+                    label: "Recording folder"
+                    value: root.s.directory !== undefined ? root.s.directory : ""
+                    onCommitted: (v) => root.set("directory", v)
+                }
+                GButton {
+                    text: "Browse\u2026"
+                    Accessible.name: "Browse for the recording folder"
+                    onClicked: { folder.currentFolder = root.studio.recordingFolder(); folder.open() }
+                }
+            }
+            SettingsPage.Entry {
+                label: "Recording format"
+                GCombo {
+                    Layout.fillWidth: true
+                    current: root.s.container !== undefined ? root.s.container : "mkv"
+                    model: root.studio ? root.studio.containers.map(c => ({ label: c.label, value: c.key })) : []
+                    Accessible.name: "Recording format"
+                    onPicked: (v) => root.set("container", v)
+                }
+            }
+            SettingsPage.Note {
+                visible: root.s.container === "mp4" || root.s.container === "mov"
+                color: Theme.warning
+                text: "If GetUp or the PC stops during the recording, this format can leave an unplayable file. MKV or Fragmented MP4 survive it."
+            }
+            SettingsPage.Entry {
+                label: "Video encoder"
+                GCombo {
+                    Layout.fillWidth: true
+                    current: root.s.videoEncoder !== undefined ? root.s.videoEncoder : ""
+                    model: root.encoderChoices(root.studio ? root.studio.videoEncoders : [])
+                    Accessible.name: "Video encoder"
+                    onPicked: (v) => root.set("videoEncoder", v)
+                }
+            }
+            SettingsPage.Entry {
+                label: "Audio encoder"
+                GCombo {
+                    Layout.fillWidth: true
+                    current: root.s.audioEncoder !== undefined ? root.s.audioEncoder : ""
+                    model: root.encoderChoices(root.studio ? root.studio.audioEncoders : [])
+                    Accessible.name: "Audio encoder"
+                    onPicked: (v) => root.set("audioEncoder", v)
+                }
+            }
+            SettingsPage.Entry {
+                label: "Audio tracks"
+                Repeater {
+                    model: 6
+                    delegate: GButton {
+                        required property int index
+                        readonly property bool single: root.studio ? root.studio.containers.some(c => c.key === root.s.container && !c.multiTrack) : false
+                        readonly property bool on: root.s.tracks !== undefined && (root.s.tracks & (1 << index)) !== 0
+                        Layout.fillWidth: true
+                        compact: true
+                        text: String(index + 1)
+                        selected: on
+                        Accessible.name: "Record audio track " + (index + 1) + ", " + (on ? "on" : "off")
+                        onClicked: {
+                            const next = single ? (1 << index) : (on ? root.s.tracks & ~(1 << index) : root.s.tracks | (1 << index))
+                            if (next !== 0) root.set("tracks", next) // at least one track stays on
+                        }
+                    }
+                }
+            }
+            SettingsPage.Note { text: "Each audio input chooses which tracks it feeds in the mixer. FLV carries one track." }
         }
-        GField {
-            Layout.fillWidth: true
-            enabled: !root.busy
-            numeric: true
-            from: 100
-            to: 100000
-            stepSize: 500
-            label: "Video bitrate"
-            unit: "kbps"
-            value: root.s.videoBitrate
-            onCommitted: (v) => root.set("videoBitrate", v)
+        SettingsPage.Group {
+            title: "Encoder settings"
+            enabled: recording.recordingLock === ""
+            Bitrate {
+                value: root.s.videoBitrate
+                onCommitted: (v) => root.set("videoBitrate", v)
+            }
         }
-        Text { text: "Audio encoder"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption }
-        GCombo {
-            Layout.fillWidth: true
-            enabled: !root.busy
-            current: root.s.audioEncoder !== undefined ? root.s.audioEncoder : ""
-            model: root.encoderChoices(root.studio ? root.studio.audioEncoders : [])
-            Accessible.name: "Audio encoder"
-            onPicked: (v) => root.set("audioEncoder", v)
-        }
-        GField {
-            Layout.fillWidth: true
-            enabled: !root.busy
-            numeric: true
-            from: 32
-            to: 1024
-            stepSize: 32
-            label: "Audio bitrate"
-            unit: "kbps"
-            value: root.s.audioBitrate
-            onCommitted: (v) => root.set("audioBitrate", v)
-        }
-        GField {
-            Layout.fillWidth: true
-            enabled: !root.busy
-            numeric: true
-            from: 1
-            to: 1200
-            stepSize: 5
-            label: "Replay buffer length"
-            unit: "s"
-            value: root.s.replaySeconds
-            onCommitted: (v) => root.set("replaySeconds", v)
-        }
-        Text {
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            color: Theme.textTertiary
-            font.pixelSize: Theme.fontCaption
-            text: "While it runs, the replay buffer takes up to " + root.s.replayMemoryMb + " MB of memory and encodes the video once more, apart from the recording and the stream. A replay starts at a keyframe, so it can be about 2 s shorter than this length."
-        }
-        GField {
-            Layout.fillWidth: true
-            enabled: !root.busy
-            label: "File name format"
-            value: root.s.filenameFormat !== undefined ? root.s.filenameFormat : ""
-            onCommitted: (v) => root.set("filenameFormat", v)
-        }
-        Text {
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            color: Theme.textTertiary
-            font.pixelSize: Theme.fontCaption
-            text: "Replays use the same folder and format, with \"Replay \" in front. Tokens: %CCYY year, %MM month, %DD day, %hh hour, %mm minute, %ss second. An existing file is never overwritten."
-        }
-        Text {
-            visible: root.rec.path !== undefined && root.rec.path !== ""
-            Layout.fillWidth: true
-            wrapMode: Text.WrapAnywhere
+        SettingsPage.Note {
+            visible: !!root.rec.path
+            Layout.leftMargin: 0
             color: Theme.textSecondary
-            font.pixelSize: Theme.fontCaption
-            text: (root.busy ? "Writing: " : "Last file: ") + root.rec.path
-            Accessible.name: text
+            text: (root.rec.state !== "idle" ? "Writing: " : "Last file: ") + root.rec.path
         }
-        Text {
-            visible: !root.busy && root.rec.error !== undefined && root.rec.error !== ""
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
+        SettingsPage.Note {
+            visible: root.rec.state === "idle" && !!root.rec.error
+            Layout.leftMargin: 0
             color: Theme.danger
-            font.pixelSize: Theme.fontCaption
             text: "Last recording ended with an error: " + root.rec.error
-            Accessible.name: text
         }
+    }
+    SettingsPage {
+        id: audio
+        visible: root.tab === "audio"
+        studio: root.studio
+        SettingsPage.Group {
+            title: "Stream"
+            lock: audio.streamLock
+            AudioBitrate {
+                spokenName: "Stream audio bitrate (kbps)"
+                value: root.stream.audioBitrate
+                onCommitted: (v) => root.studio.setStreamSetting("audioBitrate", v)
+            }
+        }
+        SettingsPage.Group {
+            title: "Recording"
+            lock: audio.recordingLock
+            AudioBitrate {
+                spokenName: "Recording audio bitrate (kbps)"
+                value: root.s.audioBitrate
+                onCommitted: (v) => root.set("audioBitrate", v)
+            }
+            SettingsPage.Note { text: "For each recorded track. Replays use it too." }
+        }
+    }
+    SettingsPage {
+        id: replay
+        visible: root.tab === "replay"
+        studio: root.studio
+        SettingsPage.Group {
+            title: "Replay buffer"
+            lock: replay.recordingLock
+            SettingsPage.Field {
+                numeric: true
+                from: 1
+                to: 1200
+                stepSize: 5
+                label: "Maximum replay time"
+                unit: "s"
+                value: root.s.replaySeconds
+                onCommitted: (v) => root.set("replaySeconds", v)
+            }
+            SettingsPage.Note { text: "While it runs, the replay buffer takes up to " + root.s.replayMemoryMb + " MB of memory and encodes the video once more, apart from the recording and the stream. A replay starts at a keyframe, so it can be about 2 s shorter than this. Replays use the folder, format and encoders of the recording." }
+        }
+    }
+    FolderDialog {
+        id: folder
+        objectName: "folderDialog"
+        title: "Choose the recording folder"
+        onAccepted: root.set("directory", selectedFolder)
     }
 }

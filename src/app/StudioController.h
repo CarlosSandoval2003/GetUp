@@ -301,7 +301,7 @@ public:
 	void setDataDir(const QString &dir) { dataDir_ = dir; } // before start(); default is the user's local app data
 	QVariantMap savedLayout(); // before start(): Main.qml properties that open the window as it was left
 	Q_INVOKABLE QVariantMap centredPlace(QSize size = {}) const; // {x, y, width, height} in the middle of the main screen; no size: the standard one
-	Q_INVOKABLE void setLayout(const QVariantMap &l); // {x, y, width, height, maximized, leftWidth, rightWidth, rightTab, outputTab}, any of them
+	Q_INVOKABLE void setLayout(const QVariantMap &l); // {x, y, width, height, maximized, leftWidth, rightWidth, rightTab, filesTab}, any of them
 	void shutdown(); // final save, running files finished and the clean-exit marker; idempotent
 	~StudioController() override;
 	Q_INVOKABLE void undo();

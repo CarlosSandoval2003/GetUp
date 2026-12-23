@@ -69,6 +69,7 @@ QtObject {
     readonly property int radiusLg: 12
     readonly property int radiusXl: 16
     readonly property int controlHeight: 32
+    readonly property int formLabel: 168 // label column of Settings
 
     // Family is set once on the application (main.cpp).
     readonly property int fontCaption: 12

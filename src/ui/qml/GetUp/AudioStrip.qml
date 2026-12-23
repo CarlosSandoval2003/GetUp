@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import GetUp
 
 // One global audio input: name and device state, level meter, dB fader with exact entry, mute.
-// Device choice lives in the Audio tab (AudioPanel); here a strip that captures nothing says so and links there.
+// Device choice lives in Settings, Audio (DevicesPanel); here a strip that captures nothing says so and links there.
 Item {
     id: root
     property var studio: null

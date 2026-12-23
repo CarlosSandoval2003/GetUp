@@ -3,9 +3,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import GetUp
 
-// Device choice of each global audio input. The list comes from the WASAPI module at the moment of asking
-// (Refresh asks again). A saved device that is not connected stays selected and is reported, never replaced:
-// the module itself retries every 3 s, and "Reopen device" forces an immediate retry.
+// How each global audio input is mixed: recording tracks, balance, delay, monitoring and filters. Its device is in Settings, Audio.
 Flickable {
     id: root
     property var studio: null
@@ -19,15 +17,6 @@ Flickable {
         id: col
         width: root.width - Theme.space3
         spacing: Theme.space3
-        Text { text: "Monitoring device"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption }
-        GCombo {
-            id: monitorCombo
-            Layout.fillWidth: true
-            Accessible.name: "Monitoring device"
-            model: root.studio && root.visible ? root.studio.monitorDevices() : []
-            current: root.studio ? root.studio.monitorDevice : "default"
-            onPicked: (v) => root.studio.setMonitorDevice(v)
-        }
         Text { text: "Recording tracks"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption }
         RowLayout {
             spacing: Theme.space1
@@ -52,49 +41,10 @@ Flickable {
             delegate: ColumnLayout {
                 id: block
                 required property string modelData
-                readonly property var info: root.studio.audio[modelData] || ({ label: modelData, state: "off", deviceId: "" })
-                property var devices: []
-                function refresh() { devices = root.studio.audioDevices(modelData) }
-                function choices() {
-                    const out = [{ label: "Off (capture nothing)", value: "", disabled: false }]
-                    for (const d of devices) out.push({ label: d.label, value: d.value, disabled: false })
-                    // A saved device that is gone stays in the list so the choice is visible and not silently replaced.
-                    if (info.deviceId !== "" && !devices.some(d => d.value === info.deviceId))
-                        out.push({ label: "Saved device (not connected)", value: info.deviceId, disabled: false })
-                    return out
-                }
-                Component.onCompleted: refresh()
+                readonly property var info: root.studio.audio[modelData] || ({ label: modelData })
                 Layout.fillWidth: true
                 spacing: Theme.space1
                 Text { text: info.label; color: Theme.textPrimary; font.pixelSize: Theme.fontBody; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading; Accessible.name: text }
-                GCombo {
-                    Layout.fillWidth: true
-                    current: block.info.deviceId
-                    model: block.choices()
-                    Accessible.name: block.info.label + (block.modelData === "app" ? " program" : " device")
-                    onPicked: (v) => root.studio.setAudioDevice(block.modelData, v)
-                }
-                Text {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    font.pixelSize: Theme.fontCaption
-                    color: block.info.state === "missing" ? Theme.warning : Theme.textSecondary
-                    text: block.info.state === "off" ? (block.modelData === "mic" ? "The microphone is off until you choose a device." : block.modelData === "app" ? "Choose a running program to capture only its sound. Desktop audio also carries it: mute one to avoid hearing it twice." : "Choose a device to capture it.")
-                        : block.info.state === "missing" && block.modelData === "app" ? "That application has no open window. GetUp keeps looking for it."
-                        : block.info.state === "missing" ? (block.devices.length === 0 ? "No audio device is available. Connect one; GetUp retries every 3 s."
-                                                                                       : "That device is not connected. GetUp retries every 3 s, or choose another.")
-                        : block.info.deviceId === "default" ? "Follows the Windows default device." : block.modelData === "app" ? "Capturing only this program." : "Capturing the selected device."
-                    Accessible.name: text
-                }
-                RowLayout {
-                    spacing: Theme.space1
-                    GButton { text: "Refresh list"; onClicked: block.refresh() }
-                    GButton {
-                        text: "Reopen device"
-                        enabled: block.info.state !== "off"
-                        onClicked: root.studio.restartAudio(block.modelData)
-                    }
-                }
                 RowLayout {
                     spacing: Theme.space2
                     GField {
@@ -143,7 +93,7 @@ Flickable {
             wrapMode: Text.WordWrap
             color: Theme.textTertiary
             font.pixelSize: Theme.fontCaption
-            text: "Desktop audio is what the PC plays (loopback). Do not hear your own microphone through speakers while recording both: it will be captured twice. Monitoring plays on the default output (use headphones); desktop audio cannot be monitored on its own device."
+            text: "Monitoring plays on the device chosen in Settings, Audio (use headphones). Desktop audio cannot be monitored on its own device."
         }
     }
 }

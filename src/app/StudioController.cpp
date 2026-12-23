@@ -189,7 +189,7 @@ bool StudioController::start()
 	initPersistence(); // profile (recording/stream settings, saved key) and scene collection; a fresh install gets "Scene 1"
 	refresh();
 	if (hotkeysBlocked_)
-		setNotice((notice_.isEmpty() ? QStringList{} : QStringList{notice_}) << "Some global shortcuts are not active because another program uses their keys. See Shortcuts.");
+		setNotice((notice_.isEmpty() ? QStringList{} : QStringList{notice_}) << "Some global hotkeys are not active because another program uses their keys. See Settings, Hotkeys.");
 	emit streamChanged();
 	emit recordingChanged(); // settings and encoder lists now exist; QML may have bound to them while empty
 	return true;
@@ -1347,7 +1347,10 @@ Status StudioController::applyRecordingSetting(const QString &key, const QVarian
 		v = value.toInt(&ok);
 		if (!ok)
 			return bad("config_invalid", "Enter a whole number of kbps.");
-	} else if (key == "directory" || key == "filenameFormat" || key == "container" || key == "videoEncoder" || key == "audioEncoder") {
+	} else if (key == "directory") { // the folder dialog gives a file: URL
+		const QUrl url(value.toString());
+		v = url.isLocalFile() ? QDir::toNativeSeparators(url.toLocalFile()) : value.toString();
+	} else if (key == "filenameFormat" || key == "container" || key == "videoEncoder" || key == "audioEncoder") {
 		v = value.toString();
 	} else {
 		return bad("config_invalid", "Unknown recording setting.");

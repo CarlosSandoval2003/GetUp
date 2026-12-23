@@ -349,7 +349,7 @@ QVariantMap StudioController::savedLayout()
 	for (const char *key : {"leftWidth", "rightWidth"})
 		if (number(key) > 0)
 			layout_[key] = number(key);
-	const std::pair<const char *, QStringList> tabs[] = {{"rightTab", {"sources", "inspector", "output", "audio"}}, {"outputTab", {"stream", "record", "video", "clips", "convert"}}};
+	const std::pair<const char *, QStringList> tabs[] = {{"rightTab", {"sources", "inspector", "audio", "files"}}, {"filesTab", {"clips", "convert"}}};
 	for (const auto &[key, known] : tabs)
 		if (known.contains(o.value(key).toString()))
 			layout_[key] = o.value(key).toString();

@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import GetUp
 
-// Always-visible mixer of the global audio inputs (right panel of DESIGN 5 lives in the Audio tab; the meters stay
+// Always-visible mixer of the global audio inputs (their other properties are in the Audio tab; the meters stay
 // in view because a silent or clipping input must be noticed while recording).
 Rectangle {
     id: root

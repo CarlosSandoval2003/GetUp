@@ -61,7 +61,7 @@ Flickable {
             readonly property bool game: root.sel.typeId === "game_capture"
             text: status === "producing" ? "Capturing: picture received."
                 : status === "inactive" ? "Not on air, so nothing is captured. Switch to this scene to start it."
-                : "No picture yet. Check that the target is open and visible (not minimized)." + (game ? " If it is a game, it must run on the same GPU as GetUp: see Graphics adapter in Output > Video." : "")
+                : "No picture yet. Check that the target is open and visible (not minimized)." + (game ? " If it is a game, it must run on the same GPU as GetUp: see Graphics adapter in Settings > Advanced." : "")
             Accessible.role: Accessible.StaticText
             Accessible.name: "Capture status: " + text
             Timer {

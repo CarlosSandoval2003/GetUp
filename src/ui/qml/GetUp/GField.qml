@@ -9,6 +9,8 @@ Item {
     id: root
     property string label: ""
     property string unit: ""
+    property string spokenName: caption.text // for a screen reader, when two fields of a page share their label
+    property real labelWidth: 0 // more than 0: the label stands at the left of the field, this wide
     property var value: ""
     property bool numeric: false
     property bool secret: false // masks the entry (stream keys); the field never shows the stored value
@@ -20,7 +22,7 @@ Item {
     signal committed(var value)
     signal finished() // the entry ended: committed, unchanged, or abandoned with Escape
 
-    implicitHeight: caption.implicitHeight + Theme.space1 + Theme.controlHeight + (error !== "" ? problem.implicitHeight + Theme.space1 : 0)
+    implicitHeight: field.y + Theme.controlHeight + (error !== "" ? problem.implicitHeight + Theme.space1 : 0)
     implicitWidth: 120
     opacity: enabled ? 1.0 : 0.6
 
@@ -61,15 +63,18 @@ Item {
         id: caption
         text: root.label + (root.unit !== "" ? " (" + root.unit + ")" : "")
         color: Theme.textSecondary
-        font.pixelSize: Theme.fontCaption
+        font.pixelSize: root.labelWidth > 0 ? Theme.fontControl : Theme.fontCaption
         elide: Text.ElideRight
-        width: parent.width
+        width: root.labelWidth > 0 ? root.labelWidth : parent.width
+        height: root.labelWidth > 0 ? Theme.controlHeight : implicitHeight
+        horizontalAlignment: root.labelWidth > 0 ? Text.AlignRight : Text.AlignLeft
+        verticalAlignment: Text.AlignVCenter
     }
     TextField {
         id: field
-        anchors.top: caption.bottom
-        anchors.topMargin: Theme.space1
-        width: parent.width
+        x: root.labelWidth > 0 ? root.labelWidth + Theme.space3 : 0
+        y: root.labelWidth > 0 ? 0 : caption.implicitHeight + Theme.space1
+        width: parent.width - x
         height: Theme.controlHeight
         text: root.format(root.value)
         color: Theme.textPrimary
@@ -97,7 +102,7 @@ Item {
         Keys.onDownPressed: (e) => { if (root.numeric) root.step(-1, e.modifiers & Qt.ShiftModifier); else e.accepted = false }
         Keys.onEscapePressed: { root.revert(); field.focus = false; root.finished() }
         Accessible.role: Accessible.EditableText
-        Accessible.name: caption.text
+        Accessible.name: root.spokenName
         Accessible.description: root.error
     }
     Text {
@@ -105,7 +110,8 @@ Item {
         visible: root.error !== ""
         anchors.top: field.bottom
         anchors.topMargin: Theme.space1
-        width: parent.width
+        x: field.x
+        width: field.width
         wrapMode: Text.WordWrap
         text: root.error
         color: Theme.danger

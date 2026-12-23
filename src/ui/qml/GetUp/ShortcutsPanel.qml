@@ -3,7 +3,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import GetUp
 
-// Global shortcuts: the keys of each command, set by pressing them. A refusal or a note stays under its own command.
+// Global hotkeys: the keys of each command, set by pressing them. A refusal or a note stays under its own command.
 ColumnLayout {
     id: root
     property var studio: null
@@ -13,7 +13,7 @@ ColumnLayout {
 
     GCheck {
         Layout.fillWidth: true
-        text: "Use global shortcuts"
+        text: "Use global hotkeys"
         enabled: root.actions.length > 0
         checked: root.hk.enabled
         onToggled: root.studio.setHotkeysEnabled(checked)
@@ -28,6 +28,7 @@ ColumnLayout {
     ListView {
         id: list
         objectName: "hotkeyList"
+        readonly property real labelWidth: Math.min(260, width * 0.45) // scene names can be long
         Layout.fillWidth: true
         Layout.fillHeight: true
         clip: true
@@ -59,17 +60,19 @@ ColumnLayout {
                 Accessible.role: Accessible.Heading
                 Accessible.name: text
             }
-            Text {
-                Layout.fillWidth: true
-                text: row.action.label
-                elide: Text.ElideRight
-                color: Theme.textSecondary
-                font.pixelSize: Theme.fontCaption
-                Accessible.ignored: true // part of the button's name
-            }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.space1
+                Text {
+                    Layout.preferredWidth: list.labelWidth
+                    Layout.rightMargin: Theme.space2
+                    horizontalAlignment: Text.AlignRight
+                    text: row.action.label
+                    elide: Text.ElideRight
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontControl
+                    Accessible.ignored: true // part of the button's name
+                }
                 GButton {
                     id: keysButton
                     objectName: "hotkeyKeys"
@@ -94,6 +97,7 @@ ColumnLayout {
                 id: hint
                 visible: text !== ""
                 Layout.fillWidth: true
+                Layout.leftMargin: list.labelWidth + Theme.space3
                 wrapMode: Text.WordWrap
                 color: row.capturing ? Theme.textSecondary : Theme.warning
                 font.pixelSize: Theme.fontCaption
