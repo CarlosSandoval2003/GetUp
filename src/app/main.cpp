@@ -126,6 +126,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		return studio.engineError().contains("Direct3D 11") ? 77 : 1;
 	}
 	auto *closeDialog = win->findChild<QQuickWindow *>("closeDialog");
+	check(!GetConsoleWindow(), "GetUp opens without a console window");
 	check(studio.scenes().size() == 1, "default scene exists");
 	{ // P03-08: an empty scene says so where its picture will be, and its buttons lead to the source lists
 		auto *host = win->findChild<QQuickItem *>("previewHost"), *picker = win->findChild<QQuickItem *>("picker");

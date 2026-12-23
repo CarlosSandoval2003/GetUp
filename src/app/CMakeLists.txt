@@ -1,4 +1,5 @@
-qt_add_executable(GetUp main.cpp StudioController.cpp StudioPersistence.cpp StudioPreviewEdit.cpp StudioHotkeys.cpp GlobalHotkeys.cpp GlobalHotkeys.h Projector.cpp Projector.h StudioController.h)
+# WIN32: no console window; closing that window would end GetUp in the middle of a recording.
+qt_add_executable(GetUp WIN32 main.cpp StudioController.cpp StudioPersistence.cpp StudioPreviewEdit.cpp StudioHotkeys.cpp GlobalHotkeys.cpp GlobalHotkeys.h Projector.cpp Projector.h StudioController.h)
 target_link_libraries(GetUp PRIVATE Qt6::Quick Qt6::QuickControls2 getup_ui getup_uiplugin getup_obs getup_storage getup_warnings)
 
 # obs.dll must sit next to the exe, so the app runs from the staged runtime root (like the probe and tests).
@@ -8,7 +9,7 @@ add_custom_command(
   COMMAND ${CMAKE_COMMAND} -E make_directory "${GETUP_STAGE_DIR}/bin/64bit"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:GetUp> "${GETUP_STAGE_DIR}/bin/64bit/"
 )
-set(_app_env "PATH=path_list_prepend:${GETUP_QT_ROOT}/bin")
+set(_app_env "PATH=path_list_prepend:${GETUP_QT_ROOT}/bin" "QT_FORCE_STDERR_LOGGING=set:1") # without a console Qt would log to the debugger only
 
 # Smoke test: software scene graph + offscreen platform so it runs without a display or GPU. No engine.
 add_test(NAME app_shell_smoke COMMAND "${GETUP_STAGE_DIR}/bin/64bit/GetUp.exe" --smoke WORKING_DIRECTORY "${GETUP_STAGE_DIR}/bin/64bit")

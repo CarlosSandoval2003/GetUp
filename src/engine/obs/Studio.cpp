@@ -231,12 +231,12 @@ Result<Id> Studio::createSource(const std::string &typeId, const std::string &na
 		return R{std::nullopt, {"config_invalid", "A source needs a name.", {}}};
 	if (!obs_source_get_display_name(typeId.c_str()) || obs_source_type_is_scene(typeId.c_str()))
 		return R{std::nullopt, {"source_unsupported", "Source type '" + typeId + "' is not registered in this build.", {}}};
-	DataRef settings;
-	if (!settingsJson.empty()) {
-		settings.reset(obs_data_create_from_json(settingsJson.c_str()));
-		if (!settings)
-			return R{std::nullopt, {"config_invalid", "Source settings are not valid JSON.", {}}};
-	}
+	DataRef settings(settingsJson.empty() ? obs_data_create() : obs_data_create_from_json(settingsJson.c_str()));
+	if (!settings)
+		return R{std::nullopt, {"config_invalid", "Source settings are not valid JSON.", {}}};
+	// The module's "Automatic" is BitBlt for every program it does not know, and games and emulators freeze in it (measured).
+	if (typeId == "window_capture" && !obs_data_has_user_value(settings.get(), "method"))
+		obs_data_set_int(settings.get(), "method", 2); // METHOD_WGC, Windows Graphics Capture
 	SourceRef src(obs_source_create_private(typeId.c_str(), name.c_str(), settings.get()));
 	if (!src)
 		return R{std::nullopt, {"source_failed", "libobs could not create the source '" + typeId + "'.", {}}};

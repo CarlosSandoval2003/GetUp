@@ -414,6 +414,16 @@ int main()
 				auto cap = ps.createSource("window_capture", "No such window"); // never has a picture
 				auto item = cap ? ps.addItem(*y.value, *cap.value) : Result<Id>{};
 				CHECK(x && y, "prepare fixtures");
+				if (cap) {
+					auto method = [&](const Id &src) {
+						if (auto props = describeProperties(ps, src))
+							for (const PropertyDesc &p : *props.value)
+								if (p.name == "method") return p.value;
+						return std::string();
+					};
+					auto chosen = ps.createSource("window_capture", "Method chosen", R"({"method":1})");
+					CHECK(method(*cap.value) == "2" && chosen && method(*chosen.value) == "1", "a window is captured with WGC unless the user chose another method: %s", method(*cap.value).c_str());
+				}
 				CHECK_OK(ps.setProgramScene(*x.value));
 				CHECK(ps.prepareScene("bogus").error.code == "not_found" && ps.preparedScene().empty() && ps.preparedReady(), "unknown scene refused");
 				if (item) {
