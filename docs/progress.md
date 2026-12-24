@@ -3,7 +3,7 @@
 Current branch / commit: `main`; remote `origin` (GitHub) exists, pushing is the owner's decision
 Plan version: PLAN.md 1.0 / DESIGN.md 1.0
 Dependency pins: OBS Studio tag `33.0.3` = `f2aa9ce69caa7239ef26660b5889de4f53d9880e` (submodule `third_party/obs-studio`, recursive submodules checked out). Qt / obs-deps / MSVC / SDK: see "Toolchain findings"; `dependencies/lock.json` NOT written yet (no fabricated hashes).
-Current phase / gate: (2026-12-23: P04-01 to P04-05 done, G04 met on this machine with loopback servers, see "P04 review and G04"; G03 waits for the owner's own session) (2026-12-22: P02 leftovers closed except the owner-attended game tests; OBS parity program: E1 recording, E2 audio, E3 streaming, E4 persistence and E5 scene/preview editing and E6 filters/transitions/Studio Mode and E7 replay buffer/projectors and E8 source UIs/output formats/multitrack/virtual camera done, partial; next Tier 3) P01 done (G01 passed). P02 IN PROGRESS, G02 NOT passed (report `docs/test-reports/2026-12-21-P02.md`)
+Current phase / gate: (2026-12-23: P05 started, P05-01 and P05-02 done in the engine, see "P05-01 and P05-02"; the window still has one destination) (2026-12-23: P04-01 to P04-05 done, G04 met on this machine with loopback servers, see "P04 review and G04"; G03 waits for the owner's own session) (2026-12-22: P02 leftovers closed except the owner-attended game tests; OBS parity program: E1 recording, E2 audio, E3 streaming, E4 persistence and E5 scene/preview editing and E6 filters/transitions/Studio Mode and E7 replay buffer/projectors and E8 source UIs/output formats/multitrack/virtual camera done, partial; next Tier 3) P01 done (G01 passed). P02 IN PROGRESS, G02 NOT passed (report `docs/test-reports/2026-12-21-P02.md`)
 Environment (2026-12-21): Windows 11 Home 10.0.26300 x64 · i7-11800H, 31.8 GB RAM · Intel UHD + NVIDIA RTX 3050 Ti Laptop (driver 32.0.16.1062, hybrid GPU) · C: 25 GB free
 
 | Task | Status | Evidence | Next action |
@@ -41,6 +41,8 @@ Environment (2026-12-21): Windows 11 Home 10.0.26300 x64 · i7-11800H, 31.8 GB R
 | P04-03 | PASS (dev machine, loopback) | See "P04-03" below | P04-04 |
 | P04-04 | PASS (dev machine, loopback) | See "P04-04" below | - |
 | P04-05 | PASS (dev machine, loopback) | See "P04 review and G04" below | G04 evaluated; next P05 (several destinations), with the owner's go-ahead |
+| P05-01 | PASS (engine, dev machine) | See "P05-01 and P05-02" below | - |
+| P05-02 | PASS (dev machine, loopback; x264, NVENC and QSV) | See "P05-01 and P05-02" below | P05-03: several destinations in `StudioController` and in the window, start and stop each or all, failures apart, 30 min soak |
 | P07-04 | PARTIAL (dev machine; settings reorganized, search not built) | See "P07-04" below | Owner tries the new Settings; then the rest of DESIGN 6.3 (search) |
 | P07-01 | PARTIAL (dev machine) | See "P07-01" below. Tokens (dark, light, two high-contrast columns), appearance preferences, own glyphs, control states, glass on popups with opaque fallback; ctest `theme_contrast` + selftest block | Refraction and elevation shadows, app icon, glass intensity / density / text scale, DPI and screen-reader pass. G07 not evaluated |
 | G02 | NOT PASSED (adapter-switch game test left) | Capture matrix `docs/test-reports/2026-12-21-P02-capture-matrix*.json`: PASS color/image/text/media/display/window; video_device PASS after the owner authorized it; real-content check PASS for full screen, Opera window and camera (`verify-capture.py`); game PASS on adapter 0 (PES 2013, real content) but FAIL on adapter 1 (mixed GPU). 2026-12-22: the GPU guidance and adapter setting now exist (see P02-06) | 2026-12-22 PES 2013 (adapter 0): alt-tab, borderless, minimize/restore and close/reopen PASS (see P02-06). Adapter switch + restart in the app: adapter 0 picture, adapter 1 none (see P02-06). Left: the matching case (game on the NVIDIA GPU via Windows graphics settings + GetUp on adapter 1), exclusive fullscreen if a game offers it. Then decide G02 |
@@ -253,3 +255,26 @@ Checked against the plan point by point. Most of it was built in E3 and E4; thes
 - Evidence: 46/46, 42 engine tests and the 4 that open GetUp (`out/logs/g04-ctest.log`). Four of the video encoders on this machine are not H.264, and all four are refused for Twitch.
 - Not claimed: delivery to a public platform (P06). UNVERIFIED: hardware encoders, a real capture of the Settings window while the key is shown (only what Windows reports was checked), real packet loss.
 - Found on the way, not fixed: Qt prints "Binding loop detected" for the empty-preview text in `Main.qml` during the self-test. This work did not touch that text, and nothing wrong was seen in the screenshots.
+
+## P05-01 and P05-02 (2026-12-23; `ponytail` active)
+Several `Streamer` objects can be live at once, and those with the same quality share one encoder. The window does not offer it yet (P05-03).
+- **The pool is libobs.** It already lists the encoders, counts their references and destroys each one with its last user, so `makeEncoders` looks there for one with the same type and exactly the same settings before creating it. Video and audio are looked up apart: another video bitrate still shares the sound. There is no list of our own that could go out of step. Nothing changes the settings of an encoder after it is created.
+- **Twitch could not share with anyone:** its preset adds `x264opts=scenecut=0` (keyframes at fixed times only) and the other services do not. Every stream without x264 options of its own now gets it. It only makes the 2 s keyframes strict. A service with other demands or a lower limit (Facebook, Twitter) still gets its own encoder.
+- **Fault of the upstream design, avoided:** `rtmp_output` prepares the encoders, connects, and only then joins them. If the last stream using them ended in between, libobs shut them down and the new stream was "live" sending nothing, and it did not stop properly either. Now each `Streamer` also starts libobs' `null_output` on its encoders, which holds them from `start()` to the end. Checked by removing it: the test then fails with 0 KB sent in 4 s (`out/logs/p0502-without-keep.log`).
+- Side effect of that: the encoder works from the moment of Go live, also while connecting, so the picture starts with the next keyframe, up to 2 s after the server accepts. The same after a reconnection.
+- Recordings and replays do not share: pausing a recording pauses its encoder, which would freeze the streams. P05-05 decides about them.
+- New ctest `stream_multi` (about 45 s): four sessions to ffmpeg receivers on loopback. B joins A, leaves and comes back; A, which created the encoder, leaves first; C is still connecting when B leaves. Every receiver got H.264 1920x1080 at 60 fps and AAC that decode without errors, with the tone intact. After the last one no encoder is left in libobs and no engine memory after shutdown.
+
+| 4 s with two streams | Encoders | Frames encoded per second | CPU of the process | Same packets at both receivers |
+|---|---|---|---|---|
+| x264, same quality | 1 | 60 | 1.05 cores | 187 of 187 |
+| x264, 6000 and 3000 kbps | 2 | 120 | 2.33 cores | none |
+| NVENC, same quality | 1 | 60 | 0.43 cores | 305 of 305 |
+| NVENC, 6000 and 3000 kbps | 2 | 120 | 0.46 cores | none |
+| QSV, same quality | 1 | 60 | 0.52 cores | 305 of 305 |
+| QSV, 6000 and 3000 kbps | 2 | 120 | 1.11 cores | none |
+
+- One run each. The NVENC and QSV runs were made at the same time as each other and as a build, so their CPU figures are only a guide. This is not a comparison with OBS.
+- `studio_tests` checks the rule without a network for every H.264 encoder of this machine: Twitch, YouTube and a custom server share; another bitrate does not; recordings never do.
+- Evidence: 47/47 in one run (`out/logs/p0502-ctest.log`, three tests at a time where allowed), build without compiler warnings, `out/logs/p0502-multi.log`, `p0502-obs_nvenc_h264_tex.log`, `p0502-obs_qsv11_v2.log`.
+- UNVERIFIED: AMD encoders, real services, load on the GPU, more than two destinations sending at the same moment, one destination failing while the others go on (P05-03).

@@ -63,7 +63,8 @@ struct StreamInfo {
 
 // Sends the program channel to one RTMP(S) server through libobs' own rtmp_output. Same threading contract as
 // Recorder: start/stop never block, libobs signals only set atomics, the owner thread reaps in info().
-// shortcut: owns its encoders (a recording at the same time encodes twice); sharing them waits for the multi-destination work.
+// One Streamer per destination. Streams with the same quality share their encoders (makeEncoders); the connections are independent.
+// shortcut: a recording at the same time encodes again; sharing with it waits for P05-05.
 class Streamer {
 public:
 	explicit Streamer(ObsRuntime &runtime);
@@ -101,6 +102,7 @@ private:
 	EncoderRef venc_, aenc_;
 	ServiceRef service_;
 	OutputRef output_;
+	OutputRef keep_; // goes nowhere: holds the encoders on from start() to the end, see start()
 	std::thread stopper_; // libobs' stop joins the connect thread, so it must not run on the UI thread
 	StreamInfo last_;
 	int64_t rateMs_ = 0;

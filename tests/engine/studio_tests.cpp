@@ -886,6 +886,37 @@ int main()
 		std::printf("  video encoders that Twitch does not take: %d\n", others);
 		CHECK(st.info().state == StreamState::Idle && st.info().lastError.empty(), "idle after refused starts");
 
+		// Streams with the same quality share their encoders, whatever the service; recordings never do.
+		{
+			struct Pair { EncoderRef video, audio; };
+			auto encoders = [&](const char *preset, int kbps, int audioKbps, const char *encoder) {
+				DataRef s(obs_data_create());
+				obs_data_set_string(s.get(), "service", preset);
+				ServiceRef service(obs_service_create_private(*preset ? "rtmp_common" : "rtmp_custom", "share test", s.get()));
+				Pair p;
+				CHECK_OK(makeEncoders(encoder, "ffmpeg_aac", kbps, audioKbps, "share test", service.get(), p.video, p.audio));
+				return p;
+			};
+			for (const EncoderOption &e : listEncoders(true)) {
+				if (std::string(obs_get_encoder_codec(e.id.c_str())) != "h264")
+					continue;
+				const Pair onTwitch = encoders("Twitch", 6000, 160, e.id.c_str()), onYouTube = encoders("YouTube - RTMPS", 6000, 160, e.id.c_str()), own = encoders("", 6000, 160, e.id.c_str());
+				CHECK(onTwitch.video && onTwitch.video.get() == onYouTube.video.get() && onTwitch.video.get() == own.video.get() && onTwitch.audio.get() == onYouTube.audio.get() && onTwitch.audio.get() == own.audio.get(),
+				      "Twitch, YouTube and a custom server share %s", e.id.c_str());
+				const Pair slow = encoders("", 3000, 160, e.id.c_str());
+				CHECK(slow.video.get() != onTwitch.video.get() && slow.audio.get() == onTwitch.audio.get(), "another video bitrate: own video encoder, same sound (%s)", e.id.c_str());
+			}
+			const Pair a = encoders("Twitch", 8000, 192, "obs_x264"), b = encoders("YouTube - RTMPS", 8000, 192, "obs_x264"); // Twitch takes 6000, YouTube 160 of audio
+			CHECK(a.video.get() != b.video.get() && a.audio.get() != b.audio.get(), "the limits of a service change only its own encoders");
+			Pair r1, r2;
+			CHECK_OK(makeEncoders("obs_x264", "ffmpeg_aac", 6000, 160, "share test", nullptr, r1.video, r1.audio));
+			CHECK_OK(makeEncoders("obs_x264", "ffmpeg_aac", 6000, 160, "share test", nullptr, r2.video, r2.audio));
+			CHECK(r1.video.get() != r2.video.get() && r1.audio.get() != r2.audio.get(), "recordings do not share");
+		}
+		int left = 0;
+		obs_enum_encoders([](void *n, obs_encoder_t *) { ++*static_cast<int *>(n); return true; }, &left);
+		CHECK(left == 0, "an encoder goes with its last user (%d left)", left);
+
 		// A closed loopback port: the connection is refused, the session ends by itself with an actionable message, nothing leaks the key.
 		c.reconnectRetries = 0;
 		CHECK_OK(st.start(c));

@@ -5,6 +5,8 @@
 #include "Studio.h"
 #include "TestSources.h"
 
+#include <obs.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -55,7 +57,137 @@ bool trustOnly(const std::string &derFile)
 	*slot = reinterpret_cast<void *>(&testRootStore);
 	return VirtualProtect(slot, sizeof *slot, old, &old);
 }
+
+// The pattern and the tone on air.
+struct TestProgram {
+	Studio studio;
+	AudioMixer mixer;
+	bool ok = false;
+	explicit TestProgram(ObsRuntime &engine) : studio(engine), mixer(engine)
+	{
+		auto scene = studio.createScene("Stream probe");
+		auto pat = studio.createSource(kTestPatternId, "Pattern");
+		ok = scene && pat && studio.addItem(*scene.value, *pat.value) && studio.setProgramScene(*scene.value).ok() &&
+		     mixer.addStrip({"tone", "Test tone", kTestToneId, 1}).ok() && mixer.setDevice("tone", "on").ok();
+		if (!ok)
+			std::fprintf(stderr, "stream probe: could not put the test picture and tone on air\n");
+	}
+};
+
+struct EncoderLoad {
+	int video = 0, audio = 0;
+	uint32_t frames = 0; // encoded by all the video encoders since each one was created
+};
+EncoderLoad encoderLoad() // what libobs really holds, not what GetUp believes
+{
+	EncoderLoad l;
+	obs_enum_encoders([](void *p, obs_encoder_t *e) {
+		auto &l = *static_cast<EncoderLoad *>(p);
+		if (obs_encoder_get_type(e) == OBS_ENCODER_VIDEO)
+			++l.video, l.frames += obs_encoder_get_encoded_frames(e);
+		else
+			++l.audio;
+		return true;
+	}, &l);
+	return l;
+}
+
+double processCpuSeconds()
+{
+	FILETIME created, exited, kernel, user;
+	GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+	auto s = [](FILETIME t) { return ((uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime) / 1e7; };
+	return s(kernel) + s(user);
+}
 } // namespace
+
+int runMultiStreamProbe(ObsRuntime &engine, const std::vector<std::string> &servers, const std::string &key, int secondKbps, const std::string &videoEncoder)
+{
+	int failures = 0;
+	auto check = [&](bool ok, const char *what, const std::string &detail = {}) {
+		std::printf("%s %s %s\n", ok ? "PASS" : "FAIL", what, detail.c_str());
+		std::fflush(stdout);
+		failures += !ok;
+	};
+	auto pause = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+	TestProgram program(engine);
+	if (!program.ok)
+		return 2;
+	{
+		Streamer a(engine), b(engine), c(engine);
+		auto start = [&](Streamer &s, size_t server) {
+			StreamConfig cfg;
+			cfg.server = servers[server];
+			cfg.key = key;
+			cfg.reconnectRetries = 0;
+			if (!videoEncoder.empty())
+				cfg.videoEncoderId = videoEncoder;
+			if (server > 0)
+				cfg.videoBitrateKbps = secondKbps;
+			const Status st = s.start(cfg);
+			check(st.ok(), ("stream to server " + std::to_string(server + 1) + " starts").c_str(), st.error.message);
+		};
+		auto wait = [&](Streamer &s, StreamState want, const char *what) {
+			const auto end = Clock::now() + std::chrono::seconds(15);
+			while (s.info().state != want && Clock::now() < end)
+				pause(20);
+			check(s.info().state == want && s.info().lastError.empty(), what, s.info().lastError);
+		};
+		auto sends = [&](Streamer &s, const char *what) { // counted at the connection
+			const StreamInfo x = s.info();
+			pause(4000); // a stream that joins waits for the next keyframe, up to 2 s
+			const StreamInfo y = s.info();
+			check(y.state == StreamState::Live && y.bytes > x.bytes + 300000 && y.droppedFrames == 0, what, std::to_string((y.bytes - x.bytes) / 1024) + " KB in 4 s");
+		};
+
+		start(a, 0);
+		wait(a, StreamState::Live, "A is live");
+		pause(2000);
+		start(b, 1);
+		wait(b, StreamState::Live, "B joins while A is live");
+		pause(1000);
+		const EncoderLoad l0 = encoderLoad();
+		const double cpu0 = processCpuSeconds();
+		const auto t0 = Clock::now();
+		pause(4000);
+		const EncoderLoad l1 = encoderLoad();
+		const double sec = std::chrono::duration<double>(Clock::now() - t0).count(), cpu = (processCpuSeconds() - cpu0) / sec;
+		const double fps = (l1.frames - l0.frames) / sec;
+		const int want = secondKbps == StreamConfig{}.videoBitrateKbps ? 1 : 2;
+		std::printf("load %d %d %.1f %.2f\n", l1.video, l1.audio, fps, cpu); // read by verify-stream.py
+		check(l1.video == want && l1.audio == 1, "encoders at work", std::to_string(l1.video) + " video, " + std::to_string(l1.audio) + " audio");
+		check(fps > 58.0 * want && fps < 62.0 * want, "frames encoded per second by all of them", std::to_string(fps));
+
+		if (servers.size() >= 4) {
+			b.stop();
+			wait(b, StreamState::Idle, "B leaves");
+			sends(a, "A goes on");
+			start(b, 2);
+			wait(b, StreamState::Live, "B comes back");
+			a.stop();
+			wait(a, StreamState::Idle, "A, which created the encoders, leaves");
+			sends(b, "B goes on");
+			start(c, 3);
+			pause(1000);
+			check(c.info().state == StreamState::Connecting, "C is still connecting");
+			b.stop();
+			wait(b, StreamState::Idle, "B leaves before C is connected");
+			check(c.info().state == StreamState::Connecting, "and C still is");
+			wait(c, StreamState::Live, "C is live");
+			pause(1000);
+			sends(c, "C sends, although nobody else held the encoders");
+			c.stop();
+			wait(c, StreamState::Idle, "C leaves");
+		}
+		for (Streamer *s : {&a, &b})
+			s->stop();
+		wait(a, StreamState::Idle, "A has ended");
+		wait(b, StreamState::Idle, "B has ended");
+		const EncoderLoad end = encoderLoad();
+		check(end.video == 0 && end.audio == 0, "no encoder is left", std::to_string(end.video + end.audio));
+	}
+	return failures ? 2 : 0;
+}
 
 int runStreamProbe(ObsRuntime &engine, const StreamProbeOptions &opt)
 {
@@ -69,18 +201,9 @@ int runStreamProbe(ObsRuntime &engine, const StreamProbeOptions &opt)
 		std::printf("%s %s %s\n", ok ? "PASS" : "FAIL", what, detail.c_str());
 		failures += !ok;
 	};
-	Studio studio(engine);
-	auto scene = studio.createScene("Stream probe");
-	auto pat = studio.createSource(kTestPatternId, "Pattern");
-	if (!scene || !pat || !studio.addItem(*scene.value, *pat.value) || !studio.setProgramScene(*scene.value).ok()) {
-		std::fprintf(stderr, "stream probe: could not put a scene on air\n");
+	TestProgram program(engine);
+	if (!program.ok)
 		return 2;
-	}
-	AudioMixer mixer(engine);
-	if (!mixer.addStrip({"tone", "Test tone", kTestToneId, 1}).ok() || !mixer.setDevice("tone", "on").ok()) {
-		std::fprintf(stderr, "stream probe: could not start the tone\n");
-		return 2;
-	}
 	Streamer streamer(engine);
 	StreamConfig cfg;
 	cfg.server = opt.server;

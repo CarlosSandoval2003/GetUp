@@ -230,7 +230,8 @@ void Streamer::reap()
 	}
 	if (stopper_.joinable())
 		stopper_.join();
-	output_.reset(); // output first: it references the service and the encoders
+	output_.reset(); // outputs first: they reference the service and the encoders
+	keep_.reset();
 	service_.reset();
 	venc_.reset();
 	aenc_.reset();
@@ -298,8 +299,13 @@ Status Streamer::start(const StreamConfig &cfg)
 		return st;
 	}
 	output_.reset(obs_output_create("rtmp_output", "getup stream", nullptr, nullptr));
-	if (!output_) {
-		reap();
+	keep_.reset(obs_output_create("null_output", "getup stream encoders", nullptr, nullptr));
+	if (!output_ || !keep_) {
+		keep_.reset();
+		output_.reset();
+		service_.reset();
+		venc_.reset();
+		aenc_.reset();
 		return err("output_unsupported", "The rtmp_output output is not available (is obs-outputs loaded?).");
 	}
 	obs_output_set_video_encoder(output_.get(), venc_.get());
@@ -318,8 +324,13 @@ Status Streamer::start(const StreamConfig &cfg)
 	signal_handler_connect(sh, "stop", onStop, shared_.get());
 	signal_handler_connect(sh, "reconnect", onReconnect, shared_.get());
 	signal_handler_connect(sh, "reconnect_success", onReconnected, shared_.get());
-	if (!obs_output_start(output_.get())) {
-		const char *le = obs_output_get_last_error(output_.get());
+	// rtmp_output prepares the encoders, connects, and only then joins them. If the last stream using them ended in between, libobs would
+	// shut them down and this one would be live without sending anything. keep_ joins them at once.
+	obs_output_set_video_encoder(keep_.get(), venc_.get());
+	obs_output_set_audio_encoder(keep_.get(), aenc_.get(), 0);
+	const bool kept = obs_output_start(keep_.get());
+	if (!kept || !obs_output_start(output_.get())) {
+		const char *le = obs_output_get_last_error(kept ? output_.get() : keep_.get());
 		std::string why = le && *le ? le : "The output failed to start.";
 		last_.lastError = getup::redactSecrets(why);
 		reap();

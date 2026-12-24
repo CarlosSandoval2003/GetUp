@@ -35,6 +35,25 @@ std::string describeStop(int code)
 	}
 }
 
+// The encoder that another stream already uses with exactly this name, type and settings, or null. libobs is the pool: it lists the
+// encoders, counts their references and destroys each one with its last user.
+EncoderRef findEncoder(const std::string &name, const std::string &id, obs_data_t *settings)
+{
+	struct Search {
+		const std::string &name, &id;
+		std::string settings;
+		obs_encoder_t *found = nullptr;
+	} search{name, id, obs_data_get_json(settings)};
+	obs_enum_encoders([](void *p, obs_encoder_t *e) {
+		auto &s = *static_cast<Search *>(p);
+		DataRef theirs(obs_encoder_get_settings(e));
+		if (s.name == obs_encoder_get_name(e) && s.id == obs_encoder_get_id(e) && s.settings == obs_data_get_json(theirs.get()))
+			s.found = obs_encoder_get_ref(e);
+		return !s.found;
+	}, &search);
+	return EncoderRef(search.found);
+}
+
 } // namespace
 
 const std::vector<ContainerSpec> &containers()
@@ -91,18 +110,29 @@ Status makeEncoders(const std::string &videoId, const std::string &audioId, int 
 	if (!as)
 		as.reset(obs_data_create());
 	obs_data_set_int(as.get(), "bitrate", audioKbps);
-	if (service)
+	const std::string vname = std::string(name) + " video", aname = std::string(name) + " audio " + std::to_string(audioMixer + 1);
+	if (service) {
 		obs_service_apply_encoder_settings(service, vs.get(), as.get());
-	const std::string vname = std::string(name) + " video", aname = std::string(name) + " audio";
-	video.reset(obs_video_encoder_create(videoId.c_str(), vname.c_str(), vs.get(), nullptr));
-	audio.reset(obs_audio_encoder_create(audioId.c_str(), aname.c_str(), as.get(), audioMixer, nullptr));
+		// Twitch asks x264 for keyframes at fixed times only. That suits every service, and without it Twitch could not share with the rest.
+		if (!*obs_data_get_string(vs.get(), "x264opts"))
+			obs_data_set_string(vs.get(), "x264opts", "scenecut=0");
+		video = findEncoder(vname, videoId, vs.get());
+		audio = findEncoder(aname, audioId, as.get());
+	}
+	const bool newVideo = !video, newAudio = !audio;
+	if (newVideo)
+		video.reset(obs_video_encoder_create(videoId.c_str(), vname.c_str(), vs.get(), nullptr));
+	if (newAudio)
+		audio.reset(obs_audio_encoder_create(audioId.c_str(), aname.c_str(), as.get(), audioMixer, nullptr));
 	if (!video || !audio) {
 		video.reset();
 		audio.reset();
 		return bad("encoder_failed", "Could not create the encoders.");
 	}
-	obs_encoder_set_video(video.get(), obs_get_video());
-	obs_encoder_set_audio(audio.get(), obs_get_audio());
+	if (newVideo)
+		obs_encoder_set_video(video.get(), obs_get_video());
+	if (newAudio)
+		obs_encoder_set_audio(audio.get(), obs_get_audio());
 	return {};
 }
 

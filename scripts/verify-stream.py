@@ -1,12 +1,15 @@
 """E3 streaming evidence: run `getup_engine_probe --stream` against a loopback RTMP receiver and check what arrived.
 
 The receiver is ffmpeg itself in RTMP listen mode, or MediaMTX in the server and faults scenarios, bound to 127.0.0.1 only (nothing is downloaded, nothing leaves the machine but one DNS query for a reserved name in faults).
-usage: python -I scripts/verify-stream.py <ffmpeg-bin-dir> <getup_engine_probe.exe> --scenario basic|reconnect|delay|app|server|faults [--app GetUp.exe] [--mediamtx mediamtx.exe] [--json out.json]   (needs numpy)
+usage: python -I scripts/verify-stream.py <ffmpeg-bin-dir> <getup_engine_probe.exe> --scenario basic|reconnect|delay|multi|app|server|faults [--app GetUp.exe] [--mediamtx mediamtx.exe] [--json out.json]   (needs numpy)
 
 basic:     8 s stream; the received file must be H.264 + AAC, decode without errors, 60 fps, ~2 s keyframes, a 440 Hz tone,
            the key must not appear in the probe's output or report.
 reconnect: the receiver is killed mid-stream and a second one starts on the same port; libobs must reconnect by itself and the
            second receiver must get decodable audio and video.
+multi:     P05-02, several receivers at once. Streams with the same quality must share one encoder (counted in libobs, in frames per
+           second, in CPU and by comparing the packets that arrive); with another bitrate they must not. Streams join and leave in
+           every order, one of them while another is still connecting, and every receiver must get decodable audio and video.
 app:       the real GetUp window (--selftest --stream-to) goes live through the controller, then the same file checks.
 delay:     the same stream with a 4 s delay reaches the receiver at least 3 s later than without delay.
 server:    P04-03, a real RTMP server (the pinned MediaMTX) over RTMP and over RTMPS: a viewer joins in the middle and gets the same
@@ -242,6 +245,7 @@ class Link:
         self.target = target  # None: accepts and says nothing
         self.rate = None      # bytes/s towards the server; 0: reads nothing
         self.refuse = False   # hangs up on every call
+        self.hold = 0         # seconds until it answers a call
         self.calls, self.socks = [], []
         self.listener = socket.socket()
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)  # so that a slow link is felt at once
@@ -258,6 +262,7 @@ class Link:
                 a.close()
                 continue
             self.socks.append(a)
+            time.sleep(self.hold)
             if self.target:
                 b = socket.create_connection(("127.0.0.1", self.target))
                 self.socks.append(b)
@@ -360,6 +365,49 @@ def run_faults(exe):
         proc.wait()
 
 
+def packets(path):
+    """The compressed video packets that arrived, as hashes: equal ones were encoded once."""
+    text = run(ffprobe, "-v", "error", "-select_streams", "v:0", "-show_data_hash", "md5", "-show_entries", "packet=data_hash", "-of", "csv=p=0", str(path)).decode()
+    return {l.strip().strip(",") for l in text.splitlines() if l.strip()}
+
+
+def run_multi(encoder=()):
+    def session(tag, names, *extra):
+        outs, ports = [work / f"{tag}-{n}.mkv" for n in names], [free_port() for _ in names]
+        rxs = [receiver(p, o) for p, o in zip(ports, outs)]
+        time.sleep(1.5)
+        urls = [f"rtmp://127.0.0.1:{p}/live" for p in ports]
+        if len(names) == 4:
+            late = Link(ports[3])
+            late.hold = 4
+            urls[3] = late.url
+        pr = subprocess.run([str(probe), "--streams", ",".join(urls), "--key", KEY, *extra, *encoder], capture_output=True, text=True, timeout=120)
+        if pr.returncode == 77:
+            sys.exit(77)
+        for rx in rxs:
+            finish(rx, 15)
+        print(pr.stdout, end="")
+        check(f"{tag}: probe passed", pr.returncode == 0, "; ".join(re.findall(r"^FAIL.*", pr.stdout, re.M)) or f"exit {pr.returncode}")
+        check(f"{tag}: the key is not in the probe's output", KEY not in pr.stdout + pr.stderr)
+        load = re.search(r"^load (\d+) (\d+) ([\d.]+) ([\d.]+)", pr.stdout, re.M)
+        return outs, float(load.group(4)) if load else 0
+
+    shared, cpu1 = session("shared", ("A", "B", "B2", "C"))
+    for out in shared:  # a stream that joins starts with the next keyframe, up to 2 s later
+        inspect(out, out.stem, 8.5 if out is shared[0] else 2.5)
+    a, b = packets(shared[0]), packets(shared[1])
+    check("shared: B got the very packets that A got", len(b) > 100 and len(b - a) <= 1, f"{len(b & a)} of {len(b)}")  # the first one carries an extra header
+    own, cpu2 = session("own", ("A", "B"), "--second-kbps", "3000")
+    for out in own:
+        inspect(out, out.stem, 2.5)
+    a, b = packets(own[0]), packets(own[1])
+    check("own: with another bitrate no packet is the same", len(b) > 100 and not a & b, f"{len(a & b)} of {len(b)}")
+    size = [json.loads(run(ffprobe, "-v", "error", "-show_format", "-of", "json", str(o)))["format"] for o in own]
+    rate = [float(s["bit_rate"]) / 1000 for s in size]
+    check("own: B gets its own bitrate", rate[1] < rate[0] * 0.7, [round(r) for r in rate])
+    check("one shared encoder costs less CPU than two", encoder or 0 < cpu1 < cpu2 * 0.85, f"{cpu1:.2f} and {cpu2:.2f} cores")
+
+
 try:
     if scenario == "basic":
         out, rep, _ = run_basic()
@@ -414,6 +462,8 @@ try:
         _, _, t4 = run_basic(14, 4, "delay4")
         check("delay: data reaches the receiver later with a 4 s delay", t0 is not None and t4 is not None and t4 - t0 >= 3.0,
               f"no delay {t0 and round(t0, 2)} s, delay {t4 and round(t4, 2)} s")
+    elif scenario == "multi":
+        run_multi(args[args.index("--video-encoder"):][:2] if "--video-encoder" in args else ())
     elif scenario == "server":
         run_server(str(Path(args[args.index("--mediamtx") + 1])))
     elif scenario == "faults":

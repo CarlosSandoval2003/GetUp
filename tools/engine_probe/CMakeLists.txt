@@ -86,7 +86,7 @@ if(GETUP_FFMPEG_DIR AND Python3_FOUND)
   set_tests_properties(audio_mixer_record PROPERTIES FIXTURES_SETUP audio_recorded SKIP_RETURN_CODE 77 TIMEOUT 90)
   set_tests_properties(audio_mixer_verify PROPERTIES FIXTURES_REQUIRED audio_recorded TIMEOUT 120)
   # E3: real RTMP to a loopback ffmpeg listener (scripts/verify-stream.py); no outside network is touched.
-  foreach(_sc basic reconnect delay)
+  foreach(_sc basic reconnect delay multi)
     add_test(NAME stream_${_sc} COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-stream.py" "${GETUP_FFMPEG_DIR}" "${_probe}" --scenario ${_sc})
     set_tests_properties(stream_${_sc} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180 RUN_SERIAL TRUE)
   endforeach()

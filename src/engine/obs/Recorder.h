@@ -43,7 +43,9 @@ struct RecorderConfig {
 };
 
 // Validates both encoder ids and creates a CBR video encoder (2 s keyframes) plus an audio encoder bound to the engine's
-// video/audio. `service` (optional) lets the streaming service adjust the settings first, as OBS does. Used by Recorder and Streamer.
+// video/audio. `service` (streams only) adjusts the settings first, as OBS does. Streams whose settings end up equal get the same encoder,
+// so the picture is encoded once for all of them; each caller holds a reference and never changes the encoder. Recordings and replays
+// get their own: pausing a shared one would pause the streams too.
 Status makeEncoders(const std::string &videoId, const std::string &audioId, int videoKbps, int audioKbps, const char *name,
 		    obs_service_t *service, EncoderRef &video, EncoderRef &audio, size_t audioMixer = 0);
 

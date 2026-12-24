@@ -2,6 +2,7 @@
 #include "ObsRuntime.h"
 
 #include <string>
+#include <vector>
 
 struct StreamProbeOptions {
 	std::string server, key;
@@ -19,3 +20,8 @@ struct StreamProbeOptions {
 // `seconds`, then stops. scripts/verify-stream.py runs the receiver (ffmpeg or MediaMTX, loopback only) and checks what arrived.
 // Returns 0 pass, 2 failure.
 int runStreamProbe(getup::obs::ObsRuntime &engine, const StreamProbeOptions &opt);
+
+// P05-02 evidence: the same picture to several servers at once. With two servers it measures how many encoders work and what they cost.
+// With four it goes on: B leaves, B comes back (server 3), A leaves, and B leaves while C (server 4, slow to answer) still connects.
+// secondKbps: video bitrate of every stream but the first; equal to the first one's (6000) they must share, otherwise they must not.
+int runMultiStreamProbe(getup::obs::ObsRuntime &engine, const std::vector<std::string> &servers, const std::string &key, int secondKbps, const std::string &videoEncoder);
