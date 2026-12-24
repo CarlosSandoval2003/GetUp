@@ -43,6 +43,8 @@ struct StreamProfileCheck {
 	std::string error, note;
 };
 StreamProfileCheck checkStreamProfile(const StreamConfig &cfg);
+// What start() would refuse before it connects: address, key, service, codecs, numbers. Starts nothing.
+Status checkStreamConfig(const StreamConfig &cfg);
 
 enum class StreamState { Idle, Connecting, Live, Reconnecting, Stopping };
 
@@ -92,6 +94,7 @@ private:
 	static void onStop(void *shared, calldata_t *);
 	static void onReconnect(void *shared, calldata_t *);
 	static void onReconnected(void *shared, calldata_t *);
+	Status begin(const StreamConfig &cfg);
 	void reap();
 	double uptime() const;
 	void requestStop(); // owner thread: moves to Stopping and asks libobs to stop from a helper thread

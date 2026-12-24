@@ -15,6 +15,7 @@
 #include <QDir>
 #include <QGuiApplication>
 #include <QJsonObject>
+#include <QLocale>
 #include <QSettings>
 #include <QFileInfo>
 #include <QUrl>
@@ -22,6 +23,7 @@
 #include <QRegularExpression>
 #include <QScreen>
 #include <QStandardPaths>
+#include <QUuid>
 #include <algorithm>
 #include <cmath>
 
@@ -79,6 +81,12 @@ const char *typeName(PropType t)
 
 StudioController::~StudioController() { shutdown(); }
 
+QVariantMap StudioController::idleStream()
+{
+	return {{"state", "idle"}, {"seconds", 0.0}, {"bytes", 0}, {"kbps", 0.0}, {"frames", 0}, {"dropped", 0}, {"congestion", 0.0}, {"reconnects", 0},
+		{"attempt", 0}, {"cancelling", false}, {"error", ""}, {"host", ""}, {"outcome", ""}, {"text", ""}};
+}
+
 StudioController::StudioController(QObject *parent) : QObject(parent), dataDir_(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
 {
 	saveTimer_.setSingleShot(true);
@@ -102,7 +110,7 @@ StudioController::StudioController(QObject *parent) : QObject(parent), dataDir_(
 	connect(&recTimer_, &QTimer::timeout, this, &StudioController::pollRecording);
 	streamTimer_.setInterval(500);
 	connect(&streamTimer_, &QTimer::timeout, this, &StudioController::pollStream);
-	streaming_ = {{"state", "idle"}, {"seconds", 0.0}, {"bytes", 0}, {"kbps", 0.0}, {"frames", 0}, {"dropped", 0}, {"congestion", 0.0}, {"reconnects", 0}, {"error", ""}, {"host", ""}, {"outcome", ""}};
+	streaming_ = idleStream();
 	recording_ = {{"state", "idle"}, {"seconds", 0.0}, {"bytes", 0}, {"frames", 0}, {"dropped", 0}, {"path", ""}, {"error", ""}};
 }
 
@@ -154,7 +162,6 @@ bool StudioController::start()
 	replayBuffer_ = std::make_unique<ReplayBuffer>(*runtime_);
 	virtualCam_ = std::make_unique<VirtualCam>(*runtime_);
 	vcam_["installed"] = VirtualCam::installed();
-	streamer_ = std::make_unique<Streamer>(*runtime_);
 	for (const std::string &n : listStreamServices())
 		streamServices_.append(QString::fromStdString(n));
 	// OBS layout: desktop audio on output channel 1, mic/aux on 3. Desktop captures the default output from the
@@ -192,6 +199,7 @@ bool StudioController::start()
 	if (hotkeysBlocked_)
 		setNotice((notice_.isEmpty() ? QStringList{} : QStringList{notice_}) << "Some global hotkeys are not active because another program uses their keys. See Settings, Hotkeys.");
 	emit streamChanged();
+	emit streamSettingsChanged();
 	emit recordingChanged(); // settings and encoder lists now exist; QML may have bound to them while empty
 	return true;
 }
@@ -770,66 +778,148 @@ void StudioController::pollReplay()
 
 void StudioController::pollStream()
 {
-	if (!streamer_)
+	if (destinations_.empty())
 		return;
-	const StreamInfo i = streamer_->info();
 	static const char *names[] = {"idle", "connecting", "live", "reconnecting", "stopping"};
-	const QString was = streaming_.value("state").toString();
-	streaming_ = {{"state", names[int(i.state)]},
-		      {"seconds", i.seconds},
-		      {"bytes", qulonglong(i.bytes)},
-		      {"kbps", i.kbps},
-		      {"frames", i.frames},
-		      {"dropped", i.droppedFrames},
-		      {"congestion", double(i.congestion)},
-		      {"reconnects", i.reconnects},
-		      {"attempt", i.attempt},
-		      {"cancelling", i.cancelling},
-		      {"error", QString::fromStdString(i.lastError)},
-		      {"host", streaming_.value("host")},
-		      {"outcome", i.state != StreamState::Idle ? "" : !i.lastError.empty() ? "failed" : was == "idle" ? streaming_.value("outcome").toString() : i.seconds > 0 ? "ended" : ""}};
-	QString say;
-	if (i.state == StreamState::Live && was == "connecting")
-		say = QString("GetUp is sending to %1. Check on its page that your channel is live.").arg(streaming_.value("host").toString());
-	if (i.state == StreamState::Idle) {
-		streamTimer_.stop();
+	static const int rank[] = {0, 2, 4, 3, 1};
+	const QStringList called = destinationNames();
+	const bool several = destinations_.size() > 1;
+	QStringList active, on, off, say;
+	bool connecting = false, failed = false;
+	int first = -1;
+	for (size_t n = 0; n < destinations_.size(); ++n) {
+		Destination &d = destinations_[n];
+		const StreamInfo i = d.streamer->info();
+		const bool idle = i.state == StreamState::Idle, sending = i.state == StreamState::Live || i.state == StreamState::Reconnecting;
+		const QString was = d.status["state"].toString(), name = called[int(n)], error = QString::fromStdString(i.lastError);
+		const QString why = several ? name + ": " + error : error;
 		const int s = int(i.seconds);
-		if (was != "idle" && !i.lastError.empty()) // the stream died on its own: say so in the status line
-			say = QString::fromStdString(i.lastError);
-		else if (was != "idle" && i.seconds > 0)
-			say = QString::asprintf("The stream ended after %02d:%02d:%02d, %d frames dropped.", s / 3600, s / 60 % 60, s % 60, i.droppedFrames);
+		const QString clock = QString::asprintf("%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
+		d.status = {{"state", names[int(i.state)]},
+			    {"seconds", i.seconds},
+			    {"bytes", qulonglong(i.bytes)},
+			    {"kbps", i.kbps},
+			    {"frames", i.frames},
+			    {"dropped", i.droppedFrames},
+			    {"congestion", double(i.congestion)},
+			    {"reconnects", i.reconnects},
+			    {"attempt", i.attempt},
+			    {"cancelling", i.cancelling},
+			    {"error", error},
+			    {"host", name},
+			    {"outcome", !idle ? "" : !error.isEmpty() ? "failed" : was == "idle" ? d.status["outcome"].toString() : i.seconds > 0 ? "ended" : ""}};
+		// "Sending", not "live": GetUp knows that the server takes the stream, not that the channel is public.
+		d.status["text"] = i.cancelling ? QString("Cancelling the connection, up to 30 s")
+				 : i.state == StreamState::Connecting ? QString("Connecting")
+				 : i.state == StreamState::Live ? "SENDING " + clock
+				 : i.state == StreamState::Reconnecting ? QString("Reconnecting, try %1 of %2").arg(i.attempt).arg(streamSettings_["retries"].toInt())
+				 : i.state == StreamState::Stopping ? "Ending " + clock
+				 : d.status["outcome"] == "failed" ? "Failed. " + error
+				 : d.status["outcome"] == "ended" ? "Ended after " + clock : QString();
+		if (!idle)
+			active << name;
+		failed |= d.status["outcome"] == "failed";
+		if (first < 0 || rank[int(i.state)] > rank[first])
+			first = int(i.state), streaming_ = d.status;
+		if (starting_.contains(d.id)) {
+			connecting |= i.state == StreamState::Connecting;
+			if (sending)
+				on << name;
+			else if (idle && !error.isEmpty())
+				off << why;
+		} else if (idle && was != "idle") {
+			if (!error.isEmpty()) // it died on its own
+				say << why;
+			else if (i.seconds > 0)
+				say << QString("The stream%1 ended after %2, %3 frames dropped.").arg(several ? " to " + name : QString(), clock, QString::number(i.droppedFrames));
+		}
 	}
+	const QLocale english(QLocale::English);
+	if (!active.isEmpty())
+		streaming_["host"] = english.createSeparatedList(active);
+	if (failed)
+		streaming_["outcome"] = "failed";
+	if (first == int(StreamState::Idle))
+		streamTimer_.stop();
+	if (!starting_.isEmpty() && !connecting) { // the result of the start, once every destination has one
+		starting_.clear();
+		if (!on.isEmpty())
+			say.prepend("GetUp is sending to " + english.createSeparatedList(on) + (on.size() == 1 ? ". Check on its page that your channel is live." : ". Check on their pages that your channels are live."));
+		say << off;
+	}
+	publishDestinations();
 	if (!say.isEmpty()) {
-		message_ = say;
+		message_ = say.join(" ");
 		emit stateChanged();
 	}
 	emit streamChanged();
 }
 
-// The key is never copied into streamSettings_: QML only learns whether one is set.
-void StudioController::publishStreamSettings()
+// What the user calls each one: the name they gave it, or its service or server; numbered when two are alike.
+QStringList StudioController::destinationNames() const
 {
-	streamServers_.clear();
-	if (!streamService_.isEmpty())
-		for (const ServerOption &o : listStreamServers(streamService_.toStdString()))
-			streamServers_.append(QVariantMap{{"label", QString::fromStdString(o.label)}, {"value", QString::fromStdString(o.url)}});
-	streamSettings_["service"] = streamService_;
-	const bool custom = streamService_.isEmpty();
-	streamSettings_["server"] = custom ? streamServer_.section('?', 0, 0) : streamServer_;
-	streamSettings_["serverHidden"] = custom && streamServer_.contains('?');
-	streamSettings_["destination"] = custom ? QString::fromStdString(streamServerHost(streamServer_.toStdString())) : streamService_;
-	const StreamProfileCheck profile = checkStreamProfile(streamConfig());
-	streamSettings_["profileWarning"] = QString::fromStdString(profile.error.empty() ? profile.note : profile.error);
-	streamSettings_["hasKey"] = !streamKey_.isEmpty();
-	streamSettings_["warning"] = streamService_.isEmpty() ? QString::fromStdString(streamServerWarning(streamServer_.toStdString())) : QString();
+	QStringList names;
+	for (const Destination &d : destinations_) {
+		QString base = !d.name.isEmpty() ? d.name : !d.service.isEmpty() ? d.service : QString::fromStdString(streamServerHost(d.server.toStdString()));
+		if (base.isEmpty())
+			base = "New destination";
+		QString name = base;
+		for (int n = 2; names.contains(name); ++n)
+			name = base + " " + QString::number(n);
+		names << name;
+	}
+	return names;
 }
 
-StreamConfig StudioController::streamConfig() const
+void StudioController::publishDestinations()
+{
+	const QStringList names = destinationNames();
+	destinationList_.clear();
+	for (size_t n = 0; n < destinations_.size(); ++n) {
+		const Destination &d = destinations_[n];
+		QVariantMap m = d.status;
+		m.insert({{"id", d.id}, {"name", names[int(n)]}, {"enabled", d.enabled}, {"selected", n == selectedDestination_}, {"problem", d.problem}});
+		destinationList_.append(m);
+	}
+}
+
+// A key is never copied into streamSettings_: QML only learns whether one is set.
+void StudioController::publishStreamSettings()
+{
+	const Destination &d = destination();
+	streamServers_.clear();
+	if (!d.service.isEmpty())
+		for (const ServerOption &o : listStreamServers(d.service.toStdString()))
+			streamServers_.append(QVariantMap{{"label", QString::fromStdString(o.label)}, {"value", QString::fromStdString(o.url)}});
+	const bool custom = d.service.isEmpty();
+	streamSettings_["name"] = d.name;
+	streamSettings_["service"] = d.service;
+	streamSettings_["server"] = custom ? d.server.section('?', 0, 0) : d.server;
+	streamSettings_["serverHidden"] = custom && d.server.contains('?');
+	streamSettings_["destination"] = custom ? QString::fromStdString(streamServerHost(d.server.toStdString())) : d.service;
+	streamSettings_["hasKey"] = !d.key.isEmpty();
+	streamSettings_["warning"] = custom ? QString::fromStdString(streamServerWarning(d.server.toStdString())) : QString();
+	if (destinations_.size() == 1)
+		destinations_.front().enabled = true; // its tick is not on the screen
+	QStringList notes;
+	for (Destination &each : destinations_) {
+		const StreamConfig c = streamConfig(each);
+		each.problem = QString::fromStdString(checkStreamConfig(c).error.message);
+		const StreamProfileCheck p = checkStreamProfile(c);
+		const QString note = QString::fromStdString(p.error.empty() ? p.note : p.error);
+		if (!note.isEmpty() && !notes.contains(note))
+			notes << note;
+	}
+	streamSettings_["profileWarning"] = notes.join(" ");
+	publishDestinations();
+}
+
+StreamConfig StudioController::streamConfig(const Destination &d) const
 {
 	StreamConfig c;
-	c.service = streamService_.toStdString();
-	c.server = streamServer_.trimmed().toStdString();
-	c.key = streamKey_.toStdString();
+	c.service = d.service.toStdString();
+	c.server = d.server.trimmed().toStdString();
+	c.key = d.key.toStdString();
 	c.videoEncoderId = streamSettings_["videoEncoder"].toString().toStdString();
 	c.audioEncoderId = streamSettings_["audioEncoder"].toString().toStdString();
 	c.videoBitrateKbps = streamSettings_["videoBitrate"].toInt();
@@ -839,22 +929,139 @@ StreamConfig StudioController::streamConfig() const
 	return c;
 }
 
-void StudioController::startStreaming()
+// Checks all of them before the first one starts, so that a mistake in one never leaves half of them on the air. From there each is on its own.
+void StudioController::startDestinations(const std::vector<Destination *> &go)
 {
-	if (!streamer_)
-		return;
-	report(streamer_->start(streamConfig()));
-	streaming_["host"] = streamSettings_["destination"]; // only the host is ever shown; the path and query of the address may carry credentials
+	const QStringList names = destinationNames();
+	const bool several = destinations_.size() > 1;
+	QStringList wrong;
+	for (const Destination *d : go)
+		if (const Status s = checkStreamConfig(streamConfig(*d)); !s.ok())
+			wrong << (several ? names[int(d - destinations_.data())] + ": " : QString()) + QString::fromStdString(s.error.message);
+	if (!wrong.isEmpty() && go.size() > 1)
+		wrong = QStringList{"No stream was started."} + wrong + QStringList{"Correct it or untick it in Settings, Stream."};
+	if (!wrong.isEmpty())
+		return report(Status{Error{"stream_not_ready", wrong.join(" ").toStdString(), {}}});
+	report({});
+	for (Destination *d : go) {
+		(void)d->streamer->start(streamConfig(*d)); // a failure is in its info() and told with the result
+		starting_ << d->id;
+	}
 	streamTimer_.start();
 	pollStream();
 }
 
+void StudioController::startStreaming()
+{
+	if (destinations_.empty())
+		return;
+	std::vector<Destination *> go;
+	for (Destination &d : destinations_)
+		if (d.enabled && !d.streamer->active())
+			go.push_back(&d);
+	if (go.empty())
+		return report(Status{Error{"no_destination", "Tick at least one destination in Settings, Stream.", {}}});
+	startDestinations(go);
+}
+
+void StudioController::startDestination(const QString &id)
+{
+	if (Destination *d = findDestination(id); d && !d->streamer->active())
+		startDestinations({d});
+}
+
 void StudioController::stopStreaming()
 {
-	if (!streamer_)
-		return;
-	report(streamer_->stop());
+	for (Destination &d : destinations_)
+		if (d.streamer->active())
+			(void)d.streamer->stop();
+	report({});
 	pollStream();
+}
+
+void StudioController::stopDestination(const QString &id)
+{
+	Destination *d = findDestination(id);
+	if (!d || !d->streamer->active())
+		return;
+	report(d->streamer->stop());
+	pollStream();
+}
+
+StudioController::Destination *StudioController::findDestination(const QString &id)
+{
+	for (Destination &d : destinations_)
+		if (d.id == id)
+			return &d;
+	return nullptr;
+}
+
+StudioController::Destination &StudioController::newDestination(const QString &id)
+{
+	Destination &d = destinations_.emplace_back();
+	d.id = id;
+	d.status = idleStream();
+	d.streamer = std::make_unique<Streamer>(*runtime_);
+	return d;
+}
+
+void StudioController::addDestination()
+{
+	if (destinations_.empty())
+		return;
+	newDestination(QUuid::createUuid().toString(QUuid::Id128).left(12)); // short: a vault reference holds it and the profile's id
+	selectedDestination_ = destinations_.size() - 1;
+	publishStreamSettings();
+	report({});
+	emit streamChanged();
+	emit streamSettingsChanged();
+	markDirty();
+	saveNow(); // its id is in the profile before its key is in the vault
+}
+
+void StudioController::removeDestination(const QString &id)
+{
+	Destination *d = findDestination(id);
+	if (!d)
+		return;
+	if (d->streamer->active())
+		return report(Status{Error{"streaming_active", "Stop the stream to this destination before removing it.", {}}});
+	if (destinations_.size() == 1)
+		return report(Status{Error{"last_destination", "The last destination cannot be removed.", {}}});
+	const size_t at = size_t(d - destinations_.data());
+	destinations_.erase(destinations_.begin() + ptrdiff_t(at));
+	if (selectedDestination_ > at || selectedDestination_ == destinations_.size())
+		--selectedDestination_;
+	starting_.removeAll(id);
+	publishStreamSettings();
+	report({});
+	pollStream(); // a failure of the removed one is no longer worth a warning
+	emit streamSettingsChanged();
+	markDirty();
+	saveNow();
+	forgetSecrets(id);
+}
+
+void StudioController::selectDestination(const QString &id)
+{
+	const Destination *d = findDestination(id);
+	if (!d)
+		return;
+	selectedDestination_ = size_t(d - destinations_.data());
+	publishStreamSettings();
+	emit streamChanged();
+	emit streamSettingsChanged();
+}
+
+void StudioController::enableDestination(const QString &id, bool on)
+{
+	Destination *d = findDestination(id);
+	if (!d || d->enabled == on)
+		return;
+	d->enabled = on;
+	publishStreamSettings();
+	emit streamChanged();
+	markDirty();
 }
 
 namespace {
@@ -945,26 +1152,29 @@ Status StudioController::applyStreamSetting(const QString &key, const QVariant &
 		return bad("config_invalid", QString("%1 must be a whole number from %2 to %3.").arg(what).arg(lo).arg(hi).toStdString());
 	};
 	int n = 0;
-	if (key == "service") {
+	Destination &d = destination();
+	if (key == "name") {
+		d.name = value.toString().simplified().left(40);
+	} else if (key == "service") {
 		const QString v = value.toString();
 		if (!v.isEmpty() && !streamServices_.contains(v))
 			return bad("service_unknown", "That streaming service is not in the list.");
-		if (v == streamService_)
+		if (v == d.service)
 			return {};
-		if (streamService_.isEmpty())
-			customServer_ = streamServer_; // the custom address is kept while a preset is chosen
-		streamService_ = v;
-		streamServer_.clear();
+		if (d.service.isEmpty())
+			d.customServer = d.server; // the custom address is kept while a preset is chosen
+		d.service = v;
+		d.server.clear();
 		publishStreamSettings(); // fills streamServers_ for the new preset
-		streamServer_ = v.isEmpty() ? customServer_ : (streamServers_.isEmpty() ? QString() : streamServers_.first().toMap().value("value").toString());
+		d.server = v.isEmpty() ? d.customServer : (streamServers_.isEmpty() ? QString() : streamServers_.first().toMap().value("value").toString());
 	} else if (key == "server") {
 		const QString v = value.toString().trimmed();
 		static const QRegularExpression signIn("^[^/]*//[^/?#]*@");
 		if (signIn.match(v).hasMatch()) // the RTMP module cannot use them, and the address is saved as plain text
 			return bad("server_invalid", "Enter the address without a user name and password. Only the stream key is supported.");
-		streamServer_ = v;
+		d.server = v;
 	} else if (key == "key") {
-		streamKey_ = value.toString().trimmed(); // "" clears it
+		d.key = value.toString().trimmed(); // "" clears it
 	} else if (key == "videoEncoder" || key == "audioEncoder") {
 		if (!knownEncoder(key == "videoEncoder" ? videoEncoders_ : audioEncoders_, value.toString()))
 			return bad("encoder_unsupported", "That encoder is not available on this computer.");
@@ -990,9 +1200,11 @@ Status StudioController::applyStreamSetting(const QString &key, const QVariant &
 
 QString StudioController::revealStreamKey(QObject *window)
 {
+	if (destinations_.empty())
+		return {};
 	auto *w = qobject_cast<QWindow *>(window);
 	if (w && SetWindowDisplayAffinity(reinterpret_cast<HWND>(w->winId()), WDA_EXCLUDEFROMCAPTURE))
-		return streamKey_;
+		return destination().key;
 	report(Status{Error{"reveal_failed", "Windows cannot keep this window out of screen captures, so the key stays hidden.", {}}});
 	return {};
 }
@@ -1005,7 +1217,10 @@ void StudioController::concealStreamKey(QObject *window)
 
 void StudioController::setStreamSetting(const QString &key, const QVariant &value)
 {
-	if (streaming_.value("state").toString() != "idle")
+	if (destinations_.empty())
+		return;
+	static const QStringList own{"name", "service", "server", "key"};
+	if (own.contains(key) ? destination().streamer->active() : streaming_["state"] != "idle")
 		return report(Status{Error{"streaming_active", "Stop the stream before changing its settings.", {}}});
 	const Status s = applyStreamSetting(key, value);
 	if (!s.ok())
@@ -1014,6 +1229,7 @@ void StudioController::setStreamSetting(const QString &key, const QVariant &valu
 		storeStreamSecrets(); // straight to the vault, not debounced: a key must not be lost to a crash
 	report({});
 	emit streamChanged();
+	emit streamSettingsChanged();
 	markDirty();
 }
 

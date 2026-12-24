@@ -26,6 +26,7 @@ Window {
         light: Theme.surfaceRaised; midlight: Theme.surfaceSelected; mid: Theme.borderControl; dark: Theme.textSecondary
     }
     readonly property var look: studio ? studio.appearance : ({})
+    readonly property var destinations: studio ? studio.destinations : []
     Binding { target: Theme; property: "dark"; value: win.look.theme === "light" ? false : win.look.theme === "dark" ? true : Qt.styleHints.colorScheme !== Qt.ColorScheme.Light }
     Binding { target: Theme; property: "highContrast"; value: win.look.highContrast === true || win.look.systemHighContrast === true }
     Binding { target: Theme; property: "reducedMotion"; value: win.look.reducedMotion === true || win.look.systemReducedMotion === true }
@@ -652,7 +653,7 @@ Window {
                 Layout.fillHeight: true
                 Layout.preferredHeight: mixer.implicitHeight
                 Layout.maximumHeight: mixer.implicitHeight
-                Layout.minimumHeight: 80
+                Layout.minimumHeight: 0 // the first to go: with everything running in the smallest window the stop buttons need its place
                 contentWidth: width
                 contentHeight: mixer.implicitHeight
                 clip: true
@@ -723,27 +724,41 @@ Window {
                                                     : rb.state === "starting" ? "Replay starting" : "Replay ending") +
                           (rb.saving ? "  saving\u2026" : rb.saved > 0 ? "  saved " + rb.saved + ", last " + Math.round(rb.lastSeconds) + " s" : "")
                 }
-                Status {
+                Status { // the streams that are fine share one entry, with the time of the longest
                     objectName: "streamStatus"
-                    readonly property var str: win.studio ? win.studio.streaming : ({ state: "idle" })
-                    visible: str.state !== "idle"
-                    mark: str.state === "live" ? "dot" : ""
-                    color: str.state === "live" ? Theme.danger : Theme.warning
-                    // "Sending", not "live": GetUp knows that the server takes the stream, not that the channel is public.
+                    readonly property var live: win.destinations.filter(d => d.state === "live")
+                    readonly property string names: live.map(d => d.name).join(", ")
+                    readonly property int dropped: live.reduce((sum, d) => sum + d.dropped, 0)
+                    readonly property bool alone: win.destinations.length === 1
+                    visible: live.length > 0
+                    mark: "dot"
+                    color: Theme.danger
                     width: Math.min(implicitWidth, parent.width)
                     elide: Text.ElideRight
-                    text: str.cancelling ? "Cancelling the connection, up to 30 s" : str.state === "connecting" ? "Connecting to " + str.host :
-                          (str.state === "live" ? "SENDING " + win.clock(str.seconds) + "  " + Math.round(str.kbps) + " kbps" :
-                           str.state === "reconnecting" ? "Reconnecting, try " + str.attempt + " of " + win.studio.streamSettings.retries : "Ending " + win.clock(str.seconds)) +
-                          (str.dropped > 0 ? "  dropped " + str.dropped : "")
-                    Accessible.name: str.state === "live" ? text + " to " + str.host : text
+                    text: !visible ? "" : live.reduce((a, b) => b.seconds > a.seconds ? b : a).text + (alone ? "  " + Math.round(live[0].kbps) + " kbps" : " to " + names) + (dropped > 0 ? "  dropped " + dropped : "")
+                    Accessible.name: alone ? text + " to " + names : text
+                }
+                Repeater { // and each of the others has its own: one that drops must not hide behind them
+                    model: win.destinations.length
+                    delegate: Status {
+                        required property int index
+                        readonly property var str: win.destinations[index] || ({ state: "idle", name: "", text: "" })
+                        objectName: "streamStatus"
+                        visible: str.state !== "idle" && str.state !== "live"
+                        color: Theme.warning
+                        width: Math.min(implicitWidth, parent ? parent.width : implicitWidth)
+                        elide: Text.ElideRight
+                        text: (win.destinations.length > 1 ? str.name + ": " : "") + str.text
+                    }
                 }
                 GButton { // stays until the next stream, because the message goes away with the next action
                     objectName: "streamFailed"
-                    visible: win.studio !== null && win.studio.streaming.outcome === "failed"
+                    readonly property var failed: win.destinations.filter(d => d.outcome === "failed")
+                    visible: failed.length > 0
                     danger: true
-                    text: "Stream failed: see why"
-                    onClicked: settings.open("stream")
+                    width: Math.min(implicitWidth, parent.width)
+                    text: (failed.length > 1 ? failed.length + " streams failed" : win.destinations.length > 1 && failed.length > 0 ? failed[0].name + " failed" : "Stream failed") + ": see why"
+                    onClicked: settings.openDestination(failed[0].id)
                 }
                 GButton {
                     readonly property string st: win.studio ? win.studio.replay.state : "idle"
@@ -762,12 +777,26 @@ Window {
                 GButton {
                     readonly property string st: win.studio ? win.studio.streaming.state : "idle"
                     enabled: win.studio !== null && win.studio.engineReady && st !== "stopping"
-                    text: st === "idle" ? "Go live" : "Stop stream"
+                    // How many it puts on the air, before it does.
+                    readonly property var chosen: win.destinations.filter(d => d.enabled).map(d => d.name)
+                    readonly property bool several: win.destinations.length > 1
+                    objectName: "goLive"
+                    width: Math.min(implicitWidth, parent.width)
+                    text: st !== "idle" ? (win.destinations.filter(d => d.state !== "idle").length > 1 ? "Stop all streams" : "Stop stream")
+                        : !several || chosen.length === 0 ? "Go live" : "Go live on " + (chosen.length === 1 ? chosen[0] : chosen.length)
                     danger: st !== "idle"
                     busy: st === "connecting" || st === "reconnecting" || st === "stopping"
                     Accessible.description: st !== "idle" ? "Stops sending to " + win.studio.streaming.host
-                        : win.studio && win.studio.streamSettings.destination ? "Starts sending video and audio to " + win.studio.streamSettings.destination : "Choose where to stream in Settings, Stream first"
+                        : win.studio && (several ? chosen.length > 0 : win.studio.streamSettings.destination !== "") ? "Starts sending video and audio to " + chosen.join(", ") : "Choose where to stream in Settings, Stream first"
                     onClicked: st === "idle" ? win.studio.startStreaming() : win.studio.stopStreaming()
+                }
+                GButton { // to start and stop them one by one
+                    objectName: "openDestinations"
+                    visible: win.destinations.length > 1
+                    glyph: "stream"
+                    text: parent.width > 450 ? "Destinations" : "" // like Settings, below
+                    Accessible.name: "Destinations"
+                    onClicked: settings.open("stream")
                 }
                 GButton {
                     objectName: "pauseButton"
@@ -779,6 +808,7 @@ Window {
                     onClicked: win.togglePause()
                 }
                 GButton {
+                    objectName: "recordButton"
                     readonly property string st: win.studio ? win.studio.recording.state : "idle"
                     readonly property bool stalled: win.studio !== null && win.studio.recording.stalled === true
                     primary: st === "idle"

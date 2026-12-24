@@ -16,7 +16,7 @@ from pathlib import Path
 exe = Path(sys.argv[1])
 ffbin = Path(sys.argv[2]) if len(sys.argv) > 2 else None  # optional: directory with ffprobe.exe/ffmpeg.exe
 data = Path(tempfile.mkdtemp(prefix="getup_persist_"))
-SECRET = b"PERSIST-SENTINEL-KEY-777"
+SECRET = b"PERSIST-SENTINEL-KEY-"  # of both destinations
 results = []
 
 
@@ -97,9 +97,24 @@ else:
     print("SKIP real-media canvas check: no ffmpeg directory given")
 
 vault = list((data / "vault").glob("*.bin"))
-check("the vault holds one encrypted key blob", len(vault) == 1, [v.name for v in vault])
+check("the vault holds one encrypted key for each destination", len(vault) == 2, [v.name for v in vault])
 leaks = [str(f) for f in data.rglob("*") if f.is_file() and SECRET in f.read_bytes()]
 check("no file in the data folder contains the stream key", not leaks, leaks)
+
+# A profile from before there could be several destinations, and one with a damaged list.
+profile = next((data / "config/profiles").glob("*.json"))
+doc = json.loads(profile.read_text(encoding="utf8"))
+stream = doc["stream"]
+first = stream.pop("destinations")[0]
+stream.update({k: first[k] for k in ("service", "server", "customServer")})
+profile.write_text(json.dumps(doc), encoding="utf8")
+phase("onedestination", 0)
+doc = json.loads(profile.read_text(encoding="utf8"))
+check("it is saved in the new form", len(doc["stream"]["destinations"]) == 1 and "server" not in doc["stream"], list(doc["stream"]))
+good = doc["stream"]["destinations"][0]
+doc["stream"]["destinations"] = [good, dict(good), "junk", {"id": "../../x", "service": "No such service", "name": 7}]
+profile.write_text(json.dumps(doc), encoding="utf8")
+phase("baddestinations", 0)
 docs = list((data / "config").rglob("*.json"))
 check("settings and collections are plain JSON documents", len(docs) >= 3 and all(json.loads(d.read_text(encoding="utf8")) is not None for d in docs), len(docs))
 print(f"persist: {sum(results)}/{len(results)} checks passed")

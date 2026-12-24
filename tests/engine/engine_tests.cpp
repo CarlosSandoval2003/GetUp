@@ -8,12 +8,14 @@
 #include "TestSources.h"
 
 #include <util/base.h>
+#include <util/bmem.h>
 
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <string>
+#include <thread>
 
 using namespace getup::obs;
 namespace fs = std::filesystem;
@@ -90,6 +92,7 @@ int main()
 	// --- healthy runtime: optional module missing is reported, not fatal ---
 	RuntimeConfig cfg = base;
 	cfg.extraOptionalModules = {"no-such-optional-module"};
+	const long before = bnum_allocs();
 	auto created = ObsRuntime::create(cfg);
 	if (!created && created.error.code == "graphics_unsupported") {
 		std::printf("SKIP: %s\n", created.error.message.c_str());
@@ -162,7 +165,11 @@ int main()
 	// clean shutdown, then libobs logging must not call into the destroyed sink
 	created.value->reset();
 	CHECK(liveTestSources() == 0, "fixtures alive after shutdown");
-	CHECK(ObsRuntime::lastShutdownLeakCount() == 0, "leaks=%d", ObsRuntime::lastShutdownLeakCount());
+	// win-capture waits for its start-up thread only the first time a process loads it (wait_for_hook_initialization), and this is the
+	// second: the thread may hold its blocks a moment longer. A real leak never goes away.
+	for (int i = 0; i < 100 && bnum_allocs() != before; ++i)
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	CHECK(bnum_allocs() == before, "leaks=%ld, %d at shutdown", bnum_allocs() - before, ObsRuntime::lastShutdownLeakCount());
 	blog(LOG_INFO, "after shutdown: handler must be restored");
 
 	std::printf(g_failed ? "engine_tests: %d FAILED\n" : "engine_tests: all passed\n", g_failed);

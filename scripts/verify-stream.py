@@ -1,7 +1,7 @@
 """E3 streaming evidence: run `getup_engine_probe --stream` against a loopback RTMP receiver and check what arrived.
 
 The receiver is ffmpeg itself in RTMP listen mode, or MediaMTX in the server and faults scenarios, bound to 127.0.0.1 only (nothing is downloaded, nothing leaves the machine but one DNS query for a reserved name in faults).
-usage: python -I scripts/verify-stream.py <ffmpeg-bin-dir> <getup_engine_probe.exe> --scenario basic|reconnect|delay|multi|app|server|faults [--app GetUp.exe] [--mediamtx mediamtx.exe] [--json out.json]   (needs numpy)
+usage: python -I scripts/verify-stream.py <ffmpeg-bin-dir> <getup_engine_probe.exe> --scenario basic|reconnect|delay|multi|app|destinations|server|faults [--app GetUp.exe] [--soak minutes] [--mediamtx mediamtx.exe] [--json out.json]   (needs numpy)
 
 basic:     8 s stream; the received file must be H.264 + AAC, decode without errors, 60 fps, ~2 s keyframes, a 440 Hz tone,
            the key must not appear in the probe's output or report.
@@ -10,6 +10,9 @@ reconnect: the receiver is killed mid-stream and a second one starts on the same
 multi:     P05-02, several receivers at once. Streams with the same quality must share one encoder (counted in libobs, in frames per
            second, in CPU and by comparing the packets that arrive); with another bitrate they must not. Streams join and leave in
            every order, one of them while another is still connecting, and every receiver must get decodable audio and video.
+destinations: P05-03, the real GetUp window with three destinations and a recording at once. The first one loses its server, gives up and starts
+           again; they stop in both orders and right after starting. The third one must arrive whole, without a gap, through all of it.
+           --soak N: instead of that, the three and the recording run for N minutes.
 app:       the real GetUp window (--selftest --stream-to) goes live through the controller, then the same file checks.
 delay:     the same stream with a 4 s delay reaches the receiver at least 3 s later than without delay.
 server:    P04-03, a real RTMP server (the pinned MediaMTX) over RTMP and over RTMPS: a viewer joins in the middle and gets the same
@@ -263,11 +266,13 @@ class Link:
                 continue
             self.socks.append(a)
             time.sleep(self.hold)
-            if self.target:
-                b = socket.create_connection(("127.0.0.1", self.target))
+            if b := self.dial():
                 self.socks.append(b)
                 threading.Thread(target=self.pump, args=(a, b, True), daemon=True).start()
                 threading.Thread(target=self.pump, args=(b, a, False), daemon=True).start()
+
+    def dial(self):
+        return self.target and socket.create_connection(("127.0.0.1", self.target))
 
     def pump(self, a, b, upload):
         try:
@@ -289,6 +294,69 @@ class Link:
         self.refuse = True
         for s in self.socks:
             s.close()
+
+
+class Station(Link):
+    """A server that takes one stream after another, each into its own file."""
+
+    def __init__(self, name):
+        self.name, self.files, self.procs = name, [], []
+        super().__init__()
+
+    def dial(self):
+        port = free_port()
+        self.files.append(work / f"{self.name}{len(self.files)}.mkv")
+        self.procs.append(receiver(port, self.files[-1]))
+        for _ in range(200):
+            try:
+                return socket.create_connection(("127.0.0.1", port))
+            except OSError:
+                time.sleep(0.05)
+
+
+def gap(path, stream):
+    """The longest time without a packet, and the length."""
+    t = sorted(float(x) for x in run(ffprobe, "-v", "error", "-select_streams", stream, "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(path)).decode().replace(",", "").split())
+    t = t[:-8]  # see inspect()
+    return (max(np.diff(t)), t[-1] - t[0]) if len(t) > 100 else (99, 0)
+
+
+def run_destinations(app, soak):
+    a, b, c = Station("A"), Station("B"), Station("C")
+    run(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=60:d=10", "-f", "lavfi", "-i", "sine=f=440:d=10", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(work / "picture.mp4"))
+    cmd = [str(app), "--selftest", "--destinations", ",".join(s.url for s in (a, b, c)), "--stream-key", KEY, "--record-to", str(work), "--picture", str(work / "picture.mp4"), "--screenshot", str(work / "app.png")]
+    pr = subprocess.Popen(cmd + (["--soak", str(soak)] if soak else []), cwd=app.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace")
+    text = ""
+    for line in pr.stdout:
+        text += line
+        print(line, end="", flush=True)
+        if line.startswith("DO cut"):
+            a.cut()
+        elif line.startswith("DO restore"):
+            a.refuse = False
+    if pr.wait() == 77:
+        sys.exit(77)
+    check("the window passed", pr.returncode == 0, "; ".join(re.findall(r"^FAIL.*", text, re.M)) or f"exit {pr.returncode}")
+    check("the key is not in its output", KEY not in text)
+    for s in (a, b, c):
+        for p in s.procs:
+            finish(p, 15)
+    whole = c.files[0]  # from the first Go live to the first Stop all
+    record = Path(re.search(r"^RECORDING (.*)", text, re.M).group(1).strip())
+    for tag, f in (("the undisturbed stream", whole), ("the recording", record)):
+        dec = subprocess.run([ffmpeg, "-v", "error", "-i", str(f), "-enc_time_base:v", "demux", "-f", "null", "-"], capture_output=True, text=True)
+        check(f"{tag} decodes without errors", dec.returncode == 0 and dec.stderr.strip() == "", dec.stderr.strip()[:200])
+        (gv, n), (ga, _) = gap(f, "v:0"), gap(f, "a:0")
+        check(f"{tag} has no gap", n > (soak * 60 if soak else 20) and gv < 0.04 and ga < 0.05, f"{n:.1f} s, longest step {gv * 1000:.0f} ms of video and {ga * 1000:.0f} ms of sound")
+    for f in (a.files[0], b.files[0]) if soak else (a.files[1], b.files[0], a.files[-1], b.files[-1], c.files[-1]):
+        dec = subprocess.run([ffmpeg, "-v", "error", "-i", str(f), "-enc_time_base:v", "demux", "-f", "null", "-"], capture_output=True, text=True)
+        check(f"{f.stem} decodes without errors", f.stat().st_size > 50000 and dec.returncode == 0 and dec.stderr.strip() == "", dec.stderr.strip()[:200] or f"{f.stat().st_size // 1024} KB")
+    if not soak:
+        late, all_of_c = set().union(*(packets(f) for f in a.files[1:4])), packets(whole)  # the first packet of each has an extra header
+        check("the one that comes back uses the encoder of the others", len(late) > 200 and len(late - all_of_c) <= 3, f"{len(late & all_of_c)} of {len(late)} packets are the same")
+    check("only the first server was called again after a drop", len(b.calls) == len(b.files) and len(a.calls) > len(a.files) if not soak else len(a.calls + b.calls + c.calls) == 3, [len(s.calls) for s in (a, b, c)])
+    for f in work.glob("app-*.png"):
+        shutil.copy(f, Path(args[args.index("--keep-shots") + 1]) / f.name) if "--keep-shots" in args else None
 
 
 def run_faults(exe):
@@ -464,6 +532,8 @@ try:
               f"no delay {t0 and round(t0, 2)} s, delay {t4 and round(t4, 2)} s")
     elif scenario == "multi":
         run_multi(args[args.index("--video-encoder"):][:2] if "--video-encoder" in args else ())
+    elif scenario == "destinations":
+        run_destinations(Path(args[args.index("--app") + 1]), int(args[args.index("--soak") + 1]) if "--soak" in args else 0)
     elif scenario == "server":
         run_server(str(Path(args[args.index("--mediamtx") + 1])))
     elif scenario == "faults":

@@ -884,7 +884,7 @@ int main()
 				CHECK(checkStreamProfile(tw).error.find("Twitch does not accept") == 0, "%s refused for Twitch", e.id.c_str());
 			}
 		std::printf("  video encoders that Twitch does not take: %d\n", others);
-		CHECK(st.info().state == StreamState::Idle && st.info().lastError.empty(), "idle after refused starts");
+		CHECK(st.info().state == StreamState::Idle && st.info().lastError == checkStreamConfig(bad).error.message && !st.info().lastError.empty(), "idle after refused starts, with the reason of the last one");
 
 		// Streams with the same quality share their encoders, whatever the service; recordings never do.
 		{

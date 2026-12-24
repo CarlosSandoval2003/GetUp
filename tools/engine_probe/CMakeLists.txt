@@ -39,7 +39,7 @@ if(GETUP_FFMPEG_DIR AND Python3_FOUND)
   add_test(NAME fade_record COMMAND "${_probe}" --record-fixture "${_fade}" --fade)
   add_test(NAME fade_verify COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-fade.py" "${GETUP_FFMPEG_DIR}" "${_fade}")
   set_tests_properties(fade_clean PROPERTIES FIXTURES_SETUP fade_file)
-  set_tests_properties(fade_record PROPERTIES FIXTURES_REQUIRED fade_file FIXTURES_SETUP fade_recorded SKIP_RETURN_CODE 77 TIMEOUT 60)
+  set_tests_properties(fade_record PROPERTIES FIXTURES_REQUIRED fade_file FIXTURES_SETUP fade_recorded SKIP_RETURN_CODE 77 TIMEOUT 60 RUN_SERIAL TRUE) # its sound has gaps when it shares the computer with other recordings
   set_tests_properties(fade_verify PROPERTIES FIXTURES_REQUIRED fade_recorded TIMEOUT 120)
   # E6: video and audio filters change what is recorded, and switching them off restores it.
   set(_filt "${CMAKE_BINARY_DIR}/filters-ctest.mkv")
@@ -98,6 +98,8 @@ if(GETUP_FFMPEG_DIR AND Python3_FOUND)
       set_tests_properties(stream_${_sc} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180 RUN_SERIAL TRUE)
     endforeach()
   endif()
-  add_test(NAME stream_app COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-stream.py" "${GETUP_FFMPEG_DIR}" "${_probe}" --scenario app --app "${GETUP_STAGE_DIR}/bin/64bit/GetUp.exe")
-  set_tests_properties(stream_app PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${GETUP_QT_ROOT}/bin;QT_FORCE_STDERR_LOGGING=set:1") # the key must not be in the Qt log either
+  foreach(_sc app destinations)
+    add_test(NAME stream_${_sc} COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-stream.py" "${GETUP_FFMPEG_DIR}" "${_probe}" --scenario ${_sc} --app "${GETUP_STAGE_DIR}/bin/64bit/GetUp.exe")
+  endforeach()
+  set_tests_properties(stream_app stream_destinations PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${GETUP_QT_ROOT}/bin;QT_FORCE_STDERR_LOGGING=set:1") # the key must not be in the Qt log either
 endif()

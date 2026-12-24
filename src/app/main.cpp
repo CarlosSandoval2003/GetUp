@@ -1,6 +1,7 @@
 #include "PreviewHost.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <psapi.h>
 
 #include "StudioController.h"
 
@@ -1123,6 +1124,78 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		}
 		studio.setStreamSetting("key", "");
 		check(!studio.streamSettings()["hasKey"].toBool(), "key cleared");
+		{ // P05-03: several destinations. None of these ever sends anything
+			auto dest = [&](int i) { return studio.destinations().value(i).toMap(); };
+			auto id = [&](int i) { return dest(i)["id"].toString(); };
+			const auto everything = [&] { return QJsonDocument::fromVariant(studio.destinations()).toJson() + QJsonDocument::fromVariant(studio.streamSettings()).toJson(); };
+			QTcpServer mute;
+			check(mute.listen(QHostAddress::LocalHost), "silent server listens");
+			const QString silent = QString("rtmp://127.0.0.1:%1/live").arg(mute.serverPort());
+			check(studio.destinations().size() == 1 && shownText(win, "goLive") == "Go live" && !shownItem(win->contentItem(), "openDestinations"), "one destination: nothing about several on the screen");
+			QQuickWindow *settings = openSettings(win, "stream");
+			check(!shownItem(settings->contentItem(), "destination0") && clickItem(settings, "addDestination") && studio.destinations().size() == 2, "Add destination adds one");
+			check(dest(1)["selected"].toBool() && dest(1)["name"].toString() == "New destination" && dest(1)["problem"].toString().contains("server address"), "it is selected and says what it needs");
+			check(waitFor([&] { return spokenName(settings->activeFocusItem()) == "Service"; }, 1000), "and the focus is on its first setting");
+			studio.setStreamSetting("server", "rtmp://127.0.0.1:1/other");
+			check(dest(0)["name"].toString() == "127.0.0.1:1" && dest(1)["name"].toString() == "127.0.0.1:1 2", "two that would be called the same are numbered");
+			studio.setStreamSetting("server", silent);
+			studio.setStreamSetting("name", "  Second   one ");
+			check(dest(1)["name"].toString() == "Second one" && shownText(win, "goLive") == "Go live on 2", "a name of its own, and Go live says how many");
+
+			// what is being typed belongs to the destination it was typed for, whatever is clicked next
+			auto tabTo = [&](const QString &name) {
+				for (int i = 0; i < 30 && spokenName(settings->activeFocusItem()) != name; ++i)
+					sendKey(settings, Qt::Key_Tab);
+				return spokenName(settings->activeFocusItem()) == name;
+			};
+			check(tabTo("Stream key"), "the key field is reached");
+			for (const char c : QByteArray("SELFTEST-KEY-TWO"))
+				sendKey(settings, Qt::Key_A, QString(QChar(c)));
+			check(clickItem(settings, "destinationEdit0") && dest(0)["selected"].toBool() && !studio.streamSettings()["hasKey"].toBool(), "Edit selects the other one, which has no key");
+			studio.selectDestination(id(1));
+			check(studio.streamSettings()["hasKey"].toBool() && studio.revealStreamKey(settings) == "SELFTEST-KEY-TWO", "the key that was being typed went to its own destination");
+			studio.concealStreamKey(settings);
+			check(!everything().contains("SELFTEST-KEY"), "the list never carries a key");
+
+			// Go live: all of them or none
+			studio.selectDestination(id(0));
+			studio.setStreamSetting("server", "http://example.com/live");
+			studio.startStreaming();
+			check(studio.message().startsWith("No stream was started. example.com: ") && studio.streaming()["state"].toString() == "idle" && !mute.waitForNewConnection(300), "one that cannot start keeps the others off the air");
+			studio.enableDestination(id(0), false);
+			check(shownText(win, "goLive") == "Go live on Second one", "with one ticked, Go live names it");
+			studio.enableDestination(id(0), true);
+			studio.setStreamSetting("server", "rtmp://127.0.0.1:1/live");
+			studio.startStreaming();
+			check(waitFor([&] { return dest(0)["outcome"].toString() == "failed"; }, 15000) && dest(1)["state"].toString() == "connecting", "one fails and the other goes on");
+			check(shownText(win, "streamFailed") == "127.0.0.1:1 failed: see why" && shownText(win, "streamStatus") == "Second one: Connecting" && shownText(win, "goLive") == "Stop stream", "the window says which one is which");
+			check(shownText(settings, "destinationStatus0").startsWith("Failed. ") && shownText(settings, "destinationSwitch0") == "Start" && shownText(settings, "destinationSwitch1") == "Stop", "and the list says why, with a button for each");
+			studio.setStreamSetting("name", "First one");
+			check(dest(0)["name"].toString() == "First one", "the one that failed can be corrected meanwhile");
+			studio.setStreamSetting("videoBitrate", 1000);
+			check(studio.message().contains("Stop the stream") && studio.streamSettings()["videoBitrate"].toInt() == 6000, "what they share cannot change meanwhile");
+			studio.selectDestination(id(1));
+			studio.setStreamSetting("name", "x");
+			studio.removeDestination(id(1));
+			check(studio.destinations().size() == 2 && dest(1)["name"].toString() == "Second one", "nor can the one that is running, which cannot be removed either");
+			check(clickItem(win, "streamFailed") && dest(0)["selected"].toBool(), "its button opens the one that failed");
+			check(clickItem(settings, "destinationSwitch1") && waitFor([&] { return dest(1)["cancelling"].toBool(); }, 2000), "Stop in the list stops that one");
+			while (QTcpSocket *s = mute.hasPendingConnections() ? mute.nextPendingConnection() : nullptr)
+				delete s;
+			check(waitFor([&] { return studio.streaming()["state"].toString() == "idle"; }, 15000) && dest(1)["error"].toString().isEmpty(), "and it ends without an error");
+			check(studio.message().contains("First one: ") && studio.message().contains("connect"), "the result of Go live is told, by name");
+
+			const QString vault = studio.dataFolder() + "/vault", second = id(1);
+			auto kept = [&] { return QDir(vault).entryList({"*" + second + "*"}, QDir::Files).size(); };
+			studio.selectDestination(second);
+			check(kept() == 1, "its key is in the vault under its own name");
+			check(clickItem(settings, "removeDestination") && studio.destinations().size() == 2 && shownText(settings, "removeDestination").startsWith("Confirm"), "Remove asks first");
+			check(clickItem(settings, "removeDestination") && studio.destinations().size() == 1 && kept() == 0, "and takes the key with it");
+			studio.removeDestination(id(0));
+			check(studio.destinations().size() == 1 && studio.message().contains("last destination"), "the last one stays");
+			studio.setStreamSetting("name", "");
+			settings->close();
+		}
 
 		// Optional end to end run for scripts/verify-stream.py: GetUp.exe --selftest --stream-to rtmp://127.0.0.1:P/live --stream-key K
 		const QStringList args = QCoreApplication::arguments();
@@ -1329,7 +1402,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		check(order.join(" ") == "appearance stream output audio video hotkeys accessibility advanced", "Down walks its pages in the order of OBS");
 		const struct { const char *page, *tab; int least; QStringList has; } pages[] = {
 			{"appearance", "", 5, {"Theme", "Performance mode (no effects or motion)", "Reset window layout"}},
-			{"stream", "", 5, {"Service", "Server address", "Stream key"}},
+			{"stream", "", 6, {"Service", "Server address", "Stream key", "Add destination"}},
 			{"output", "streaming", 9, {"Stream audio encoder", "Stream video encoder", "Video bitrate (kbps)"}},
 			{"output", "recording", 18, {"Recording folder", "Browse for the recording folder", "Recording format", "Video encoder", "Audio encoder", "Record audio track 1, on", "Video bitrate (kbps)"}},
 			{"output", "audio", 8, {"Stream audio bitrate (kbps)", "Recording audio bitrate (kbps)"}},
@@ -1679,6 +1752,174 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 	return failed ? 1 : 0;
 }
 
+// --selftest --destinations <url>,<url>,<url> --stream-key K --picture <video> [--soak <minutes>]: P05-03 with real streams. scripts/verify-stream.py runs the
+// servers and breaks the first one when a line "DO ..." asks for it.
+int destinationsPhase(StudioController &studio, QQuickWindow *win)
+{
+	int failed = 0;
+	auto check = [&](bool ok, const char *what) {
+		std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
+		std::fflush(stdout);
+		failed += !ok;
+	};
+	if (!studio.engineReady()) {
+		std::printf("SKIP engine: %s\n", qPrintable(studio.engineError()));
+		return studio.engineError().contains("Direct3D 11") ? 77 : 1;
+	}
+	const QStringList args = QCoreApplication::arguments();
+	auto arg = [&](const char *name) { const qsizetype i = args.indexOf(name); return i >= 0 ? args.value(i + 1) : QString(); };
+	const QStringList urls = arg("--destinations").split(',');
+	const int soak = arg("--soak").toInt();
+	auto dest = [&](int i) { return studio.destinations().value(i).toMap(); };
+	auto id = [&](int i) { return dest(i)["id"].toString(); };
+	auto is = [&](int i, const char *state) { return dest(i)["state"].toString() == state; };
+	auto sends = [&](int i) { return waitFor([&] { return is(i, "live") && dest(i)["bytes"].toULongLong() > 500000; }, 15000); }; // it joins with the next keyframe, up to 2 s later
+	auto pause = [](int ms) { waitFor([] { return false; }, ms); };
+	auto ask = [](const char *what) { std::printf("DO %s\n", what); std::fflush(stdout); };
+	auto shot = [&](const char *name, QQuickWindow *w) {
+		if (const QString base = arg("--screenshot"); !base.isEmpty())
+			check(w->grabWindow().save(QString(base).replace(".png", QString("-%1.png").arg(name))), name);
+	};
+	// While something happens to the others: `i` keeps sending on the same connection, and the recording goes on.
+	double seconds = 0, recorded = 0;
+	qulonglong bytes = 0;
+	auto mark = [&](int i) { seconds = dest(i)["seconds"].toDouble(), bytes = dest(i)["bytes"].toULongLong(), recorded = studio.recording()["seconds"].toDouble(); };
+	auto undisturbed = [&](int i) {
+		pause(1200);
+		const QVariantMap d = dest(i);
+		return d["state"] == "live" && d["reconnects"].toInt() == 0 && d["dropped"].toInt() == 0 && d["seconds"].toDouble() > seconds + 1 && d["bytes"].toULongLong() > bytes + 100000 &&
+		       studio.recording()["state"] == "recording" && studio.recording()["seconds"].toDouble() > recorded + 1 && studio.recording()["dropped"].toInt() == 0;
+	};
+
+	studio.addFileSource("media", arg("--picture")); // something that moves: a still picture gives the same packets to any encoder
+	studio.setSourceProperty(studio.items().value(0).toMap()["id"].toString(), "looping", "true");
+	QDir().mkpath(studio.dataFolder() + "/rec");
+	studio.setRecordingSetting("directory", arg("--record-to").isEmpty() ? studio.dataFolder() + "/rec" : arg("--record-to"));
+	const QStringList names{"Twitch", "YouTube", "TikTok"}; // what the user calls them; the addresses are all of this computer
+	for (int i = 0; i < urls.size(); ++i) {
+		if (i > 0)
+			studio.addDestination();
+		studio.setStreamSetting("server", urls[i]);
+		studio.setStreamSetting("key", arg("--stream-key"));
+		studio.setStreamSetting("name", names.value(i));
+	}
+	studio.setStreamSetting("retries", 2);
+	if (soak > 0) {
+		studio.setStreamSetting("videoBitrate", 2500);
+		studio.setRecordingSetting("videoBitrate", 2500);
+	}
+	studio.startRecording();
+	studio.startStreaming();
+	check(waitFor([&] { return is(0, "live") && is(1, "live") && is(2, "live"); }, 20000), "Go live starts the three");
+	check(studio.message().startsWith("GetUp is sending to Twitch, YouTube, and TikTok. Check on their pages"), "the result names them");
+	check(studio.recording()["state"] == "recording", "with a recording at the same time");
+
+	if (soak > 0) {
+		auto memory = [] {
+			PROCESS_MEMORY_COUNTERS_EX m{};
+			GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&m), sizeof m);
+			return double(m.PrivateUsage) / 1048576;
+		};
+		pause(30000); // buffers fill
+		const double before = memory();
+		QElapsedTimer t;
+		t.start();
+		bool steady = true;
+		for (qint64 n = 1; t.elapsed() < soak * 60000LL; ++n) {
+			for (int i = 0; i < 3; ++i)
+				steady &= is(i, "live") && dest(i)["reconnects"].toInt() == 0;
+			steady &= studio.recording()["state"] == "recording";
+			if (n % 30 == 1)
+				std::printf("soak %lld s, %.0f MB, kbps %.0f %.0f %.0f, dropped %d %d %d and %d recorded\n", t.elapsed() / 1000, memory(), dest(0)["kbps"].toDouble(), dest(1)["kbps"].toDouble(),
+					    dest(2)["kbps"].toDouble(), dest(0)["dropped"].toInt(), dest(1)["dropped"].toInt(), dest(2)["dropped"].toInt(), studio.recording()["dropped"].toInt());
+			std::fflush(stdout);
+			pause(2000);
+		}
+		check(steady, "the three streams and the recording never stopped");
+		check(dest(0)["dropped"].toInt() + dest(1)["dropped"].toInt() + dest(2)["dropped"].toInt() + studio.recording()["dropped"].toInt() == 0, "and dropped no frame");
+		const double grown = memory() - before;
+		check(grown < 50, qPrintable(QString("memory grew %1 MB").arg(grown, 0, 'f', 1)));
+	} else {
+		pause(2500);
+		shot("live", win);
+		QQuickWindow *settings = openSettings(win, "stream");
+		shot("settings", settings);
+		studio.setAppearance("theme", "light");
+		pause(300);
+		shot("settings-light", settings);
+		shot("live-light", win);
+		studio.setAppearance("theme", "dark");
+
+		mark(2);
+		ask("cut");
+		check(waitFor([&] { return is(0, "reconnecting"); }, 5000), "the first loses its server and tries again");
+		pause(600);
+		shot("reconnecting", win);
+		check(waitFor([&] { return is(0, "idle"); }, 20000) && dest(0)["outcome"] == "failed", "and gives up after its retries");
+		check(undisturbed(2) && is(1, "live") && dest(1)["reconnects"].toInt() == 0, "the other two and the recording never noticed");
+		check(studio.message().startsWith("Twitch: ") && shownText(win, "streamFailed") == "Twitch failed: see why", "the window says which one failed");
+		shot("failed", win);
+		shot("settings-failed", settings);
+		const QSize size = win->size();
+		win->resize(win->minimumSize());
+		settings->resize(settings->minimumSize());
+		pause(600);
+		shot("failed-min", win);
+		shot("settings-failed-min", settings);
+		const auto *stop = shownItem(win->contentItem(), "recordButton"), *gear = shownItem(win->contentItem(), "openSettings");
+		check(stop && gear && gear->mapToScene(QPointF(0, gear->height())).y() <= win->height() && stop->mapToScene(QPointF(0, stop->height())).y() <= win->height(), "in the smallest window every button is still there");
+		win->resize(size);
+		ask("restore");
+		pause(500);
+		mark(2);
+		studio.startDestination(id(0));
+		check(sends(0) && undisturbed(2), "it starts again while the others go on");
+		check(studio.message().startsWith("GetUp is sending to Twitch. ") && !shownItem(win->contentItem(), "streamFailed"), "and its failure is gone from the window");
+
+		for (const auto &[x, y] : {std::pair{0, 1}, {1, 0}}) {
+			mark(2);
+			studio.stopDestination(id(x));
+			check(waitFor([&] { return is(x, "idle"); }, 10000) && dest(x)["outcome"] == "ended" && is(y, "live"), qPrintable(QString("stop %1: only that one stops").arg(names[x])));
+			studio.stopDestination(id(y));
+			check(waitFor([&] { return is(y, "idle"); }, 10000) && dest(y)["outcome"] == "ended" && undisturbed(2), qPrintable(QString("then %1: the last one goes on").arg(names[y])));
+			studio.startStreaming(); // what is ticked and not running
+			check(sends(0) && sends(1) && undisturbed(2), "Go live again brings both back");
+		}
+
+		studio.stopDestination(id(0));
+		waitFor([&] { return is(0, "idle"); }, 10000);
+		mark(2);
+		bool clean = true;
+		for (int ms : {0, 30, 120, 400, 900}) { // before, while and after the server answers
+			studio.startDestination(id(0));
+			if (ms > 0)
+				pause(ms);
+			studio.stopDestination(id(0));
+			clean &= waitFor([&] { return is(0, "idle"); }, 15000) && dest(0)["error"].toString().isEmpty();
+		}
+		check(clean && undisturbed(2), "Stop right after Start, five times: always clean, and the others go on");
+		studio.stopDestination(id(1));
+		waitFor([&] { return is(1, "idle"); }, 10000);
+		studio.startStreaming();
+		pause(50);
+		studio.stopStreaming();
+		check(waitFor([&] { return studio.streaming()["state"] == "idle"; }, 20000) && dest(0)["error"].toString().isEmpty() && dest(1)["error"].toString().isEmpty() && dest(2)["outcome"] == "ended",
+		      "Stop all right after Go live: the three end, none of them as a failure");
+		check(studio.recording()["state"] == "recording", "the recording is still going");
+		studio.startStreaming();
+		check(waitFor([&] { return is(0, "live") && is(1, "live") && is(2, "live"); }, 20000), "the three start once more");
+		pause(3500);
+		settings->close();
+	}
+	studio.stopStreaming();
+	check(waitFor([&] { return studio.streaming()["state"] == "idle"; }, 20000) && dest(0)["outcome"] == "ended" && dest(1)["outcome"] == "ended" && dest(2)["outcome"] == "ended", "Stop all ends the three");
+	studio.stopRecording();
+	check(waitFor([&] { return studio.recording()["state"] == "idle"; }, 25000) && studio.recording()["error"].toString().isEmpty(), "the recording ends last");
+	std::printf("RECORDING %s\n", qPrintable(studio.recording()["path"].toString()));
+	std::printf(failed ? "destinations: %d FAILED\n" : "destinations: all passed\n", failed);
+	return failed ? 1 : 0;
+}
+
 // --persist-phase write|verify|clean --data-dir <dir>: one phase of scripts/verify-persist.py (real restarts of the app).
 //   write:  edits scenes, settings, key and mixer, waits for the autosave, then dies without a clean exit (exit code 42).
 //   verify: everything is back after the crash and the crash is reported; exercises collections and profiles; exits normally.
@@ -1723,6 +1964,11 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.setStreamSetting("server", "rtmp://127.0.0.1:1935/live?token=PERSIST-SENTINEL-KEY-777");
 		studio.setStreamSetting("delay", 3);
 		studio.setStreamSetting("key", "PERSIST-SENTINEL-KEY-777");
+		studio.addDestination();
+		studio.setStreamSetting("service", "Twitch");
+		studio.setStreamSetting("name", "Second channel");
+		studio.setStreamSetting("key", "PERSIST-SENTINEL-KEY-888");
+		studio.enableDestination(studio.destinations().last().toMap()["id"].toString(), false);
 		studio.setAudioVolume("desktop", -12.5);
 		studio.addFilter("audio:mic", "gain_filter", "Boost");
 		studio.setFilterProperty(studio.filters("audio:mic").value(0).toMap()["id"].toString(), "db", "6");
@@ -1754,6 +2000,12 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		check(ss["server"].toString() == "rtmp://127.0.0.1:1935/live" && ss["delay"].toInt() == 3 && ss["hasKey"].toBool(), "stream settings restored and the key is back from the vault");
 		check(!QJsonDocument::fromVariant(ss).toJson().contains("PERSIST-SENTINEL"), "the key is still never read back into the UI");
 		const QString whole = getup::storage::Vault(studio.dataFolder() + "/vault").load("server-" + studio.profiles().first().toMap()["id"].toString()).value_or("");
+		const QVariantMap other = studio.destinations().value(1).toMap();
+		check(studio.destinations().size() == 2 && other["name"].toString() == "Second channel" && !other["enabled"].toBool() && studio.destinations().first().toMap()["enabled"].toBool(), "the second destination and its tick are restored");
+		studio.selectDestination(other["id"].toString());
+		check(studio.streamSettings()["service"].toString() == "Twitch" && studio.revealStreamKey(win) == "PERSIST-SENTINEL-KEY-888", "with its own key");
+		studio.concealStreamKey(win);
+		studio.selectDestination(studio.destinations().first().toMap()["id"].toString());
 		check(ss["serverHidden"].toBool() && whole == "rtmp://127.0.0.1:1935/live?token=PERSIST-SENTINEL-KEY-777", "the token of the address is back from the vault");
 		check(qAbs(studio.audio()["desktop"].toMap()["volumeDb"].toDouble() + 12.5) < 0.01 && studio.audio()["desktop"].toMap()["muted"].toBool(), "fader and mute restored");
 		check(studio.audio()["mic"].toMap()["state"].toString() == "off", "the microphone is still off: nothing starts listening unasked");
@@ -1805,6 +2057,12 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.librarySwitch("profile", defPro);
 		check(studio.streamSettings()["hasKey"].toBool() && studio.streamSettings()["serverHidden"].toBool() && studio.recordingSettings()["container"].toString() == "mp4", "switching back brings the settings and the key");
 		check(studio.videoSettings()["width"].toInt() == 1080, "the canvas belongs to the profile");
+		const QString vaultDir = studio.dataFolder() + "/vault";
+		const auto secrets = QDir(vaultDir).entryList(QDir::Files).size();
+		studio.libraryDuplicate("profile", defPro, "Twin");
+		check(secrets == 3 && QDir(vaultDir).entryList(QDir::Files).size() == 6, "a copy of a profile has the keys of all its destinations");
+		studio.libraryDelete("profile", byName(studio.profiles(), "Twin"));
+		check(QDir(vaultDir).entryList(QDir::Files).size() == 3, "and deleting it deletes them");
 		const QString exportProfile = studio.dataFolder() + "/exported-profile.json";
 		studio.libraryExport("profile", defPro, exportProfile);
 		QFile pf(exportProfile);
@@ -2031,6 +2289,26 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		std::fflush(stdout);
 		waitFor([&] { return QFileInfo::exists(studio.dataFolder() + "/release"); }, 60000);
 	}
+	if (phase == "onedestination") { // the profile has the form from before there could be several
+		check(studio.destinations().size() == 1 && studio.streamSettings()["server"].toString() == "rtmp://127.0.0.1:1935/live", "its destination is the only one");
+		check(studio.revealStreamKey(win) == "PERSIST-SENTINEL-KEY-777", "and has its key");
+		studio.setStreamSetting("delay", 4);
+		studio.saveNow();
+	}
+	if (phase == "baddestinations") { // the same one twice, something that is not one, and one with a wrong id and service
+		QStringList ids;
+		for (const QVariant &d : studio.destinations())
+			ids << d.toMap()["id"].toString();
+		check(ids.size() == 4 && ids.removeDuplicates() == 0 && ids[0] == "main" && ids.filter(QRegularExpression("^[A-Za-z0-9]{1,16}$")).size() == 4, "each one gets an id of its own");
+		int keys = 0;
+		for (const QString &id : ids) {
+			studio.selectDestination(id);
+			keys += studio.streamSettings()["hasKey"].toBool();
+		}
+		check(keys == 1 && studio.notice().contains("service"), "only the real one has the key, and what was reset is told");
+		studio.startStreaming();
+		check(studio.message().startsWith("No stream was started.") && studio.streaming()["state"].toString() == "idle", "and nothing starts by surprise");
+	}
 	if (phase == "second") { // a second window on a folder that is in use
 		check(studio.notice().contains("already open"), "the second window says the setup is in use");
 		check(studio.collections().isEmpty() && studio.scenes().size() == 1, "it starts empty");
@@ -2172,7 +2450,7 @@ int main(int argc, char *argv[])
 	if (selftest) {
 		int rc = 1;
 		QTimer::singleShot(0, &app, [&] {
-			rc = selfTest(studio, win);
+			rc = app.arguments().contains("--destinations") ? destinationsPhase(studio, win) : selfTest(studio, win);
 			QCoreApplication::exit(rc);
 		});
 		app.exec();

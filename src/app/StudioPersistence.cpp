@@ -12,6 +12,7 @@
 #include <QScreen>
 #include <QStandardPaths>
 #include <QUrl>
+#include <QUuid>
 
 using namespace getup::obs;
 using getup::storage::LoadResult;
@@ -20,8 +21,10 @@ namespace {
 const char *const kRecordingKeys[] = {"directory", "filenameFormat", "container", "videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "tracks", "replaySeconds"};
 const char *const kStreamNumberKeys[] = {"videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "delay", "retries"};
 
-QString keyRef(const QString &profileId) { return "stream-" + profileId; }
-QString serverRef(const QString &profileId) { return "server-" + profileId; } // only an address with "?": a token can follow it
+const char *const kFirstDestination = "main"; // of a new profile, and of one saved when there was only one: its secrets are under the profile alone
+QString refOf(const char *what, const QString &profileId, const QString &destinationId) { return what + profileId + (destinationId == kFirstDestination ? QString() : "-" + destinationId); }
+QString keyRef(const QString &profileId, const QString &destinationId) { return refOf("stream-", profileId, destinationId); }
+QString serverRef(const QString &profileId, const QString &destinationId) { return refOf("server-", profileId, destinationId); } // only an address with "?": a token can follow it
 
 QString localPath(const QString &p) { return p.startsWith("file:") ? QUrl(p).toLocalFile() : p; }
 
@@ -64,10 +67,11 @@ void StudioController::resetProfileDefaults()
 			{"replaySeconds", 30}};
 	streamSettings_ = {{"videoEncoder", "obs_x264"}, {"audioEncoder", "ffmpeg_aac"}, {"videoBitrate", 6000}, {"audioBitrate", 160}, {"delay", 0}, {"retries", 20}};
 	applyVideo({{"width", 1920}, {"height", 1080}, {"fps", "60"}}); // outputs are idle whenever a profile loads
-	streamService_.clear();
-	streamServer_.clear();
-	customServer_.clear();
-	streamKey_.clear();
+	destinations_.clear();
+	starting_.clear();
+	selectedDestination_ = 0;
+	newDestination(kFirstDestination);
+	streaming_ = idleStream();
 	publishStreamSettings();
 }
 
@@ -80,9 +84,12 @@ QJsonObject StudioController::profileDoc() const
 		rec[k] = QJsonValue::fromVariant(recSettings_.value(k));
 	for (const char *k : kStreamNumberKeys)
 		stream[k] = QJsonValue::fromVariant(streamSettings_.value(k));
-	stream["service"] = streamService_;
-	stream["server"] = streamSettings_["server"].toString();
-	stream["customServer"] = (streamService_.isEmpty() ? streamServer_ : customServer_).section('?', 0, 0);
+	QJsonArray destinations;
+	for (const Destination &d : destinations_)
+		destinations.append(QJsonObject{{"id", d.id}, {"name", d.name}, {"enabled", d.enabled}, {"service", d.service},
+						{"server", d.service.isEmpty() ? d.server.section('?', 0, 0) : d.server},
+						{"customServer", (d.service.isEmpty() ? d.server : d.customServer).section('?', 0, 0)}});
+	stream["destinations"] = destinations;
 	const QJsonObject video{{"width", videoSettings_["width"].toInt()}, {"height", videoSettings_["height"].toInt()}, {"fps", videoSettings_["fps"].toString()}};
 	return {{"recording", rec}, {"stream", stream}, {"video", video}}; // no key and no "?..." of the address: they live in the vault
 }
@@ -119,29 +126,46 @@ void StudioController::applyProfile(const QString &id, QStringList &notes)
 		const QJsonObject vid = r.doc.value("video").toObject();
 		if (!vid.isEmpty() && !applyVideo(vid.toVariantMap()).ok())
 			bad << "video";
-		customServer_ = st.value("customServer").toString();
-		if (const auto whole = vault_->load(serverRef(id)))
-			customServer_ = QString::fromUtf8(*whole);
-		else if (customServer_.contains('?')) // saved by a version that kept it in the document; the next save removes it there
-			vault_->store(serverRef(id), customServer_.toUtf8());
-		streamServer_ = customServer_;
-		if (st.contains("service") && !st.value("service").toString().isEmpty()) {
-			if (applyStreamSetting("service", st.value("service").toString()).ok()) { // picks the first server of the preset
-				const QString server = st.value("server").toString();
-				for (const QVariant &o : streamServers_)
-					if (o.toMap().value("value").toString() == server)
-						streamServer_ = server;
-			} else {
-				bad << "service";
+		QJsonArray saved = st.value("destinations").toArray();
+		if (saved.isEmpty()) // from before there could be more than one
+			saved.append(st);
+		destinations_.clear();
+		for (const QJsonValue &v : saved) {
+			const QJsonObject o = v.toObject();
+			static const QRegularExpression good("^[A-Za-z0-9]{1,16}$");
+			QString own = o.value("id").toString(saved.size() == 1 ? kFirstDestination : "");
+			if (!good.match(own).hasMatch() || findDestination(own))
+				own = QUuid::createUuid().toString(QUuid::Id128).left(12);
+			Destination &d = newDestination(own);
+			selectedDestination_ = destinations_.size() - 1; // applyStreamSetting works on the selected one
+			d.name = o.value("name").toString().simplified().left(40);
+			d.enabled = o.value("enabled").toBool(true);
+			d.customServer = o.value("customServer").toString();
+			if (const auto whole = vault_->load(serverRef(id, own)))
+				d.customServer = QString::fromUtf8(*whole);
+			else if (d.customServer.contains('?')) // saved by a version that kept it in the document; the next save removes it there
+				vault_->store(serverRef(id, own), d.customServer.toUtf8());
+			d.server = d.customServer;
+			if (!o.value("service").toString().isEmpty()) {
+				if (applyStreamSetting("service", o.value("service").toString()).ok()) { // picks the first server of the preset
+					const QString server = o.value("server").toString();
+					for (const QVariant &s : streamServers_)
+						if (s.toMap().value("value").toString() == server)
+							d.server = server;
+				} else {
+					bad << "service";
+				}
 			}
 		}
+		selectedDestination_ = 0;
 		if (!bad.isEmpty())
 			notes << QString("Some saved settings were not valid on this computer and were reset: %1.").arg(bad.join(", "));
 	}
 	QString why;
-	if (const auto key = vault_->load(keyRef(id), &why))
-		streamKey_ = QString::fromUtf8(*key);
-	else if (!why.isEmpty())
+	for (Destination &d : destinations_)
+		if (const auto key = vault_->load(keyRef(id, d.id), &why))
+			d.key = QString::fromUtf8(*key);
+	if (!why.isEmpty())
 		notes << why;
 	publishStreamSettings();
 }
@@ -274,6 +298,7 @@ void StudioController::initPersistence()
 		loading_ = false;
 		setNotice({"GetUp is already open with this saved setup. This window starts empty and nothing in it will be saved."});
 		emit streamChanged();
+		emit streamSettingsChanged();
 		emit recordingChanged();
 		emit videoChanged();
 		return;
@@ -297,6 +322,7 @@ void StudioController::initPersistence()
 	refreshLibraries();
 	setNotice(notes);
 	emit streamChanged();
+	emit streamSettingsChanged();
 	emit recordingChanged();
 	emit videoChanged();
 }
@@ -379,6 +405,9 @@ void StudioController::shutdown()
 		return;
 	hotkeys_.reset(); // nothing may start or stop an output from here on
 	saveNow(); // first: when Windows is shutting down it may not wait for the files below
+	for (Destination &d : destinations_) // all at once: each one waits for its end when it is destroyed
+		if (d.streamer->active())
+			(void)d.streamer->stop();
 	recorder_.reset(); // finishes a running recording
 	if (replayBuffer_) { // a replay asked for just before closing still gets written and listed
 		replayBuffer_->close();
@@ -426,7 +455,8 @@ void StudioController::storeStreamSecrets()
 {
 	if (!persistReady_ || activeProfile_.isEmpty())
 		return;
-	const QString server = streamService_.isEmpty() ? streamServer_ : customServer_;
+	const Destination &d = destination();
+	const QString server = d.service.isEmpty() ? d.server : d.customServer;
 	QStringList problems;
 	auto store = [&](const QString &ref, const QString &secret, const QString &what) {
 		QString err;
@@ -435,10 +465,19 @@ void StudioController::storeStreamSecrets()
 		else if (!secret.isEmpty() && !vault_->store(ref, secret.toUtf8(), &err))
 			problems << what + " could not be saved and will be forgotten when you close GetUp: " + err;
 	};
-	store(keyRef(activeProfile_), streamKey_, "The stream key");
-	store(serverRef(activeProfile_), server.contains('?') ? server : QString(), "The server address");
+	store(keyRef(activeProfile_, d.id), d.key, "The stream key");
+	store(serverRef(activeProfile_, d.id), server.contains('?') ? server : QString(), "The server address");
 	if (!problems.isEmpty())
 		setNotice(problems);
+}
+
+void StudioController::forgetSecrets(const QString &destinationId)
+{
+	if (!persistReady_ || activeProfile_.isEmpty())
+		return;
+	const bool key = vault_->remove(keyRef(activeProfile_, destinationId)), server = vault_->remove(serverRef(activeProfile_, destinationId));
+	if (!key || !server)
+		setNotice({"The stream key of the removed destination could not be deleted from this computer. It goes when you delete this profile."});
 }
 
 // ---- collections and profiles ---------------------------------------------------------------
@@ -478,6 +517,7 @@ void StudioController::librarySwitch(const QString &kind, const QString &id)
 	setNotice(notes);
 	report({});
 	emit streamChanged();
+	emit streamSettingsChanged();
 	emit recordingChanged();
 	emit videoChanged();
 }
@@ -512,9 +552,9 @@ void StudioController::libraryDuplicate(const QString &kind, const QString &id, 
 	if (copy.isEmpty())
 		return report(fail(err));
 	if (kind == "profile")
-		for (const auto &ref : {keyRef, serverRef})
-			if (const auto secret = vault_->load(ref(id)))
-				vault_->store(ref(copy), *secret);
+		for (QString ref : vault_->refsOf(id))
+			if (const auto secret = vault_->load(ref))
+				vault_->store(ref.replace(id, copy), *secret);
 	refreshLibraries();
 	report({});
 }
@@ -553,8 +593,8 @@ void StudioController::libraryDelete(const QString &kind, const QString &id)
 	if (!lib(kind).remove(id, &err))
 		return report(fail(err));
 	if (kind == "profile")
-		for (const auto &ref : {keyRef, serverRef})
-			vault_->remove(ref(id));
+		for (const QString &ref : vault_->refsOf(id))
+			vault_->remove(ref);
 	refreshLibraries();
 	report({});
 }

@@ -21,6 +21,15 @@ QString Vault::pathFor(const QString &ref) const
 	return ok.match(ref).hasMatch() ? QDir(dir_).filePath(ref + ".bin") : QString();
 }
 
+QStringList Vault::refsOf(const QString &id) const
+{
+	if (pathFor(id).isEmpty())
+		return {};
+	QStringList refs = QDir(dir_).entryList({"*-" + id + "*.bin"}, QDir::Files);
+	for (QString &r : refs)
+		r.chop(4);
+	return refs;
+}
 bool Vault::contains(const QString &ref) const { return !pathFor(ref).isEmpty() && QFile::exists(pathFor(ref)); }
 
 bool Vault::store(const QString &ref, const QByteArray &secret, QString *error) const

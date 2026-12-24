@@ -178,6 +178,36 @@ void Streamer::onStop(void *p, calldata_t *cd)
 	s->phase = kFinished;
 }
 
+Status checkStreamConfig(const StreamConfig &cfg)
+{
+	auto err = [](const char *code, std::string msg) { return Status{Error{code, std::move(msg), {}}}; };
+	if (cfg.server.empty())
+		return err("server_missing", "Enter the server address of your streaming service.");
+	if (cfg.service.empty() &&
+	    (!(lowerStartsWith(cfg.server, "rtmp://") || lowerStartsWith(cfg.server, "rtmps://")) || streamServerHost(cfg.server).empty() ||
+	     cfg.server.size() > kMaxUrl || hasBadChars(cfg.server)))
+		return err("server_invalid", "The server address must be a rtmp:// or rtmps:// URL without spaces.");
+	if (cfg.key.size() > kMaxKey || std::any_of(cfg.key.begin(), cfg.key.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; }))
+		return err("key_invalid", "The stream key is too long or contains invalid characters.");
+	if (!cfg.service.empty()) {
+		const auto known = listStreamServices();
+		if (std::find(known.begin(), known.end(), cfg.service) == known.end())
+			return err("service_unknown", "That streaming service is not in the list.");
+		const auto servers = listStreamServers(cfg.service);
+		if (std::none_of(servers.begin(), servers.end(), [&](const ServerOption &o) { return o.url == cfg.server; }))
+			return err("server_invalid", "Choose one of the servers offered for this service.");
+		if (cfg.key.empty())
+			return err("key_missing", "Enter the stream key of your account for this service.");
+	}
+	if (cfg.videoBitrateKbps < 100 || cfg.videoBitrateKbps > 100000 || cfg.audioBitrateKbps < 32 || cfg.audioBitrateKbps > 1024)
+		return err("config_invalid", "Video bitrate must be 100-100000 kbps and audio bitrate 32-1024 kbps.");
+	if (cfg.delaySec < 0 || cfg.delaySec > 900 || cfg.reconnectRetries < 0 || cfg.reconnectRetries > 100 || cfg.reconnectSec < 1 || cfg.reconnectSec > 60)
+		return err("config_invalid", "Delay must be 0-900 s, retries 0-100 and the retry wait 1-60 s.");
+	if (const StreamProfileCheck p = checkStreamProfile(cfg); !p.error.empty())
+		return err("encoder_incompatible", p.error);
+	return {};
+}
+
 Streamer::~Streamer()
 {
 	if (!output_)
@@ -245,6 +275,14 @@ Status Streamer::start(const StreamConfig &cfg)
 	info(); // reaps a finished session so the state below is current
 	if (output_)
 		return err("already_streaming", "A stream is already in progress.");
+	const Status s = begin(cfg);
+	if (!s.ok())
+		last_.lastError = s.error.message;
+	return s;
+}
+
+Status Streamer::begin(const StreamConfig &cfg)
+{
 	last_ = {};
 	kbps_ = 0;
 	cancelling_ = false;
@@ -252,30 +290,8 @@ Status Streamer::start(const StreamConfig &cfg)
 	if (const size_t q = cfg.server.find('?'); q != std::string::npos)
 		getup::addKnownSecret(cfg.server.substr(q + 1));
 
-	if (cfg.server.empty())
-		return err("server_missing", "Enter the server address of your streaming service.");
-	if (cfg.service.empty() &&
-	    (!(lowerStartsWith(cfg.server, "rtmp://") || lowerStartsWith(cfg.server, "rtmps://")) || streamServerHost(cfg.server).empty() ||
-	     cfg.server.size() > kMaxUrl || hasBadChars(cfg.server)))
-		return err("server_invalid", "The server address must be a rtmp:// or rtmps:// URL without spaces.");
-	if (cfg.key.size() > kMaxKey || std::any_of(cfg.key.begin(), cfg.key.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; }))
-		return err("key_invalid", "The stream key is too long or contains invalid characters.");
-	if (!cfg.service.empty()) {
-		const auto known = listStreamServices();
-		if (std::find(known.begin(), known.end(), cfg.service) == known.end())
-			return err("service_unknown", "That streaming service is not in the list.");
-		const auto servers = listStreamServers(cfg.service);
-		if (std::none_of(servers.begin(), servers.end(), [&](const ServerOption &o) { return o.url == cfg.server; }))
-			return err("server_invalid", "Choose one of the servers offered for this service.");
-		if (cfg.key.empty())
-			return err("key_missing", "Enter the stream key of your account for this service.");
-	}
-	if (cfg.videoBitrateKbps < 100 || cfg.videoBitrateKbps > 100000 || cfg.audioBitrateKbps < 32 || cfg.audioBitrateKbps > 1024)
-		return err("config_invalid", "Video bitrate must be 100-100000 kbps and audio bitrate 32-1024 kbps.");
-	if (cfg.delaySec < 0 || cfg.delaySec > 900 || cfg.reconnectRetries < 0 || cfg.reconnectRetries > 100 || cfg.reconnectSec < 1 || cfg.reconnectSec > 60)
-		return err("config_invalid", "Delay must be 0-900 s, retries 0-100 and the retry wait 1-60 s.");
-	if (const StreamProfileCheck p = checkStreamProfile(cfg); !p.error.empty())
-		return err("encoder_incompatible", p.error);
+	if (const Status s = checkStreamConfig(cfg); !s.ok())
+		return s;
 	if (obs_source_t *prog = obs_get_output_source(0))
 		obs_source_release(prog);
 	else

@@ -105,6 +105,11 @@ int main(int argc, char **argv)
 	writeRaw(root + "/vault/k1.bin", tampered);
 	check(!vault.load("k1", &err).has_value() && err.contains("Enter it again"), "a damaged blob fails cleanly and asks for re-entry");
 	check(vault.remove("k1") && !vault.contains("k1") && vault.remove("k1"), "remove (idempotent)");
+	for (const char *ref : {"stream-p1", "stream-p1-d2", "server-p1-d2", "stream-p2"})
+		vault.store(ref, secret);
+	QStringList of = vault.refsOf("p1");
+	of.sort();
+	check(of == QStringList{"server-p1-d2", "stream-p1", "stream-p1-d2"} && vault.refsOf("*").isEmpty() && vault.refsOf("").isEmpty(), "every secret of a profile is found, and only those");
 
 	// ---- the secret never reached any file of the folder ----
 	bool leak = false;

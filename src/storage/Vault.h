@@ -1,6 +1,7 @@
 #pragma once
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 
 #include <optional>
 
@@ -15,6 +16,7 @@ public:
 	std::optional<QByteArray> load(const QString &ref, QString *error = nullptr) const; // nullopt: not stored, or not readable by this user
 	bool remove(const QString &ref) const;
 	bool contains(const QString &ref) const;
+	QStringList refsOf(const QString &id) const; // every ref with this id in it
 
 private:
 	QString pathFor(const QString &ref) const; // "" for an invalid ref

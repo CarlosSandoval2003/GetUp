@@ -75,16 +75,19 @@ class StudioController : public QObject {
 	// `installed` is false until the DirectShow filter is registered once as administrator (virtualcam-install.bat in the runtime).
 	Q_PROPERTY(QVariantMap virtualCam READ virtualCam NOTIFY virtualCamChanged)
 	// Not CONSTANT: QML gets `studio` before start() fills them, and a constant property never notifies.
-	// Streaming to one RTMP(S) server. streaming = {state: idle|connecting|live|reconnecting|stopping, seconds, bytes, kbps,
-	// frames, dropped, congestion, reconnects, attempt, cancelling, error, host, outcome: "" | ended | failed (the last stream)};
+	// Streaming to one or more RTMP(S) servers, each on its own. destinations = [{id, name, enabled (Go live starts it), selected (the one
+	// in streamSettings), problem (why it cannot start, "" when it can), text (its state in words), state: idle|connecting|live|reconnecting|stopping,
+	// seconds, bytes, kbps, frames, dropped, congestion, reconnects, attempt, cancelling, error, outcome: "" | ended | failed (the last stream)}];
 	// live = the server accepts what GetUp sends; whether the channel is public is only known on the service's page.
-	// streamSettings = {service, server, serverHidden, destination, hasKey, videoEncoder, audioEncoder, videoBitrate, audioBitrate,
-	// delay, retries, warning, profileWarning}. The key is not in it (see revealStreamKey), nor what follows "?" in the address,
+	// streaming = the destination that is furthest on, for "is anything streaming?": host names the active ones, outcome is failed if one failed.
+	// streamSettings = {service, server, serverHidden, destination, name, hasKey, warning} of the selected destination and {videoEncoder,
+	// audioEncoder, videoBitrate, audioBitrate, delay, retries, profileWarning} of all. The key is not in it (see revealStreamKey), nor what follows "?" in the address,
 	// which can be a token (serverHidden says that there is something). streamServices = preset names; streamServers = [{label, value}] of the chosen preset.
+	Q_PROPERTY(QVariantList destinations READ destinations NOTIFY streamChanged)
 	Q_PROPERTY(QVariantMap streaming READ streaming NOTIFY streamChanged)
-	Q_PROPERTY(QVariantMap streamSettings READ streamSettings NOTIFY streamChanged)
-	Q_PROPERTY(QStringList streamServices READ streamServices NOTIFY streamChanged)
-	Q_PROPERTY(QVariantList streamServers READ streamServers NOTIFY streamChanged)
+	Q_PROPERTY(QVariantMap streamSettings READ streamSettings NOTIFY streamSettingsChanged)
+	Q_PROPERTY(QStringList streamServices READ streamServices NOTIFY streamSettingsChanged)
+	Q_PROPERTY(QVariantList streamServers READ streamServers NOTIFY streamSettingsChanged)
 	// Saved setup. collections / profiles = [{id, name, active}]. A collection is the scenes, sources and mixer; a profile is the
 	// recording and stream settings. Both autosave 1.5 s after a change and on exit; the stream key goes to a DPAPI vault, never
 	// to a document. `notice` is a sentence about what loading did (crash recovery, restored backup, left-out sources) until dismissed.
@@ -164,6 +167,7 @@ public:
 	QString notice() const { return notice_; }
 	QVariantMap saving() const { return saving_; }
 	QString dataFolder() const { return QDir::toNativeSeparators(dataDir_); }
+	QVariantList destinations() const { return destinationList_; }
 	QVariantMap streaming() const { return streaming_; }
 	QVariantMap streamSettings() const { return streamSettings_; }
 	QStringList streamServices() const { return streamServices_; }
@@ -282,10 +286,17 @@ public:
 	// key: directory | filenameFormat | container | videoEncoder | audioEncoder | videoBitrate | audioBitrate | tracks | replaySeconds.
 	// Refused while recording or buffering (the running output keeps its own settings).
 	Q_INVOKABLE void setRecordingSetting(const QString &key, const QVariant &value);
-	Q_INVOKABLE void startStreaming(); // deliberate: only ever called from the Go live button
-	Q_INVOKABLE void stopStreaming();
-	// key: service | server | key | videoEncoder | audioEncoder | videoBitrate | audioBitrate | delay | retries. Refused while streaming.
+	Q_INVOKABLE void startStreaming(); // every enabled destination, or none if one cannot start. Deliberate: only ever called from the Go live button
+	Q_INVOKABLE void stopStreaming();  // all of them
+	Q_INVOKABLE void startDestination(const QString &id);
+	Q_INVOKABLE void stopDestination(const QString &id);
+	Q_INVOKABLE void addDestination(); // and selects it
+	Q_INVOKABLE void removeDestination(const QString &id); // with its key; refused while it streams, and for the last one
+	Q_INVOKABLE void selectDestination(const QString &id);
+	Q_INVOKABLE void enableDestination(const QString &id, bool on);
 	Q_INVOKABLE void setVideoSetting(const QString &key, const QVariant &value); // width | height | fps | size ("WxH")
+	// Of the selected destination: name | service | server | key, refused while it streams. Of all: videoEncoder | audioEncoder | videoBitrate |
+	// audioBitrate | delay | retries, refused while any does.
 	Q_INVOKABLE void setStreamSetting(const QString &key, const QVariant &value);
 	// The saved key, only when the user asks to see it. Until concealStreamKey, screen captures leave that window out.
 	Q_INVOKABLE QString revealStreamKey(QObject *window);
@@ -329,6 +340,7 @@ signals:
 	void noticeChanged();
 	void savingChanged();
 	void streamChanged();
+	void streamSettingsChanged();
 	void audioChanged();
 	void audioKeysChanged();
 	void audioLevelsChanged();
@@ -373,7 +385,24 @@ private:
 	std::unique_ptr<getup::obs::ReplayBuffer> replayBuffer_; // same rule as recorder_
 	std::unique_ptr<getup::obs::VirtualCam> virtualCam_; // same rule as recorder_
 	std::unique_ptr<getup::obs::RemuxQueue> remux_; // cancels a running copy before the runtime goes
-	std::unique_ptr<getup::obs::Streamer> streamer_; // stops the stream before the recorder, studio and runtime go
+	struct Destination {
+		QString id; // kept in the profile; its secrets are in the vault under it
+		QString name, service, server, customServer, key;
+		bool enabled = true;
+		QString problem;
+		QVariantMap status;
+		std::unique_ptr<getup::obs::Streamer> streamer;
+	};
+	std::vector<Destination> destinations_; // never empty once started. Streams stop before the recorder, studio and runtime go
+	size_t selectedDestination_ = 0;
+	QStringList starting_; // asked to start and not yet told about
+	QVariantList destinationList_;
+	Destination &destination() { return destinations_[selectedDestination_]; }
+	Destination *findDestination(const QString &id);
+	Destination &newDestination(const QString &id);
+	QStringList destinationNames() const;
+	void publishDestinations();
+	void startDestinations(const std::vector<Destination *> &go);
 	std::unique_ptr<getup::obs::Preview> programPreview_; // Studio Mode's program display (declared after studio_: destroyed first)
 	std::vector<std::unique_ptr<Projector>> projectors_; // destroyed first: their displays go before studio_ and runtime_
 	std::unique_ptr<getup::obs::Preview> preview_; // destroyed before recorder_, studio_ and runtime_ (declared after them)
@@ -413,10 +442,12 @@ private:
 	bool applyCollection(const QString &id, QStringList &notes);
 	void loadActive(QStringList &notes);
 	void storeStreamSecrets();
+	void forgetSecrets(const QString &destinationId);
+	static QVariantMap idleStream();
 	void setNotice(const QStringList &parts);
 	void refreshLibraries();
 	getup::storage::Library &lib(const QString &kind) { return kind == "profile" ? *profilesLib_ : *collectionsLib_; }
-	getup::obs::StreamConfig streamConfig() const;
+	getup::obs::StreamConfig streamConfig(const Destination &d) const;
 	void publishStreamSettings();
 	void pollAudio();                  // 30 Hz: levels; every 2 s also re-checks that chosen devices still exist
 	void reportAudio(const getup::obs::Status &s); // message + republish, without rebuilding the scene lists
@@ -451,7 +482,6 @@ private:
 	QVariantMap streaming_, streamSettings_;
 	QStringList streamServices_;
 	QVariantList streamServers_;
-	QString streamService_, streamServer_, customServer_, streamKey_;
 	QVariantMap vcam_{{"state", "idle"}, {"installed", false}, {"error", ""}};
 	QVariantList conversions_, clips_;
 	QVariantMap recording_, recSettings_, replay_{{"state", "idle"}};
