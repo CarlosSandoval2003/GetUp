@@ -92,6 +92,12 @@ Window {
         saveText: win.saveText
         onResetLayout: win.resetLayout()
     }
+    GoLiveDialog {
+        id: goLiveDialog
+        objectName: "goLiveDialog"
+        studio: win.studio
+        onConfigure: (id) => id === "" ? settings.open("stream") : settings.openDestination(id)
+    }
     CloseDialog {
         id: closeDialog
         objectName: "closeDialog"
@@ -736,6 +742,7 @@ Window {
                     width: Math.min(implicitWidth, parent.width)
                     elide: Text.ElideRight
                     text: !visible ? "" : live.reduce((a, b) => b.seconds > a.seconds ? b : a).text + (alone ? "  " + Math.round(live[0].kbps) + " kbps" : " to " + names) + (dropped > 0 ? "  dropped " + dropped : "")
+                        + (win.studio.streamPlan.overloaded ? "  skipped " + win.studio.streamPlan.skipped : "") // dropped: the connection; skipped: this computer
                     Accessible.name: alone ? text + " to " + names : text
                 }
                 Repeater { // and each of the others has its own: one that drops must not hide behind them
@@ -788,7 +795,7 @@ Window {
                     busy: st === "connecting" || st === "reconnecting" || st === "stopping"
                     Accessible.description: st !== "idle" ? "Stops sending to " + win.studio.streaming.host
                         : win.studio && (several ? chosen.length > 0 : win.studio.streamSettings.destination !== "") ? "Starts sending video and audio to " + chosen.join(", ") : "Choose where to stream in Settings, Stream first"
-                    onClicked: st === "idle" ? win.studio.startStreaming() : win.studio.stopStreaming()
+                    onClicked: st !== "idle" ? win.studio.stopStreaming() : goLiveDialog.needed ? goLiveDialog.ask() : win.studio.startStreaming()
                 }
                 GButton { // to start and stop them one by one
                     objectName: "openDestinations"

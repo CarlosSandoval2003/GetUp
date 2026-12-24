@@ -912,6 +912,32 @@ int main()
 			CHECK_OK(makeEncoders("obs_x264", "ffmpeg_aac", 6000, 160, "share test", nullptr, r1.video, r1.audio));
 			CHECK_OK(makeEncoders("obs_x264", "ffmpeg_aac", 6000, 160, "share test", nullptr, r2.video, r2.audio));
 			CHECK(r1.video.get() != r2.video.get() && r1.audio.get() != r2.audio.get(), "recordings do not share");
+
+			// The estimate before going live tells the same as the encoders do.
+			auto told = [&](const char *service, int kbps, int audioKbps) {
+				StreamConfig p = c;
+				p.service = service;
+				p.videoBitrateKbps = kbps;
+				p.audioBitrateKbps = audioKbps;
+				return checkStreamProfile(p);
+			};
+			const std::tuple<const char *, int, int> qualities[] = {{"Twitch", 6000, 160}, {"YouTube - RTMPS", 6000, 160}, {"", 6000, 160}, {"Twitch", 8000, 192}, {"YouTube - RTMPS", 8000, 192}, {"", 3000, 160}};
+			std::vector<Pair> made;
+			std::vector<StreamProfileCheck> said;
+			for (const auto &[service, kbps, audioKbps] : qualities) {
+				made.push_back(encoders(service, kbps, audioKbps, "obs_x264"));
+				said.push_back(told(service, kbps, audioKbps));
+			}
+			int agree = 0, shared = 0;
+			for (size_t i = 0; i < made.size(); ++i)
+				for (size_t j = 0; j < i; ++j) {
+					agree += (made[i].video.get() == made[j].video.get()) == (said[i].encoding == said[j].encoding);
+					shared += said[i].encoding == said[j].encoding;
+				}
+			CHECK(agree == 15 && shared == 3 && !said[0].encoding.empty(), "which streams share is told right: %d of 15 pairs, %d share", agree, shared);
+			CHECK(said[3].videoKbps == 6000 && said[4].videoKbps == 8000 && said[4].audioKbps == 160 && said[2].videoKbps == 6000 && said[2].audioKbps == 160, "with what is really sent: %d %d %d", said[3].videoKbps, said[4].videoKbps, said[4].audioKbps);
+			CHECK(videoKbpsThatFits(25, 3, 480) == 6000 && videoKbpsThatFits(10, 3, 480) == 2300 && videoKbpsThatFits(4, 3, 480) == 0 && videoKbpsThatFits(0, 1, 160) == 0 && videoKbpsThatFits(9, 0, 0) == 0,
+			      "the bitrate that fits: %d %d", videoKbpsThatFits(25, 3, 480), videoKbpsThatFits(10, 3, 480));
 		}
 		int left = 0;
 		obs_enum_encoders([](void *n, obs_encoder_t *) { ++*static_cast<int *>(n); return true; }, &left);

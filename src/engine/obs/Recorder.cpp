@@ -92,6 +92,26 @@ std::vector<EncoderOption> listEncoders(bool video)
 	return out;
 }
 
+EncoderSettings encoderSettings(const std::string &videoId, const std::string &audioId, int videoKbps, int audioKbps, obs_service_t *service)
+{
+	EncoderSettings s{DataRef(obs_encoder_defaults(videoId.c_str())), DataRef(obs_encoder_defaults(audioId.c_str()))};
+	if (!s.video)
+		s.video.reset(obs_data_create());
+	obs_data_set_string(s.video.get(), "rate_control", "CBR");
+	obs_data_set_int(s.video.get(), "bitrate", videoKbps);
+	obs_data_set_int(s.video.get(), "keyint_sec", 2);
+	if (!s.audio)
+		s.audio.reset(obs_data_create());
+	obs_data_set_int(s.audio.get(), "bitrate", audioKbps);
+	if (service) {
+		obs_service_apply_encoder_settings(service, s.video.get(), s.audio.get());
+		// Twitch asks x264 for keyframes at fixed times only. That suits every service, and without it Twitch could not share with the rest.
+		if (!*obs_data_get_string(s.video.get(), "x264opts"))
+			obs_data_set_string(s.video.get(), "x264opts", "scenecut=0");
+	}
+	return s;
+}
+
 Status makeEncoders(const std::string &videoId, const std::string &audioId, int videoKbps, int audioKbps, const char *name,
 		    obs_service_t *service, EncoderRef &video, EncoderRef &audio, size_t audioMixer)
 {
@@ -100,22 +120,9 @@ Status makeEncoders(const std::string &videoId, const std::string &audioId, int 
 		return bad("encoder_unsupported", "Video encoder '" + videoId + "' is not available.");
 	if (obs_get_encoder_type(audioId.c_str()) != OBS_ENCODER_AUDIO || !obs_get_encoder_codec(audioId.c_str()))
 		return bad("encoder_unsupported", "Audio encoder '" + audioId + "' is not available.");
-	DataRef vs(obs_encoder_defaults(videoId.c_str()));
-	if (!vs)
-		vs.reset(obs_data_create());
-	obs_data_set_string(vs.get(), "rate_control", "CBR");
-	obs_data_set_int(vs.get(), "bitrate", videoKbps);
-	obs_data_set_int(vs.get(), "keyint_sec", 2);
-	DataRef as(obs_encoder_defaults(audioId.c_str()));
-	if (!as)
-		as.reset(obs_data_create());
-	obs_data_set_int(as.get(), "bitrate", audioKbps);
+	const auto [vs, as] = encoderSettings(videoId, audioId, videoKbps, audioKbps, service);
 	const std::string vname = std::string(name) + " video", aname = std::string(name) + " audio " + std::to_string(audioMixer + 1);
 	if (service) {
-		obs_service_apply_encoder_settings(service, vs.get(), as.get());
-		// Twitch asks x264 for keyframes at fixed times only. That suits every service, and without it Twitch could not share with the rest.
-		if (!*obs_data_get_string(vs.get(), "x264opts"))
-			obs_data_set_string(vs.get(), "x264opts", "scenecut=0");
 		video = findEncoder(vname, videoId, vs.get());
 		audio = findEncoder(aname, audioId, as.get());
 	}

@@ -84,6 +84,10 @@ class StudioController : public QObject {
 	// audioEncoder, videoBitrate, audioBitrate, delay, retries, profileWarning} of all. The key is not in it (see revealStreamKey), nor what follows "?" in the address,
 	// which can be a token (serverHidden says that there is something). streamServices = preset names; streamServers = [{label, value}] of the chosen preset.
 	Q_PROPERTY(QVariantList destinations READ destinations NOTIFY streamChanged)
+	// What Go live would put on the air, or what is on it. streamPlan = {count, kbps, fit: unknown|yes|tight|no, share (of the upload the user gave),
+	// uploadText, encodings, crowded (more than the processor may do in time), encodingText, unready: [{id, name, problem}] (ticked, but cannot start), oneKbps (with it all share one encoding) and
+	// fitKbps (with it they fit in the upload): 0 when there is nothing to offer; while streaming: loadText, skipped (since the start), overloaded}.
+	Q_PROPERTY(QVariantMap streamPlan READ streamPlan NOTIFY streamChanged)
 	Q_PROPERTY(QVariantMap streaming READ streaming NOTIFY streamChanged)
 	Q_PROPERTY(QVariantMap streamSettings READ streamSettings NOTIFY streamSettingsChanged)
 	Q_PROPERTY(QStringList streamServices READ streamServices NOTIFY streamSettingsChanged)
@@ -168,6 +172,7 @@ public:
 	QVariantMap saving() const { return saving_; }
 	QString dataFolder() const { return QDir::toNativeSeparators(dataDir_); }
 	QVariantList destinations() const { return destinationList_; }
+	QVariantMap streamPlan() const { return streamPlan_; }
 	QVariantMap streaming() const { return streaming_; }
 	QVariantMap streamSettings() const { return streamSettings_; }
 	QStringList streamServices() const { return streamServices_; }
@@ -286,7 +291,9 @@ public:
 	// key: directory | filenameFormat | container | videoEncoder | audioEncoder | videoBitrate | audioBitrate | tracks | replaySeconds.
 	// Refused while recording or buffering (the running output keeps its own settings).
 	Q_INVOKABLE void setRecordingSetting(const QString &key, const QVariant &value);
-	Q_INVOKABLE void startStreaming(); // every enabled destination, or none if one cannot start. Deliberate: only ever called from the Go live button
+	// Every enabled destination, or none if one cannot start; withoutUnready: those that can. Deliberate: only ever called from the Go live button and its question.
+	Q_INVOKABLE void startStreaming(bool withoutUnready = false);
+	Q_INVOKABLE void limitStreams(int kbps); // no destination sends more video than this. Changes the settings: only on the user's word
 	Q_INVOKABLE void stopStreaming();  // all of them
 	Q_INVOKABLE void startDestination(const QString &id);
 	Q_INVOKABLE void stopDestination(const QString &id);
@@ -295,8 +302,8 @@ public:
 	Q_INVOKABLE void selectDestination(const QString &id);
 	Q_INVOKABLE void enableDestination(const QString &id, bool on);
 	Q_INVOKABLE void setVideoSetting(const QString &key, const QVariant &value); // width | height | fps | size ("WxH")
-	// Of the selected destination: name | service | server | key, refused while it streams. Of all: videoEncoder | audioEncoder | videoBitrate |
-	// audioBitrate | delay | retries, refused while any does.
+	// Of the selected destination: name | service | server | key | ownBitrate (0: the one of all), refused while it streams. Of all: videoEncoder |
+	// audioEncoder | videoBitrate | audioBitrate | delay | retries, refused while any does. uploadMbps (0: not known), at any time.
 	Q_INVOKABLE void setStreamSetting(const QString &key, const QVariant &value);
 	// The saved key, only when the user asks to see it. Until concealStreamKey, screen captures leave that window out.
 	Q_INVOKABLE QString revealStreamKey(QObject *window);
@@ -388,8 +395,10 @@ private:
 	struct Destination {
 		QString id; // kept in the profile; its secrets are in the vault under it
 		QString name, service, server, customServer, key;
+		int ownKbps = 0; // video bitrate of its own; 0: the one of all
 		bool enabled = true;
 		QString problem;
+		getup::obs::StreamProfileCheck profile;
 		QVariantMap status;
 		std::unique_ptr<getup::obs::Streamer> streamer;
 	};
@@ -397,11 +406,15 @@ private:
 	size_t selectedDestination_ = 0;
 	QStringList starting_; // asked to start and not yet told about
 	QVariantList destinationList_;
+	QVariantMap streamPlan_{{"count", 0}, {"kbps", 0}, {"share", 0.0}, {"fit", "unknown"}, {"uploadText", ""}, {"encodings", 0}, {"crowded", false}, {"encodingText", ""}, {"unready", QVariantList{}},
+				{"oneKbps", 0}, {"fitKbps", 0}, {"loadText", ""}, {"skipped", 0}, {"overloaded", false}};
+	getup::obs::ObsRuntime::Load loadBefore_; // when the first stream of now started
 	Destination &destination() { return destinations_[selectedDestination_]; }
 	Destination *findDestination(const QString &id);
 	Destination &newDestination(const QString &id);
 	QStringList destinationNames() const;
 	void publishDestinations();
+	void publishStreamPlan();
 	void startDestinations(const std::vector<Destination *> &go);
 	std::unique_ptr<getup::obs::Preview> programPreview_; // Studio Mode's program display (declared after studio_: destroyed first)
 	std::vector<std::unique_ptr<Projector>> projectors_; // destroyed first: their displays go before studio_ and runtime_
@@ -447,7 +460,7 @@ private:
 	void setNotice(const QStringList &parts);
 	void refreshLibraries();
 	getup::storage::Library &lib(const QString &kind) { return kind == "profile" ? *profilesLib_ : *collectionsLib_; }
-	getup::obs::StreamConfig streamConfig(const Destination &d) const;
+	getup::obs::StreamConfig streamConfig(const Destination &d, int mostKbps = 1000000) const;
 	void publishStreamSettings();
 	void pollAudio();                  // 30 Hz: levels; every 2 s also re-checks that chosen devices still exist
 	void reportAudio(const getup::obs::Status &s); // message + republish, without rebuilding the scene lists

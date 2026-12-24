@@ -284,7 +284,7 @@ int runStreamProbe(ObsRuntime &engine, const StreamProbeOptions &opt)
 	streamer.stop();
 	const auto sd = Clock::now();
 	while (streamer.info().state != StreamState::Idle && Clock::now() - sd < std::chrono::seconds(40))
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		std::this_thread::sleep_for(std::chrono::milliseconds(1)); // often: libobs may tell the end twice, first as a failure
 	const int stopMs = int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - sd).count());
 	i = streamer.info();
 	check(i.state == StreamState::Idle, "stream stops", std::to_string(stopMs) + " ms");

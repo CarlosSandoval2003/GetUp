@@ -12,7 +12,7 @@ multi:     P05-02, several receivers at once. Streams with the same quality must
            every order, one of them while another is still connecting, and every receiver must get decodable audio and video.
 destinations: P05-03, the real GetUp window with three destinations and a recording at once. The first one loses its server, gives up and starts
            again; they stop in both orders and right after starting. The third one must arrive whole, without a gap, through all of it.
-           --soak N: instead of that, the three and the recording run for N minutes.
+           --soak N: instead of that, the three and the recording run for N minutes, with --encoder ID and --third-kbps N (a bitrate of its own).
 app:       the real GetUp window (--selftest --stream-to) goes live through the controller, then the same file checks.
 delay:     the same stream with a 4 s delay reaches the receiver at least 3 s later than without delay.
 server:    P04-03, a real RTMP server (the pinned MediaMTX) over RTMP and over RTMPS: a viewer joins in the middle and gets the same
@@ -325,6 +325,8 @@ def run_destinations(app, soak):
     a, b, c = Station("A"), Station("B"), Station("C")
     run(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=60:d=10", "-f", "lavfi", "-i", "sine=f=440:d=10", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(work / "picture.mp4"))
     cmd = [str(app), "--selftest", "--destinations", ",".join(s.url for s in (a, b, c)), "--stream-key", KEY, "--record-to", str(work), "--picture", str(work / "picture.mp4"), "--screenshot", str(work / "app.png")]
+    for option in ("--encoder", "--third-kbps"):
+        cmd += [option, args[args.index(option) + 1]] if option in args else []
     pr = subprocess.Popen(cmd + (["--soak", str(soak)] if soak else []), cwd=app.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace")
     text = ""
     for line in pr.stdout:
@@ -374,26 +376,31 @@ def run_faults(exe):
 
     try:
         check("the server is up", wait_log(log, r"\[RTMPS\] started", 15))
-        # First wave: failures, which hardly encode, and many short streams.
+        # First wave: the ones that break at a given moment. No more at once: each engine that starts runs OBS's tests of the graphics cards
+        # and the antivirus reads it all, and with seven of them a stream needed from 3 to more than 20 s to be on the server.
         silent, dead, lost = Link(), Link(port), Link(port)
-        runs = {
-            "an address that does not exist is explained": go("rtmp://getup-test.invalid/live", 30, "--expect-error", "Hostname not found"),
-            "rtmp:// to an encrypted port is explained": go(f"rtmp://127.0.0.1:{tls}/live", 30, "--expect-error", "RTMPS"),
-            "rtmps:// to a plain port is explained": go(f"rtmps://localhost:{port}/live", 30, "--expect-error", "RTMPS"),
-            "a server that never comes back ends the stream after the retries": go(dead.url, 30, "--expect-error", "could not be restored", "--retries", "2", key=KEY + "-dead"),
-            "eight streams one after another": go(f"rtmp://127.0.0.1:{port}/live", 4, "--sessions", "8", key=KEY + "-many"),
-        }
+        gives_up = go(dead.url, 30, "--expect-error", "could not be restored", "--retries", "2", key=KEY + "-dead")
         waiting = go(silent.url, 2, "--stop-in", "connecting")
-        retrying = go(lost.url, 7, "--stop-in", "reconnecting", key=KEY + "-lost")
-        up = [bool(wait_log(log, rf"publishing to path 'live/{KEY}-{k}'", 20)) for k in ("dead", "lost")]
+        retrying = go(lost.url, 12, "--stop-in", "reconnecting", key=KEY + "-lost")
+        up = []
+        for k, link in (("lost", lost), ("dead", dead)):  # each breaks as soon as it is up: the first has little time to retry
+            up.append(bool(wait_log(log, rf"publishing to path 'live/{KEY}-{k}'", 20)))
+            link.cut()
         check("two streams are on the server before it breaks", all(up), up)
-        dead.cut()
-        lost.cut()
-        time.sleep(2)  # by now Stop was asked on the silent server
+        limit = time.monotonic() + 20
+        while time.monotonic() < (silent.calls[0] + 4 if silent.calls else limit):  # it asks for Stop 2 s after it calls
+            time.sleep(0.1)
         hung_up = time.monotonic()
         silent.cut()
         done("Stop while the server does not answer", waiting)
         check("the attempt ends when the server hangs up", time.monotonic() - hung_up < 5, f"{time.monotonic() - hung_up:.1f} s")
+        runs = {  # second wave: failures, which hardly encode, and many short streams
+            "a server that never comes back ends the stream after the retries": gives_up,
+            "an address that does not exist is explained": go("rtmp://getup-test.invalid/live", 30, "--expect-error", "Hostname not found"),
+            "rtmp:// to an encrypted port is explained": go(f"rtmp://127.0.0.1:{tls}/live", 30, "--expect-error", "RTMPS"),
+            "rtmps:// to a plain port is explained": go(f"rtmps://localhost:{port}/live", 30, "--expect-error", "RTMPS"),
+            "eight streams one after another": go(f"rtmp://127.0.0.1:{port}/live", 4, "--sessions", "8", key=KEY + "-many"),
+        }
         done("Stop while reconnecting", retrying)
         end = time.monotonic()
         late = [round(end - t, 1) for t in lost.calls if end - t < 4.5]

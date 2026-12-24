@@ -74,6 +74,15 @@ public:
 	// Machine-readable, non-secret capability report (PLAN 1.4 / P01-02).
 	std::string capabilitiesJson() const;
 
+	// How the computer keeps up. Counters since the video was last reset.
+	struct Load {
+		double frameMs = 0, budgetMs = 0; // drawing one frame, and the time there is for it
+		uint32_t frames = 0;
+		uint32_t late = 0;    // not drawn in time: the graphics card
+		uint32_t skipped = 0; // the encoders were not ready for it. The picture before is sent again
+	};
+	Load load() const;
+
 	// Sanitized libobs log lines captured so far (redacted, bounded).
 	std::vector<std::string> logLines() const;
 

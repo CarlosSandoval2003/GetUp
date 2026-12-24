@@ -38,11 +38,17 @@ struct StreamConfig {
 	int reconnectSec = 2;        // first wait; libobs grows it up to its own cap
 };
 
-// What the chosen service does not take. error: such a stream does not start. note: it starts with a lower bitrate.
+// What the chosen service does with the settings. error: it does not take them and such a stream does not start. note: it starts with a lower bitrate.
 struct StreamProfileCheck {
 	std::string error, note;
+	int videoKbps = 0, audioKbps = 0; // what is really sent; 0 with an error
+	std::string encoding;             // the same text for streams that share one video encoder
 };
 StreamProfileCheck checkStreamProfile(const StreamConfig &cfg);
+// Streams should not take more than this part of the upload: the rest is for bad moments (PLAN 5.2).
+constexpr double kUploadShare = 0.75;
+// The video bitrate, in steps of 100 kbps, with which that many streams fit in it. 0 when it would be under 1000, a poor picture at any size.
+int videoKbpsThatFits(int uploadMbps, int streams, int audioKbpsOfAll);
 // What start() would refuse before it connects: address, key, service, codecs, numbers. Starts nothing.
 Status checkStreamConfig(const StreamConfig &cfg);
 

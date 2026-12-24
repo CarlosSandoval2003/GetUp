@@ -10,6 +10,9 @@ SettingsPage {
     readonly property var list: studio ? studio.destinations : []
     readonly property bool several: list.length > 1
     readonly property var st: list.find(d => d.selected) || ({ id: "", name: "", state: "idle", outcome: "", error: "" })
+    readonly property var plan: studio ? studio.streamPlan : ({ count: 0, share: 0, fit: "unknown", uploadText: "", crowded: false, encodingText: "", loadText: "", overloaded: false, fitKbps: 0, oneKbps: 0 })
+    function planColor(fine) { return plan.fit === "no" ? Theme.danger : plan.fit === "tight" ? Theme.warning : fine }
+    signal encoderAsked()
     property bool confirmRemove: false
     readonly property string selectedId: st.id
     onSelectedIdChanged: { hideKey(); confirmRemove = false }
@@ -203,6 +206,29 @@ SettingsPage {
                 : root.s.hasKey ? "A key is saved with this profile, encrypted for your Windows user. It is never exported. Type another one to replace it."
                                 : "Paste the key from your streaming service. It is saved encrypted for your Windows user."
         }
+        SettingsPage.Entry {
+            visible: root.several || root.s.ownBitrate > 0
+            label: "Video bitrate"
+            GCombo {
+                objectName: "ownBitrate"
+                Layout.fillWidth: true
+                current: root.s.ownBitrate > 0 ? "own" : "all"
+                model: [{ label: "The one of all, " + root.s.videoBitrate + " kbps", value: "all" }, { label: "Its own", value: "own" }]
+                Accessible.name: "Video bitrate of " + root.st.name
+                onPicked: (v) => root.set("ownBitrate", v === "own" ? root.s.videoBitrate : 0)
+            }
+        }
+        SettingsPage.Field {
+            visible: root.s.ownBitrate > 0
+            label: "Its bitrate"
+            unit: "kbps"
+            numeric: true
+            from: 100
+            to: 100000
+            stepSize: 100
+            value: root.s.ownBitrate !== undefined ? root.s.ownBitrate : 0
+            onCommitted: (v) => root.set("ownBitrate", v)
+        }
         GButton {
             objectName: "removeDestination"
             visible: root.several
@@ -230,5 +256,80 @@ SettingsPage {
             }
         }
         SettingsPage.Note { Layout.leftMargin: 0; text: "Stream to several places at once. Your upload carries a full stream for each." }
+    }
+    SettingsPage.Group {
+        title: "Upload and encoding"
+        SettingsPage.Field {
+            objectName: "uploadSpeed"
+            label: "Your upload speed"
+            unit: "Mbps"
+            numeric: true
+            from: 0
+            to: 10000
+            value: root.s.uploadMbps !== undefined ? root.s.uploadMbps : 0
+            onCommitted: (v) => root.set("uploadMbps", v)
+        }
+        SettingsPage.Note { text: "Take it from a speed test while nothing else uses the connection. GetUp does not measure it. Leave 0 if you do not know it." }
+        Rectangle { // how much of the upload the streams take, and a mark where it starts to be too much. The text below says the same
+            objectName: "uploadBar"
+            visible: root.plan.count > 0 && root.plan.fit !== "unknown"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.formLabel + Theme.space3
+            implicitHeight: 10
+            radius: height / 2
+            color: Theme.canvas
+            border.color: Theme.borderControl
+            Rectangle {
+                x: 2
+                y: 2
+                width: Math.max(height, (parent.width - 4) * Math.min(1, root.plan.share))
+                height: parent.height - 4
+                radius: height / 2
+                color: root.planColor(Theme.accent)
+            }
+            Rectangle { x: Math.round(parent.width * 0.75); y: -3; width: 2; height: parent.height + 6; color: Theme.textSecondary }
+        }
+        SettingsPage.Note {
+            objectName: "uploadText"
+            visible: text !== ""
+            color: root.planColor(Theme.textSecondary)
+            text: root.plan.count > 0 ? root.plan.uploadText : "Nothing to add up yet: no ticked destination is ready."
+        }
+        SettingsPage.Note {
+            objectName: "encodingText"
+            visible: text !== ""
+            color: root.plan.crowded ? Theme.warning : Theme.textSecondary
+            text: root.plan.encodingText
+        }
+        SettingsPage.Note {
+            objectName: "loadText"
+            visible: text !== ""
+            color: root.plan.overloaded ? Theme.warning : Theme.textSecondary
+            font.features: { "tnum": 1 }
+            text: root.plan.loadText
+        }
+        GButton {
+            objectName: "limitToFit"
+            visible: root.plan.fitKbps > 0
+            Layout.leftMargin: Theme.formLabel + Theme.space3
+            text: "Lower the video to " + root.plan.fitKbps + " kbps"
+            Accessible.description: "So that the streams leave room in your upload"
+            onClicked: root.studio.limitStreams(root.plan.fitKbps)
+        }
+        GButton {
+            objectName: "limitToOne"
+            visible: root.plan.oneKbps > 0 && root.plan.oneKbps !== root.plan.fitKbps
+            Layout.leftMargin: Theme.formLabel + Theme.space3
+            text: "Use " + root.plan.oneKbps + " kbps for all"
+            Accessible.description: "Your computer then encodes the picture once"
+            onClicked: root.studio.limitStreams(root.plan.oneKbps)
+        }
+        GButton {
+            objectName: "chooseEncoder"
+            visible: root.plan.crowded && root.st.state === "idle"
+            Layout.leftMargin: Theme.formLabel + Theme.space3
+            text: "Choose another encoder"
+            onClicked: root.encoderAsked()
+        }
     }
 }

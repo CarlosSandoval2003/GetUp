@@ -143,7 +143,24 @@ StreamProfileCheck checkStreamProfile(const StreamConfig &cfg)
 		r.note = who + " accepts at most " + std::to_string(video) + " kbps of video, so GetUp sends that.";
 	if (audio && cfg.audioBitrateKbps > audio)
 		r.note += (r.note.empty() ? "" : " ") + who + " accepts at most " + std::to_string(audio) + " kbps of audio, so GetUp sends that.";
+	if (!r.error.empty())
+		return r;
+	if (!service) {
+		DataRef s(obs_data_create());
+		obs_data_set_string(s.get(), "server", cfg.server.c_str());
+		service.reset(obs_service_create_private("rtmp_custom", "getup check", s.get()));
+	}
+	const EncoderSettings e = encoderSettings(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, service.get());
+	r.videoKbps = int(obs_data_get_int(e.video.get(), "bitrate"));
+	r.audioKbps = int(obs_data_get_int(e.audio.get(), "bitrate"));
+	r.encoding = cfg.videoEncoderId + obs_data_get_json(e.video.get());
 	return r;
+}
+
+int videoKbpsThatFits(int uploadMbps, int streams, int audioKbpsOfAll)
+{
+	const int kbps = streams < 1 ? 0 : int((uploadMbps * 1000 * kUploadShare - audioKbpsOfAll) / streams) / 100 * 100;
+	return kbps < 1000 ? 0 : kbps;
 }
 
 Streamer::Streamer(ObsRuntime &runtime) : rt_(runtime), shared_(std::make_unique<Shared>()) {}
@@ -370,7 +387,8 @@ Status Streamer::stop()
 StreamInfo Streamer::info()
 {
 	if (output_ && shared_->phase.load() == kFinished) {
-		last_.stopCode = shared_->stopCode.load();
+		// The user cancelled the attempt, so its result does not matter. libobs may tell the end twice, first as a failed connection.
+		last_.stopCode = cancelling_ ? OBS_OUTPUT_SUCCESS : shared_->stopCode.load();
 		last_.frames = obs_output_get_total_frames(output_.get());
 		last_.droppedFrames = obs_output_get_frames_dropped(output_.get());
 		last_.bytes = obs_output_get_total_bytes(output_.get());

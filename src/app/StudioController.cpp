@@ -843,11 +843,14 @@ void StudioController::pollStream()
 		streamTimer_.stop();
 	if (!starting_.isEmpty() && !connecting) { // the result of the start, once every destination has one
 		starting_.clear();
+		if (!on.isEmpty() && (streamPlan_["fit"] == "tight" || streamPlan_["fit"] == "no"))
+			say << streamPlan_["uploadText"].toString();
 		if (!on.isEmpty())
 			say.prepend("GetUp is sending to " + english.createSeparatedList(on) + (on.size() == 1 ? ". Check on its page that your channel is live." : ". Check on their pages that your channels are live."));
 		say << off;
 	}
 	publishDestinations();
+	publishStreamPlan();
 	if (!say.isEmpty()) {
 		message_ = say.join(" ");
 		emit stateChanged();
@@ -883,6 +886,93 @@ void StudioController::publishDestinations()
 	}
 }
 
+// An estimate: it adds up what the streams send and counts the encodings. It cannot promise what the connection or the encoders will take.
+void StudioController::publishStreamPlan()
+{
+	const QStringList names = destinationNames();
+	const QLocale english(QLocale::English);
+	const bool idle = streaming_["state"] == "idle";
+	struct Encoding { std::string settings; int kbps; QStringList names; };
+	std::vector<Encoding> encodings;
+	std::vector<const Destination *> going;
+	QVariantList unready;
+	int kbps = 0, audio = 0, least = 0;
+	double now = 0;
+	for (size_t n = 0; n < destinations_.size(); ++n) {
+		const Destination &d = destinations_[n];
+		const bool on = d.status["state"] != "idle";
+		if (!d.enabled && !on)
+			continue;
+		if (!on && !d.problem.isEmpty()) {
+			unready.append(QVariantMap{{"id", d.id}, {"name", names[int(n)]}, {"problem", d.problem}});
+			continue;
+		}
+		going.push_back(&d);
+		kbps += d.profile.videoKbps + d.profile.audioKbps;
+		audio += d.profile.audioKbps;
+		least = least ? std::min(least, d.profile.videoKbps) : d.profile.videoKbps;
+		now += d.status["kbps"].toDouble();
+		auto same = std::find_if(encodings.begin(), encodings.end(), [&](const Encoding &e) { return e.settings == d.profile.encoding; });
+		if (same == encodings.end())
+			same = encodings.insert(same, {d.profile.encoding, d.profile.videoKbps, {}});
+		same->names << names[int(n)];
+	}
+	const int count = int(going.size()), upload = streamSettings_["uploadMbps"].toInt();
+	const double share = upload ? kbps / (upload * 1000.0) : 0;
+	const QString fit = !upload || !count ? "unknown" : share > 1 ? "no" : share > kUploadShare ? "tight" : "yes";
+	auto mbps = [](double v) { return QString::number(v, 'f', 1); };
+
+	QString uploadText;
+	if (count) {
+		const QString who = count == 1 ? QString("The stream sends") : QString("%1 streams send").arg(count), them = count == 1 ? "it" : "them", percent = QString::number(qRound(share * 100)) + "%";
+		if (fit == "unknown")
+			uploadText = who + QString(" %1 Mbps. Your upload should be at least %2 Mbps, so that a bad moment does not cut %3.").arg(mbps(kbps / 1000.0), mbps(kbps / 1000.0 / kUploadShare), them);
+		else if (fit == "no")
+			uploadText = who + QString(" %1 Mbps and your upload is %2 Mbps. That does not fit: expect dropped frames and cuts.").arg(mbps(kbps / 1000.0), QString::number(upload));
+		else
+			uploadText = who + QString(" %1 of your %2 Mbps of upload (%3). ").arg(mbps(kbps / 1000.0), QString::number(upload), percent) +
+				     (fit == "yes" ? "There is room for bad moments." : "Over 75% leaves little room: a bad moment drops frames.");
+	}
+	// libobs hands each frame to the encoders that use the processor one after the other, in one thread: they share the time of a frame,
+	// however many cores there are. Measured here at 1080p60 with a recording: one x264 for the streams skipped 0.2% to 5% of the frames, two 43%.
+	const bool crowded = encodings.size() > 1 && streamSettings_["videoEncoder"] == "obs_x264";
+	QString encodingText;
+	if (encodings.size() == 1) {
+		encodingText = count == 1 ? "Your computer encodes the picture once." : "Your computer encodes the picture once, for all of them.";
+	} else if (!encodings.empty()) {
+		QStringList each;
+		for (const Encoding &e : encodings)
+			each << QString("%1 kbps for %2").arg(e.kbps).arg(english.createSeparatedList(e.names));
+		encodingText = QString("Your computer encodes the picture %1 times: %2.").arg(encodings.size()).arg(each.join("; "));
+	}
+	if (!encodings.empty())
+		encodingText += " A recording and the replay buffer add one each.";
+	if (crowded)
+		encodingText += " With x264 they take turns on the processor, and it skips the frames that do not get through all of them in time. The encoder of a graphics card, if you have one, avoids that.";
+
+	int one = 0; // what all of them can share, if their settings then really end up the same
+	if (idle && encodings.size() > 1) {
+		one = least;
+		for (const Destination *d : going)
+			if (checkStreamProfile(streamConfig(*d, least)).encoding != checkStreamProfile(streamConfig(*going.front(), least)).encoding)
+				one = 0;
+	}
+	streamPlan_ = {{"count", count}, {"kbps", kbps}, {"share", share}, {"fit", fit}, {"uploadText", uploadText}, {"encodings", int(encodings.size())}, {"crowded", crowded}, {"encodingText", encodingText},
+		       {"unready", unready}, {"oneKbps", one}, {"fitKbps", idle && (fit == "tight" || fit == "no") ? videoKbpsThatFits(upload, count, audio) : 0},
+		       {"loadText", ""}, {"skipped", 0}, {"overloaded", false}};
+	if (idle)
+		return;
+	const ObsRuntime::Load l = runtime_->load();
+	const int frames = int(l.frames - loadBefore_.frames), late = int(l.late - loadBefore_.late), skipped = int(l.skipped - loadBefore_.skipped);
+	streamPlan_["skipped"] = late + skipped;
+	streamPlan_["overloaded"] = frames > 0 && late + skipped > frames / 100;
+	streamPlan_["loadText"] = QString("Sending %1 Mbps now. Drawing a frame takes %2 of the %3 ms there are. ").arg(mbps(now / 1000), mbps(l.frameMs), mbps(l.budgetMs)) +
+				  (late + skipped == 0 ? QString("No frame was skipped.")
+							: QString("Of %1 frames, %2 were skipped because the encoder did not keep up and %3 because the graphics card did not.").arg(frames).arg(skipped).arg(late));
+	if (skipped > frames / 100)
+		streamPlan_["loadText"] = streamPlan_["loadText"].toString() + " The picture stutters. After the stream, choose the encoder of a graphics card, one bitrate for all or a smaller picture.";
+}
+
 // A key is never copied into streamSettings_: QML only learns whether one is set.
 void StudioController::publishStreamSettings()
 {
@@ -898,6 +988,7 @@ void StudioController::publishStreamSettings()
 	streamSettings_["serverHidden"] = custom && d.server.contains('?');
 	streamSettings_["destination"] = custom ? QString::fromStdString(streamServerHost(d.server.toStdString())) : d.service;
 	streamSettings_["hasKey"] = !d.key.isEmpty();
+	streamSettings_["ownBitrate"] = d.ownKbps;
 	streamSettings_["warning"] = custom ? QString::fromStdString(streamServerWarning(d.server.toStdString())) : QString();
 	if (destinations_.size() == 1)
 		destinations_.front().enabled = true; // its tick is not on the screen
@@ -905,16 +996,17 @@ void StudioController::publishStreamSettings()
 	for (Destination &each : destinations_) {
 		const StreamConfig c = streamConfig(each);
 		each.problem = QString::fromStdString(checkStreamConfig(c).error.message);
-		const StreamProfileCheck p = checkStreamProfile(c);
-		const QString note = QString::fromStdString(p.error.empty() ? p.note : p.error);
+		each.profile = checkStreamProfile(c);
+		const QString note = QString::fromStdString(each.profile.error.empty() ? each.profile.note : each.profile.error);
 		if (!note.isEmpty() && !notes.contains(note))
 			notes << note;
 	}
 	streamSettings_["profileWarning"] = notes.join(" ");
 	publishDestinations();
+	publishStreamPlan();
 }
 
-StreamConfig StudioController::streamConfig(const Destination &d) const
+StreamConfig StudioController::streamConfig(const Destination &d, int mostKbps) const
 {
 	StreamConfig c;
 	c.service = d.service.toStdString();
@@ -922,7 +1014,7 @@ StreamConfig StudioController::streamConfig(const Destination &d) const
 	c.key = d.key.toStdString();
 	c.videoEncoderId = streamSettings_["videoEncoder"].toString().toStdString();
 	c.audioEncoderId = streamSettings_["audioEncoder"].toString().toStdString();
-	c.videoBitrateKbps = streamSettings_["videoBitrate"].toInt();
+	c.videoBitrateKbps = std::min(mostKbps, d.ownKbps ? d.ownKbps : streamSettings_["videoBitrate"].toInt());
 	c.audioBitrateKbps = streamSettings_["audioBitrate"].toInt();
 	c.delaySec = streamSettings_["delay"].toInt();
 	c.reconnectRetries = streamSettings_["retries"].toInt();
@@ -943,6 +1035,8 @@ void StudioController::startDestinations(const std::vector<Destination *> &go)
 	if (!wrong.isEmpty())
 		return report(Status{Error{"stream_not_ready", wrong.join(" ").toStdString(), {}}});
 	report({});
+	if (streaming_["state"] == "idle")
+		loadBefore_ = runtime_->load();
 	for (Destination *d : go) {
 		(void)d->streamer->start(streamConfig(*d)); // a failure is in its info() and told with the result
 		starting_ << d->id;
@@ -951,17 +1045,36 @@ void StudioController::startDestinations(const std::vector<Destination *> &go)
 	pollStream();
 }
 
-void StudioController::startStreaming()
+void StudioController::startStreaming(bool withoutUnready)
 {
 	if (destinations_.empty())
 		return;
 	std::vector<Destination *> go;
 	for (Destination &d : destinations_)
-		if (d.enabled && !d.streamer->active())
+		if (d.enabled && !d.streamer->active() && !(withoutUnready && !d.problem.isEmpty()))
 			go.push_back(&d);
 	if (go.empty())
 		return report(Status{Error{"no_destination", "Tick at least one destination in Settings, Stream.", {}}});
 	startDestinations(go);
+}
+
+void StudioController::limitStreams(int kbps)
+{
+	if (destinations_.empty())
+		return;
+	if (streaming_["state"] != "idle")
+		return report(Status{Error{"streaming_active", "Stop the stream before changing its settings.", {}}});
+	const Status s = applyStreamSetting("videoBitrate", std::min(kbps, streamSettings_["videoBitrate"].toInt()));
+	if (!s.ok())
+		return report(s);
+	for (Destination &d : destinations_)
+		if (d.ownKbps && (d.ownKbps = std::min(kbps, d.ownKbps)) == streamSettings_["videoBitrate"].toInt())
+			d.ownKbps = 0;
+	publishStreamSettings();
+	report({});
+	emit streamChanged();
+	emit streamSettingsChanged();
+	markDirty();
 }
 
 void StudioController::startDestination(const QString &id)
@@ -1182,6 +1295,12 @@ Status StudioController::applyStreamSetting(const QString &key, const QVariant &
 	} else if (key == "videoBitrate") {
 		if (!number(100, 100000, n)) return range(100, 100000, "Video bitrate");
 		streamSettings_[key] = n;
+	} else if (key == "ownBitrate") {
+		if (value.toString() != "0" && !number(100, 100000, n)) return range(100, 100000, "Video bitrate");
+		d.ownKbps = n;
+	} else if (key == "uploadMbps") {
+		if (!number(0, 10000, n)) return range(0, 10000, "Upload speed");
+		streamSettings_[key] = n;
 	} else if (key == "audioBitrate") {
 		if (!number(32, 1024, n)) return range(32, 1024, "Audio bitrate");
 		streamSettings_[key] = n;
@@ -1219,8 +1338,8 @@ void StudioController::setStreamSetting(const QString &key, const QVariant &valu
 {
 	if (destinations_.empty())
 		return;
-	static const QStringList own{"name", "service", "server", "key"};
-	if (own.contains(key) ? destination().streamer->active() : streaming_["state"] != "idle")
+	static const QStringList own{"name", "service", "server", "key", "ownBitrate"};
+	if (key != "uploadMbps" && (own.contains(key) ? destination().streamer->active() : streaming_["state"] != "idle"))
 		return report(Status{Error{"streaming_active", "Stop the stream before changing its settings.", {}}});
 	const Status s = applyStreamSetting(key, value);
 	if (!s.ok())

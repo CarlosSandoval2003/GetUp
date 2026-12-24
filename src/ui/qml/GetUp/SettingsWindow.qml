@@ -117,7 +117,7 @@ Window {
                             Accessible.name: text
                         }
                         AppearancePanel { visible: root.page === "appearance"; studio: root.studio; onResetLayout: root.resetLayout() }
-                        StreamPanel { id: stream; visible: root.page === "stream"; studio: root.studio }
+                        StreamPanel { id: stream; visible: root.page === "stream"; studio: root.studio; onEncoderAsked: { root.outputTab = "streaming"; root.page = "output" } }
                         OutputPanel { id: output; visible: root.page === "output"; studio: root.studio }
                         DevicesPanel { visible: root.page === "audio"; studio: root.studio }
                         VideoPanel { visible: root.page === "video"; studio: root.studio }

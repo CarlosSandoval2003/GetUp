@@ -1197,6 +1197,91 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			settings->close();
 		}
 
+		{ // P05-04: what the streams take is told before they start, and what to do about it is the user's choice. Nothing is sent anywhere here either
+			auto plan = [&](const char *what) { return studio.streamPlan()[what]; };
+			auto dest = [&](int i) { return studio.destinations().value(i).toMap(); };
+			auto ended = [&] { return waitFor([&] { return studio.streaming()["state"].toString() == "idle"; }, 15000); };
+			auto *dialog = win->findChild<QQuickWindow *>("goLiveDialog");
+			auto reasons = [&] { return dialog->property("reasons").toStringList().join(' '); };
+			QQuickWindow *settings = openSettings(win, "stream");
+			studio.setStreamSetting("server", "rtmp://127.0.0.1:1/live"); // nobody listens there
+			check(plan("count").toInt() == 1 && plan("kbps").toInt() == 6160 && plan("fit").toString() == "unknown" && shownText(settings, "uploadText").contains("sends 6.2 Mbps") &&
+			      shownText(settings, "uploadText").contains("at least 8.2 Mbps") && !shownItem(settings->contentItem(), "uploadBar"), "without the speed of the connection it says how much is needed");
+			check(plan("encodings").toInt() == 1 && shownText(settings, "encodingText").contains("picture once."), "and that the picture is encoded once");
+			studio.setStreamSetting("uploadMbps", 10);
+			check(plan("fit").toString() == "yes" && shownText(settings, "uploadText").contains("6.2 of your 10 Mbps of upload (62%)") && shownItem(settings->contentItem(), "uploadBar") && plan("fitKbps").toInt() == 0, "with it, how much they take of it");
+			studio.setStreamSetting("uploadMbps", 7);
+			check(plan("fit").toString() == "tight" && shownText(settings, "limitToFit") == "Lower the video to 5000 kbps" && !dialog->property("needed").toBool(), "over three quarters: a warning and a way out, no question");
+			studio.setStreamSetting("uploadMbps", "fast");
+			check(studio.streamSettings()["uploadMbps"].toInt() == 7 && studio.message().contains("Upload speed"), "a speed that is not a number is refused");
+			settings->close();
+
+			studio.setStreamSetting("uploadMbps", 6);
+			check(clickItem(win, "goLive") && waitFor([&] { return dialog->isVisible(); }, 2000) && reasons().contains("does not fit") && studio.streaming()["state"].toString() == "idle", "more than the connection has: Go live asks first");
+			check(waitFor([&] { return spokenName(dialog->activeFocusItem()) == "Cancel"; }, 1000), "with the focus on the answer that does nothing");
+			PostMessageW(HWND(dialog->winId()), WM_KEYDOWN, VK_ESCAPE, 0); // the whole way in: a key sent to the window does not reach its shortcuts
+			check(waitFor([&] { return !dialog->isVisible(); }, 2000) && studio.streaming()["state"].toString() == "idle" && studio.streamSettings()["videoBitrate"].toInt() == 6000, "Escape: nothing starts and nothing changes");
+			check(clickItem(win, "goLive") && shownText(dialog, "goLiveLower") == "Lower the video to 4300 kbps and go live" && !shownItem(dialog->contentItem(), "goLiveCorrect") && !shownItem(dialog->contentItem(), "goLiveChoose"), "it offers the bitrate that fits, with its number");
+			check(clickItem(dialog, "goLiveLower") && !dialog->isVisible() && studio.streamSettings()["videoBitrate"].toInt() == 4300 && studio.streaming()["state"].toString() == "connecting" && ended(), "and that is what it uses");
+			check(studio.streaming()["outcome"].toString() == "failed", "the stream was really tried");
+			studio.setStreamSetting("videoBitrate", 6000);
+			check(clickItem(win, "goLive") && clickItem(dialog, "goLiveAnyway") && studio.streamSettings()["videoBitrate"].toInt() == 6000 && studio.streaming()["state"].toString() == "connecting" && ended(), "Go live anyway changes nothing");
+
+			// One that is not ready next to one that is
+			studio.setStreamSetting("uploadMbps", 0);
+			studio.addDestination();
+			check(clickItem(win, "goLive") && waitFor([&] { return dialog->isVisible(); }, 2000) && reasons().contains("New destination is not ready. Enter the server address"), "one of them is not ready: Go live says which and why");
+			check(clickItem(dialog, "goLiveCorrect") && !dialog->isVisible() && settings->isVisible() && dest(1)["selected"].toBool() && studio.streaming()["state"].toString() == "idle", "Correct opens its settings");
+			settings->close();
+			check(clickItem(win, "goLive") && shownText(dialog, "goLiveAnyway") == "Go live without New destination" && clickItem(dialog, "goLiveAnyway") && dest(0)["state"].toString() == "connecting" && dest(1)["state"].toString() == "idle" && ended(),
+			      "or go live without it");
+			check(dest(1)["outcome"].toString().isEmpty() && dest(0)["outcome"].toString() == "failed", "it was not tried");
+
+			// A quality of its own
+			settings = openSettings(win, "stream");
+			studio.setStreamSetting("server", "rtmp://127.0.0.1:1/two");
+			studio.setStreamSetting("name", "Two");
+			check(plan("count").toInt() == 2 && plan("encodings").toInt() == 1 && plan("kbps").toInt() == 12320 && shownText(settings, "encodingText").contains("once, for all of them"), "two with the same quality: twice the upload, one encoding");
+			auto *own = shownItem(settings->contentItem(), "ownBitrate");
+			check(own && QMetaObject::invokeMethod(own, "picked", Q_ARG(QString, "own")) && studio.streamSettings()["ownBitrate"].toInt() == 6000 && plan("encodings").toInt() == 1, "its own bitrate starts as the one of all");
+			studio.setStreamSetting("ownBitrate", 12000);
+			check(plan("encodings").toInt() == 2 && plan("kbps").toInt() == 18320 && shownText(settings, "encodingText").contains("2 times: 6000 kbps for 127.0.0.1:1; 12000 kbps for Two."), "another bitrate is another encoding, and it says for whom");
+			check(clickItem(win, "goLive") && reasons().contains("take turns on the processor") && shownText(dialog, "goLiveLower") == "Use 6000 kbps for all and go live", "two encodings with x264: Go live asks, and offers one");
+			check(clickItem(dialog, "goLiveChoose") && !dialog->isVisible() && settings->isVisible() && studio.streaming()["state"].toString() == "idle", "or to look at the destinations");
+			check(clickItem(settings, "chooseEncoder") && settings->property("page").toString() == "output", "the page leads to the encoder");
+			settings = openSettings(win, "stream");
+			studio.setStreamSetting("ownBitrate", 50);
+			check(studio.streamSettings()["ownBitrate"].toInt() == 12000 && studio.message().contains("Video bitrate"), "an absurd one is refused");
+			check(shownText(settings, "limitToOne") == "Use 6000 kbps for all" && clickItem(settings, "limitToOne") && studio.streamSettings()["ownBitrate"].toInt() == 0 && plan("encodings").toInt() == 1, "one button puts them back on one encoding");
+			studio.setStreamSetting("service", "Twitch");
+			studio.setStreamSetting("key", "SELFTEST-KEY-TWO");
+			studio.setStreamSetting("videoBitrate", 9000);
+			check(plan("encodings").toInt() == 2 && plan("kbps").toInt() == 9160 + 6160 && plan("oneKbps").toInt() == 6000, "the limit of a service counts: Twitch gets 6000, and an encoding of its own");
+			studio.limitStreams(6000);
+			check(plan("encodings").toInt() == 1 && studio.streamSettings()["videoBitrate"].toInt() == 6000 && !QJsonDocument::fromVariant(studio.streamPlan()).toJson().contains("SELFTEST-KEY"), "with 6000 for all they share, and the plan carries no key");
+
+			// While something runs, nothing of it changes
+			QTcpServer mute;
+			check(mute.listen(QHostAddress::LocalHost), "silent server listens");
+			studio.enableDestination(dest(1)["id"].toString(), false);
+			studio.selectDestination(dest(0)["id"].toString());
+			studio.setStreamSetting("server", QString("rtmp://127.0.0.1:%1/live").arg(mute.serverPort()));
+			check(plan("count").toInt() == 1, "one that is not ticked does not count");
+			studio.startStreaming();
+			studio.limitStreams(3000);
+			check(studio.message().contains("Stop the stream") && studio.streamSettings()["videoBitrate"].toInt() == 6000 && plan("fitKbps").toInt() == 0 && plan("oneKbps").toInt() == 0, "no change of quality is offered or made while it runs");
+			studio.setStreamSetting("uploadMbps", 50);
+			check(studio.streamSettings()["uploadMbps"].toInt() == 50 && shownText(settings, "loadText").contains("ms there are"), "the speed can be typed, and it says how the computer keeps up");
+			studio.stopStreaming();
+			waitFor([] { return false; }, 200);
+			while (QTcpSocket *s = mute.hasPendingConnections() ? mute.nextPendingConnection() : nullptr)
+				delete s;
+			check(ended() && !shownItem(settings->contentItem(), "loadText"), "and not after it ends");
+			studio.removeDestination(dest(1)["id"].toString());
+			studio.setStreamSetting("uploadMbps", 0);
+			settings->close();
+		}
+
 		// Optional end to end run for scripts/verify-stream.py: GetUp.exe --selftest --stream-to rtmp://127.0.0.1:P/live --stream-key K
 		const QStringList args = QCoreApplication::arguments();
 		const int to = args.indexOf("--stream-to"), kk = args.indexOf("--stream-key");
@@ -1752,7 +1837,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 	return failed ? 1 : 0;
 }
 
-// --selftest --destinations <url>,<url>,<url> --stream-key K --picture <video> [--soak <minutes>]: P05-03 with real streams. scripts/verify-stream.py runs the
+// --selftest --destinations <url>,<url>,<url> --stream-key K --picture <video> [--soak <minutes> [--encoder <id>] [--third-kbps <n>]]: P05-03 with real streams. scripts/verify-stream.py runs the
 // servers and breaks the first one when a line "DO ..." asks for it.
 int destinationsPhase(StudioController &studio, QQuickWindow *win)
 {
@@ -1804,9 +1889,38 @@ int destinationsPhase(StudioController &studio, QQuickWindow *win)
 		studio.setStreamSetting("name", names.value(i));
 	}
 	studio.setStreamSetting("retries", 2);
+	auto shotOfPlan = [&](const char *name, QQuickWindow *settings) { // the end of the Stream page
+		for (QQuickItem *at = shownItem(settings->contentItem(), "uploadText"); at; at = at->parentItem())
+			if (at->inherits("QQuickFlickable"))
+				at->setProperty("contentY", at->property("contentHeight").toDouble() - at->height());
+		pause(300);
+		shot(name, settings);
+	};
+	if (soak == 0) { // what it says before they start
+		auto *question = win->findChild<QQuickWindow *>("goLiveDialog");
+		studio.setStreamSetting("uploadMbps", 15);
+		check(clickItem(win, "goLive") && waitFor([&] { return question->isVisible(); }, 2000), "three streams in a 15 Mbps upload: it asks first");
+		pause(300);
+		shot("golive", question);
+		check(clickItem(question, "goLiveCancel") && !question->isVisible() && studio.streaming()["state"] == "idle", "Cancel starts nothing");
+		studio.setStreamSetting("uploadMbps", 20);
+		studio.setAppearance("theme", "light");
+		QQuickWindow *settings = openSettings(win, "stream");
+		check(shownItem(settings->contentItem(), "uploadBar") && shownText(settings, "limitToFit") == "Lower the video to 4800 kbps", "in 20 Mbps they fit with little room: the page offers a lower bitrate");
+		shotOfPlan("plan-light", settings);
+		settings->close();
+		studio.setAppearance("theme", "dark");
+		studio.setStreamSetting("uploadMbps", 25);
+	}
 	if (soak > 0) {
 		studio.setStreamSetting("videoBitrate", 2500);
 		studio.setRecordingSetting("videoBitrate", 2500);
+		if (const QString e = arg("--encoder"); !e.isEmpty()) { // for the streams and the recording
+			studio.setStreamSetting("videoEncoder", e);
+			studio.setRecordingSetting("videoEncoder", e);
+		}
+		if (const int own = arg("--third-kbps").toInt())
+			studio.setStreamSetting("ownBitrate", own);
 	}
 	studio.startRecording();
 	studio.startStreaming();
@@ -1820,7 +1934,7 @@ int destinationsPhase(StudioController &studio, QQuickWindow *win)
 			GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&m), sizeof m);
 			return double(m.PrivateUsage) / 1048576;
 		};
-		pause(30000); // buffers fill
+		pause(soak > 1 ? 30000 : 8000); // buffers fill
 		const double before = memory();
 		QElapsedTimer t;
 		t.start();
@@ -1829,18 +1943,21 @@ int destinationsPhase(StudioController &studio, QQuickWindow *win)
 			for (int i = 0; i < 3; ++i)
 				steady &= is(i, "live") && dest(i)["reconnects"].toInt() == 0;
 			steady &= studio.recording()["state"] == "recording";
-			if (n % 30 == 1)
+			if (n % (soak > 1 ? 30 : 5) == 1)
 				std::printf("soak %lld s, %.0f MB, kbps %.0f %.0f %.0f, dropped %d %d %d and %d recorded\n", t.elapsed() / 1000, memory(), dest(0)["kbps"].toDouble(), dest(1)["kbps"].toDouble(),
-					    dest(2)["kbps"].toDouble(), dest(0)["dropped"].toInt(), dest(1)["dropped"].toInt(), dest(2)["dropped"].toInt(), studio.recording()["dropped"].toInt());
+					    dest(2)["kbps"].toDouble(), dest(0)["dropped"].toInt(), dest(1)["dropped"].toInt(), dest(2)["dropped"].toInt(), studio.recording()["dropped"].toInt()),
+					std::printf("  %s\n", qPrintable(studio.streamPlan()["loadText"].toString()));
 			std::fflush(stdout);
 			pause(2000);
 		}
 		check(steady, "the three streams and the recording never stopped");
+		check(studio.streamPlan()["encodings"].toInt() > 1 || !studio.streamPlan()["overloaded"].toBool(), "fewer than 1 frame in 100 was skipped");
 		check(dest(0)["dropped"].toInt() + dest(1)["dropped"].toInt() + dest(2)["dropped"].toInt() + studio.recording()["dropped"].toInt() == 0, "and dropped no frame");
 		const double grown = memory() - before;
 		check(grown < 50, qPrintable(QString("memory grew %1 MB").arg(grown, 0, 'f', 1)));
 	} else {
 		pause(2500);
+		std::printf("LOAD %s\n", qPrintable(studio.streamPlan()["loadText"].toString()));
 		shot("live", win);
 		QQuickWindow *settings = openSettings(win, "stream");
 		shot("settings", settings);
@@ -1906,9 +2023,15 @@ int destinationsPhase(StudioController &studio, QQuickWindow *win)
 		check(waitFor([&] { return studio.streaming()["state"] == "idle"; }, 20000) && dest(0)["error"].toString().isEmpty() && dest(1)["error"].toString().isEmpty() && dest(2)["outcome"] == "ended",
 		      "Stop all right after Go live: the three end, none of them as a failure");
 		check(studio.recording()["state"] == "recording", "the recording is still going");
+		studio.selectDestination(id(2));
+		studio.setStreamSetting("ownBitrate", 2500);
 		studio.startStreaming();
-		check(waitFor([&] { return is(0, "live") && is(1, "live") && is(2, "live"); }, 20000), "the three start once more");
-		pause(3500);
+		check(waitFor([&] { return is(0, "live") && is(1, "live") && is(2, "live"); }, 20000), "the three start once more, the third with a bitrate of its own");
+		pause(5000);
+		check(studio.streamPlan()["encodings"].toInt() == 2 && dest(2)["kbps"].toDouble() < 3500 && dest(0)["kbps"].toDouble() > 4500 && dest(1)["kbps"].toDouble() > 4500, "and that is what it sends, with the others as before");
+		check(shownText(settings, "loadText").startsWith("Sending 1"), "the page says what goes out now");
+		shot("two-qualities", win);
+		shotOfPlan("plan", settings);
 		settings->close();
 	}
 	studio.stopStreaming();
@@ -1968,6 +2091,8 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.setStreamSetting("service", "Twitch");
 		studio.setStreamSetting("name", "Second channel");
 		studio.setStreamSetting("key", "PERSIST-SENTINEL-KEY-888");
+		studio.setStreamSetting("ownBitrate", 4500);
+		studio.setStreamSetting("uploadMbps", 40);
 		studio.enableDestination(studio.destinations().last().toMap()["id"].toString(), false);
 		studio.setAudioVolume("desktop", -12.5);
 		studio.addFilter("audio:mic", "gain_filter", "Boost");
@@ -2004,6 +2129,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		check(studio.destinations().size() == 2 && other["name"].toString() == "Second channel" && !other["enabled"].toBool() && studio.destinations().first().toMap()["enabled"].toBool(), "the second destination and its tick are restored");
 		studio.selectDestination(other["id"].toString());
 		check(studio.streamSettings()["service"].toString() == "Twitch" && studio.revealStreamKey(win) == "PERSIST-SENTINEL-KEY-888", "with its own key");
+		check(studio.streamSettings()["ownBitrate"].toInt() == 4500 && studio.streamSettings()["uploadMbps"].toInt() == 40, "and its own bitrate, and the speed of the connection");
 		studio.concealStreamKey(win);
 		studio.selectDestination(studio.destinations().first().toMap()["id"].toString());
 		check(ss["serverHidden"].toBool() && whole == "rtmp://127.0.0.1:1935/live?token=PERSIST-SENTINEL-KEY-777", "the token of the address is back from the vault");

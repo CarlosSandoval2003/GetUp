@@ -19,7 +19,7 @@ using getup::storage::LoadResult;
 
 namespace {
 const char *const kRecordingKeys[] = {"directory", "filenameFormat", "container", "videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "tracks", "replaySeconds"};
-const char *const kStreamNumberKeys[] = {"videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "delay", "retries"};
+const char *const kStreamNumberKeys[] = {"videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "delay", "retries", "uploadMbps"};
 
 const char *const kFirstDestination = "main"; // of a new profile, and of one saved when there was only one: its secrets are under the profile alone
 QString refOf(const char *what, const QString &profileId, const QString &destinationId) { return what + profileId + (destinationId == kFirstDestination ? QString() : "-" + destinationId); }
@@ -65,7 +65,7 @@ void StudioController::resetProfileDefaults()
 			{"audioBitrate", 160},
 			{"tracks", 1},
 			{"replaySeconds", 30}};
-	streamSettings_ = {{"videoEncoder", "obs_x264"}, {"audioEncoder", "ffmpeg_aac"}, {"videoBitrate", 6000}, {"audioBitrate", 160}, {"delay", 0}, {"retries", 20}};
+	streamSettings_ = {{"videoEncoder", "obs_x264"}, {"audioEncoder", "ffmpeg_aac"}, {"videoBitrate", 6000}, {"audioBitrate", 160}, {"delay", 0}, {"retries", 20}, {"uploadMbps", 0}};
 	applyVideo({{"width", 1920}, {"height", 1080}, {"fps", "60"}}); // outputs are idle whenever a profile loads
 	destinations_.clear();
 	starting_.clear();
@@ -86,7 +86,7 @@ QJsonObject StudioController::profileDoc() const
 		stream[k] = QJsonValue::fromVariant(streamSettings_.value(k));
 	QJsonArray destinations;
 	for (const Destination &d : destinations_)
-		destinations.append(QJsonObject{{"id", d.id}, {"name", d.name}, {"enabled", d.enabled}, {"service", d.service},
+		destinations.append(QJsonObject{{"id", d.id}, {"name", d.name}, {"enabled", d.enabled}, {"ownBitrate", d.ownKbps}, {"service", d.service},
 						{"server", d.service.isEmpty() ? d.server.section('?', 0, 0) : d.server},
 						{"customServer", (d.service.isEmpty() ? d.server : d.customServer).section('?', 0, 0)}});
 	stream["destinations"] = destinations;
@@ -140,6 +140,8 @@ void StudioController::applyProfile(const QString &id, QStringList &notes)
 			selectedDestination_ = destinations_.size() - 1; // applyStreamSetting works on the selected one
 			d.name = o.value("name").toString().simplified().left(40);
 			d.enabled = o.value("enabled").toBool(true);
+			if (!applyStreamSetting("ownBitrate", o.value("ownBitrate").toVariant().toInt()).ok())
+				bad << "ownBitrate";
 			d.customServer = o.value("customServer").toString();
 			if (const auto whole = vault_->load(serverRef(id, own)))
 				d.customServer = QString::fromUtf8(*whole);

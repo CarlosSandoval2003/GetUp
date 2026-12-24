@@ -257,6 +257,11 @@ ObsRuntime::~ObsRuntime()
 	base_set_log_handler(g_prevHandler, g_prevParam);
 }
 
+ObsRuntime::Load ObsRuntime::load() const
+{
+	return {obs_get_average_frame_time_ns() / 1e6, obs_get_frame_interval_ns() / 1e6, obs_get_total_frames(), obs_get_lagged_frames(), video_output_get_skipped_frames(obs_get_video())};
+}
+
 std::string ObsRuntime::capabilitiesJson() const
 {
 	std::string j = "{\n";

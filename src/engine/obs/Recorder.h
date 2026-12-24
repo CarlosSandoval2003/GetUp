@@ -48,6 +48,11 @@ struct RecorderConfig {
 // get their own: pausing a shared one would pause the streams too.
 Status makeEncoders(const std::string &videoId, const std::string &audioId, int videoKbps, int audioKbps, const char *name,
 		    obs_service_t *service, EncoderRef &video, EncoderRef &audio, size_t audioMixer = 0);
+// The settings makeEncoders gives them. Equal ones, for the same encoder id, mean a shared encoder.
+struct EncoderSettings {
+	DataRef video, audio;
+};
+EncoderSettings encoderSettings(const std::string &videoId, const std::string &audioId, int videoKbps, int audioKbps, obs_service_t *service);
 
 enum class RecorderState { Idle, Starting, Recording, Stopping, Paused };
 
