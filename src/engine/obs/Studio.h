@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -96,7 +97,7 @@ public:
 	Result<Id> createScene(const std::string &name);
 	Status renameScene(const Id &scene, const std::string &name);
 	Result<Id> duplicateScene(const Id &scene, const std::string &name); // items reference the same sources
-	Status deleteScene(const Id &scene); // refused while it is the program scene
+	Status deleteScene(const Id &scene); // refused while it is the program scene; undoable
 	Status moveScene(const Id &scene, Move move); // position in the scene list (Up = earlier); not undoable
 
 	// --- sources (settingsJson may be empty; typeId must be a registered input type)
@@ -157,7 +158,7 @@ public:
 	std::string transitionType() const { return transitionType_; }
 	int transitionDurationMs() const { return durationMs_; }
 
-	// --- undo/redo of item edits only: structure changes (delete scene/source) are not undoable.
+	// --- undo/redo of item edits and of deleting a scene. Other changes of scenes, sources and filters are not undoable.
 	bool canUndo() const { return !undo_.empty(); }
 	bool canRedo() const { return !redo_.empty(); }
 	Status undo();
@@ -180,12 +181,18 @@ public:
 
 private:
 	struct SceneRec { SceneRef scene; std::string name; std::vector<Id> items; };
-	struct SourceRec { SourceRef source; std::string typeId; bool attached = false; }; // attached: has been in a scene (never drop a source still being set up)
+	struct SourceRec {
+		SourceRef source;
+		std::string typeId;
+		bool attached = false; // has been in a scene (never drop a source still being set up)
+		bool resting = false;  // a camera or a media file that rest() switched off
+		std::string restingFile, restingInput; // what the media source had open
+	};
 	struct FilterRec { SourceRef filter; Id parent; std::string typeId; };
 	struct ItemRec { Id scene, source; int64_t obsId = 0; };
 	struct Command {
 		std::function<Status()> undo, redo;
-		Id source; // set when undo/redo can re-attach this source: it must stay alive while the command is in the history
+		std::set<Id> sources; // undo/redo can re-attach these: they must stay alive while the command is in the history
 	};
 
 	obs_sceneitem_t *itemPtr(const Id &item) const;
@@ -197,7 +204,8 @@ private:
 	void syncItems(const Id &scene); // rebuild item records of a scene after libobs-side copy
 	ItemInfo describe(const Id &itemId) const;
 	void push(Command c);
-	void dropOrphans(); // frees attached sources that no scene uses and no history entry can bring back (a camera would stay open otherwise)
+	void dropOrphans(); // frees attached sources that no scene uses and no history entry can bring back; one that only the history holds rests
+	void rest(SourceRec &rec, bool on);
 	void clearAll();
 	void releasePrepared();
 	Status err(const char *code, std::string msg) const;

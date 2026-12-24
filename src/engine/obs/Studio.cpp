@@ -182,22 +182,44 @@ Result<Id> Studio::duplicateScene(const Id &id, const std::string &name)
 Status Studio::deleteScene(const Id &id)
 {
 	REQUIRE_OWNER();
-	auto it = scenes_.find(id);
-	if (it == scenes_.end())
-		return err("not_found", "Unknown scene.");
-	if (id == program_)
-		return err("scene_active", "The program scene cannot be deleted; switch to another scene first.");
-	for (auto i = items_.begin(); i != items_.end();)
-		i = (i->second.scene == id) ? items_.erase(i) : std::next(i);
-	undo_.clear(); // history may reference this scene's items
-	redo_.clear();
-	if (id == preview_)
-		preview_.clear();
-	if (id == prepared_)
-		releasePrepared();
-	scenes_.erase(it);
-	sceneOrder_.erase(std::remove(sceneOrder_.begin(), sceneOrder_.end(), id), sceneOrder_.end());
-	dropOrphans();
+	// The scene itself waits in the history with its items and their ids, so the older entries about them still work after an undo.
+	struct Kept { SceneRec scene; std::map<Id, ItemRec> items; std::ptrdiff_t place = 0; };
+	auto kept = std::make_shared<Kept>();
+	auto take = [this, id, kept]() -> Status {
+		auto it = scenes_.find(id);
+		if (it == scenes_.end())
+			return err("not_found", "Unknown scene.");
+		if (id == program_)
+			return err("scene_active", "The scene on air cannot be deleted; switch to another scene first.");
+		if (id == preview_)
+			preview_.clear();
+		if (id == prepared_)
+			releasePrepared();
+		for (auto i = items_.begin(); i != items_.end();) {
+			const auto next = std::next(i);
+			if (i->second.scene == id)
+				kept->items.insert(items_.extract(i));
+			i = next;
+		}
+		kept->scene = std::move(it->second);
+		scenes_.erase(it);
+		const auto at = std::find(sceneOrder_.begin(), sceneOrder_.end(), id);
+		kept->place = at - sceneOrder_.begin();
+		sceneOrder_.erase(at);
+		return {};
+	};
+	auto put = [this, id, kept]() -> Status {
+		scenes_[id] = std::move(kept->scene);
+		items_.merge(kept->items);
+		sceneOrder_.insert(sceneOrder_.begin() + std::min(kept->place, std::ptrdiff_t(sceneOrder_.size())), id);
+		return {};
+	};
+	if (Status s = take(); !s.ok())
+		return s;
+	std::set<Id> sources;
+	for (const auto &[item, rec] : kept->items)
+		sources.insert(rec.source);
+	push({put, take, std::move(sources)});
 	return {};
 }
 
@@ -291,6 +313,7 @@ Status Studio::deleteSource(const Id &id)
 	for (auto f = filters_.begin(); f != filters_.end();)
 		f = f->second.parent == id ? filters_.erase(f) : std::next(f);
 	sources_.erase(it);
+	dropOrphans(); // the history that held them is gone
 	return {};
 }
 
@@ -470,15 +493,16 @@ void Studio::push(Command c)
 
 void Studio::dropOrphans()
 {
-	std::set<Id> keep;
+	std::set<Id> used, keep;
 	for (const auto &[id, item] : items_)
-		keep.insert(item.source);
-	for (const Command &c : undo_)
-		keep.insert(c.source);
-	for (const Command &c : redo_)
-		keep.insert(c.source);
+		used.insert(item.source);
+	for (const auto *history : {&undo_, &redo_})
+		for (const Command &c : *history)
+			keep.insert(c.sources.begin(), c.sources.end());
 	for (auto it = sources_.begin(); it != sources_.end();) {
-		if (!it->second.attached || keep.count(it->first)) {
+		const bool inScene = used.count(it->first) > 0;
+		if (!it->second.attached || inScene || keep.count(it->first)) {
+			rest(it->second, it->second.attached && !inScene);
 			++it;
 			continue;
 		}
@@ -486,6 +510,35 @@ void Studio::dropOrphans()
 			f = f->second.parent == it->first ? filters_.erase(f) : std::next(f);
 		it = sources_.erase(it);
 	}
+}
+
+// A camera is open while its source exists. The user sees it as removed, so it is switched off until an undo brings it back.
+void Studio::rest(SourceRec &rec, bool on)
+{
+	const bool media = rec.typeId == "ffmpeg_source";
+	if (rec.resting == on || (!media && rec.typeId != "dshow_input"))
+		return;
+	obs_source_t *src = rec.source.get();
+	DataRef settings(obs_source_get_settings(src));
+	if (media) { // without a name it closes the file, which could not be moved or deleted until then
+		if (on) {
+			rec.restingFile = obs_data_get_string(settings.get(), "local_file");
+			rec.restingInput = obs_data_get_string(settings.get(), "input");
+		}
+		DataRef change(obs_data_create());
+		obs_data_set_string(change.get(), "local_file", on ? "" : rec.restingFile.c_str());
+		obs_data_set_string(change.get(), "input", on ? "" : rec.restingInput.c_str());
+		obs_source_update(src, change.get());
+		rec.resting = on;
+		return;
+	}
+	if (on && !obs_data_get_bool(settings.get(), "active")) // it was off already, and stays so if it comes back
+		return;
+	calldata_t cd = {};
+	calldata_set_bool(&cd, "active", !on);
+	proc_handler_call(obs_source_get_proc_handler(src), "activate", &cd);
+	calldata_free(&cd);
+	rec.resting = on;
 }
 
 Result<Id> Studio::addItem(const Id &sceneId, const Id &sourceId)
@@ -498,7 +551,7 @@ Result<Id> Studio::addItem(const Id &sceneId, const Id &sourceId)
 		return R{std::nullopt, s.error};
 	auto state = std::make_shared<ItemState>(readState(itemPtr(id)));
 	push({[this, id, state] { return detachItem(id, state.get()); },
-	      [this, id, sceneId, sourceId, state] { return attachItem(id, sceneId, sourceId, state.get()); }, sourceId});
+	      [this, id, sceneId, sourceId, state] { return attachItem(id, sceneId, sourceId, state.get()); }, {sourceId}});
 	return R{id, {}};
 }
 
@@ -513,7 +566,7 @@ Status Studio::removeItem(const Id &id)
 	if (Status s = detachItem(id, state.get()); !s.ok())
 		return s;
 	push({[this, id, sceneId, sourceId, state] { return attachItem(id, sceneId, sourceId, state.get()); },
-	      [this, id, state] { return detachItem(id, state.get()); }, sourceId});
+	      [this, id, state] { return detachItem(id, state.get()); }, {sourceId}});
 	return {};
 }
 
@@ -565,7 +618,7 @@ Studio::Command Studio::stateCommand(const Id &id, const ItemState &before, cons
 			return {};
 		};
 	};
-	return {setter(before), setter(after)};
+	return {setter(before), setter(after), {}};
 }
 
 // Applies an edit and records its inverse. `apply` must be callable again for redo/undo.
@@ -848,6 +901,7 @@ Status Studio::undo()
 	Status s = c.undo();
 	if (s.ok())
 		redo_.push_back(std::move(c));
+	dropOrphans();
 	return s;
 }
 
@@ -861,6 +915,9 @@ Status Studio::redo()
 	Status s = c.redo();
 	if (s.ok())
 		undo_.push_back(std::move(c));
+	else if (s.error.code == "scene_active")
+		redo_.push_back(std::move(c)); // it works once another scene is on air
+	dropOrphans();
 	return s;
 }
 
@@ -984,7 +1041,12 @@ std::string Studio::exportJson() const
 		obs_data_set_array(s.get(), "items", items.get());
 		obs_data_array_push_back(scenes.get(), s.get());
 	}
+	std::set<Id> used; // a source that only the history holds was removed by the user
+	for (const auto &[id, item] : items_)
+		used.insert(item.source);
 	for (const auto &[id, rec] : sources_) {
+		if (!used.count(id))
+			continue;
 		DataRef s(obs_data_create());
 		obs_data_set_string(s.get(), "id", id.c_str());
 		obs_data_set_string(s.get(), "name", obs_source_get_name(rec.source.get()));
@@ -1024,7 +1086,7 @@ Status Studio::importJson(const std::string &json, std::vector<std::string> &war
 	const size_t nScenes = scenesArr ? obs_data_array_count(scenesArr.get()) : 0, nSources = sourcesArr ? obs_data_array_count(sourcesArr.get()) : 0;
 	if (nScenes > kMaxScenes || nSources > kMaxSources)
 		return err("collection_invalid", "The scene collection has too many scenes or sources.");
-	std::set<std::string> sourceIds, sceneIds;
+	std::set<std::string> sourceIds, sceneIds, used;
 	for (size_t i = 0; i < nSources; ++i) {
 		DataRef s(obs_data_array_item(sourcesArr.get(), i));
 		if (!validId(str(s.get(), "id")) || !sourceIds.insert(str(s.get(), "id")).second || str(s.get(), "name").empty() || str(s.get(), "typeId").empty())
@@ -1042,6 +1104,7 @@ Status Studio::importJson(const std::string &json, std::vector<std::string> &war
 			DataRef it(obs_data_array_item(items.get(), j));
 			if (!sourceIds.count(str(it.get(), "source")))
 				return err("collection_invalid", "An item of scene '" + str(s.get(), "name") + "' refers to a source that is not in the collection.");
+			used.insert(str(it.get(), "source"));
 		}
 	}
 	const std::string program = str(root.get(), "program");
@@ -1068,6 +1131,8 @@ Status Studio::importJson(const std::string &json, std::vector<std::string> &war
 	for (size_t i = 0; i < nSources; ++i) {
 		DataRef s(obs_data_array_item(sourcesArr.get(), i));
 		const std::string id = str(s.get(), "id"), name = str(s.get(), "name"), type = str(s.get(), "typeId");
+		if (!used.count(id)) // older files also have the removed ones, and creating a camera opens it
+			continue;
 		DataRef settings(obs_data_get_obj(s.get(), "settings"));
 		const char *sj = settings ? obs_data_get_json(settings.get()) : nullptr;
 		auto made = createSource(type, name, sj ? sj : "");

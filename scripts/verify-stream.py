@@ -620,7 +620,7 @@ finally:
         out_json.write_text(json.dumps({"scenario": scenario, "results": results}, indent=1))
 
 failed = [r for r in results if not r["pass"]]
-if not failed and scenario != "app":  # the app scenario prints the screenshots it leaves there
+if not failed and (scenario != "app" or "--keep-shots" in args):  # the app scenario prints the screenshots it leaves there
     shutil.rmtree(work, ignore_errors=True)
 print(f"{scenario}: {len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

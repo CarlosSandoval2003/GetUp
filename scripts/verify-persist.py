@@ -8,6 +8,7 @@ usage: python -I scripts/verify-persist.py <GetUp.exe>      (Qt bin on PATH)
 """
 import ctypes
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ ffbin = Path(sys.argv[2]) if len(sys.argv) > 2 else None  # optional: directory 
 data = Path(tempfile.mkdtemp(prefix="getup_persist_"))
 SECRET = b"PERSIST-SENTINEL-KEY-"  # of the three destinations
 results = []
+folders = [data]  # removed at the end when everything passed
 
 
 def check(name, ok, detail=""):
@@ -75,6 +77,7 @@ phase("clean", 0)
 def real_media(size, fps, num, den):
     """The canvas setting must reach a real file: record 3 s and read it back with ffprobe/ffmpeg."""
     d = Path(tempfile.mkdtemp(prefix="getup_vrec_"))
+    folders.append(d)
     p = subprocess.run([str(exe), "--persist-phase", f"vrecord:{size}:{fps}", "--data-dir", str(d)], cwd=exe.parent, capture_output=True, text=True, timeout=300)
     out = [l[4:].strip() for l in p.stdout.splitlines() if l.startswith("OUT ")]
     check(f"record at {size} {fps} fps: the app finished", p.returncode == 0 and len(out) == 1, p.returncode)
@@ -118,5 +121,8 @@ profile.write_text(json.dumps(doc), encoding="utf8")
 phase("baddestinations", 0)
 docs = list((data / "config").rglob("*.json"))
 check("settings and collections are plain JSON documents", len(docs) >= 3 and all(json.loads(d.read_text(encoding="utf8")) is not None for d in docs), len(docs))
+if all(results):
+    for d in folders:
+        shutil.rmtree(d, ignore_errors=True)
 print(f"persist: {sum(results)}/{len(results)} checks passed")
 sys.exit(0 if all(results) else 1)

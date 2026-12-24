@@ -41,6 +41,11 @@ bool PreviewHost::eventFilter(QObject *watched, QEvent *event)
 			emit pointerMoved(p.x(), p.y(), mods, e->buttons() & Qt::LeftButton);
 		else if (e->button() == Qt::LeftButton)
 			event->type() == QEvent::MouseButtonPress ? emit pointerPressed(p.x(), p.y(), mods) : emit pointerReleased(p.x(), p.y(), mods);
+		else if (e->button() == Qt::RightButton && event->type() == QEvent::MouseButtonRelease) {
+			emit pointerPressed(p.x(), p.y(), mods);
+			emit pointerReleased(p.x(), p.y(), mods);
+			emit menuRequested(e->position().x(), e->position().y());
+		}
 		return true;
 	}
 	default:

@@ -37,6 +37,8 @@ signals:
 	void pointerPressed(qreal x, qreal y, int modifiers);
 	void pointerMoved(qreal x, qreal y, int modifiers, bool pressed);
 	void pointerReleased(qreal x, qreal y, int modifiers);
+	// Right button: first a click, like with the left one, and then this, in the coordinates of this item.
+	void menuRequested(qreal x, qreal y);
 
 protected:
 	bool eventFilter(QObject *watched, QEvent *event) override;

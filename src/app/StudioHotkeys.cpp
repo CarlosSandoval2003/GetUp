@@ -19,7 +19,7 @@ void StudioController::loadHotkeys(const QJsonObject &saved)
 		hotkeyKeys_[it.key()] = {it->toObject().value("key").toInt(), it->toObject().value("modifiers").toInt()};
 }
 
-// shortcut: the shortcut of a deleted scene stays in this file (its id never comes back), prune when the file is ever noticeably large.
+// shortcut: the shortcut of a deleted scene stays in this file (an undo brings its id back), prune when the file is ever noticeably large.
 QJsonObject StudioController::hotkeysDoc() const
 {
 	QJsonObject keys;

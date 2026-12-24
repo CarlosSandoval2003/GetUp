@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <psapi.h>
 #include <shlobj_core.h>
 
 #include "Platforms.h"
@@ -501,7 +502,16 @@ void StudioController::deleteScene(const QString &id)
 				break;
 			}
 	}
-	report(studio_->deleteScene(id.toStdString()));
+	QString name;
+	for (const SceneInfo &s : all)
+		if (s.id == id.toStdString())
+			name = QString::fromStdString(s.name);
+	const Status s = studio_->deleteScene(id.toStdString());
+	report(s);
+	if (s.ok()) {
+		message_ = QString("%1 was deleted. Undo brings it back.").arg(name);
+		emit stateChanged();
+	}
 }
 
 void StudioController::renameScene(const QString &id, const QString &name)
@@ -1038,6 +1048,42 @@ void StudioController::publishStreamPlan()
 		cure = QString(" The picture stutters.%1 A smaller picture or fewer frames per second help too.").arg(appearance_["preview"].toBool() ? " Turn the preview off to give the graphics card less to draw." : "");
 	}
 	streamPlan_["loadText"] = streamPlan_["loadText"].toString() + cure;
+}
+
+QVariantMap StudioController::stats()
+{
+	if (!studio_)
+		return {};
+	const ObsRuntime::Load l = runtime_->load();
+	const bool running = recording_.value("state", "idle") != "idle" || replay_.value("state", "idle") != "idle" || streaming_.value("state", "idle") != "idle";
+	if (!running)
+		statsBefore_ = l;
+	const int lost = int(l.late - statsBefore_.late) + int(l.skipped - statsBefore_.skipped);
+
+	auto ticks = [](const FILETIME &t) { return quint64(t.dwHighDateTime) << 32 | t.dwLowDateTime; };
+	FILETIME idle{}, kernel{}, user{}, made{}, ended{}, ownKernel{}, ownUser{};
+	GetSystemTimes(&idle, &kernel, &user); // kernel has idle in it
+	GetProcessTimes(GetCurrentProcess(), &made, &ended, &ownKernel, &ownUser);
+	const quint64 now[3] = {ticks(kernel) + ticks(user), ticks(idle), ticks(ownKernel) + ticks(ownUser)};
+	const double all = double(now[0] - cpuBefore_[0]);
+	const bool compared = cpuBefore_[0] != 0 && all > 0;
+	const double cpu = compared ? 100 * (1 - double(now[1] - cpuBefore_[1]) / all) : -1, ownCpu = compared ? 100 * double(now[2] - cpuBefore_[2]) / all : -1;
+	std::copy(std::begin(now), std::end(now), cpuBefore_);
+
+	PROCESS_MEMORY_COUNTERS_EX memory{};
+	GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&memory), sizeof(memory));
+
+	// Only a disk of this computer is asked while nothing is being recorded: a network folder can take seconds to answer.
+	double freeGb = -1;
+	const std::wstring dir = recSettings_["directory"].toString().toStdWString(), drive = dir.substr(0, 3);
+	ULARGE_INTEGER left{};
+	if (recording_.value("state", "idle") != "idle")
+		freeGb = recording_["freeBytes"].toDouble() / 1073741824;
+	else if (GetDriveTypeW(drive.c_str()) == DRIVE_FIXED && (GetDiskFreeSpaceExW(dir.c_str(), &left, nullptr, nullptr) || GetDiskFreeSpaceExW(drive.c_str(), &left, nullptr, nullptr)))
+		freeGb = double(left.QuadPart) / 1073741824;
+
+	return {{"fps", l.fps}, {"targetFps", l.budgetMs > 0 ? 1000 / l.budgetMs : 0}, {"frameMs", l.frameMs}, {"budgetMs", l.budgetMs}, {"cpu", cpu}, {"ownCpu", ownCpu},
+		{"memoryMb", double(memory.PrivateUsage) / 1048576}, {"freeGb", freeGb}, {"lost", running ? std::max(0, lost) : -1}, {"frames", int(l.frames - statsBefore_.frames)}};
 }
 
 // A key is never copied into streamSettings_: QML only learns whether one is set.
@@ -1861,8 +1907,8 @@ void StudioController::setRecordingSetting(const QString &key, const QVariant &v
 	markDirty();
 }
 
-void StudioController::undo() { if (studio_) report(studio_->undo()); }
-void StudioController::redo() { if (studio_) report(studio_->redo()); }
+void StudioController::undo() { if (studio_) finishCut(), report(studio_->undo()); }
+void StudioController::redo() { if (studio_) finishCut(), report(studio_->redo()); } // it can delete a scene: not the one about to go on air
 
 bool StudioController::findItem(const Id &id, ItemInfo &item, SourceInfo &source) const
 {

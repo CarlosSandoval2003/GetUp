@@ -30,6 +30,9 @@ set_source_files_properties(qml/GetUp/SettingsPage.qml PROPERTIES QT_RESOURCE_AL
 set_source_files_properties(qml/GetUp/DevicesPanel.qml PROPERTIES QT_RESOURCE_ALIAS DevicesPanel.qml)
 set_source_files_properties(qml/GetUp/AccessibilityPanel.qml PROPERTIES QT_RESOURCE_ALIAS AccessibilityPanel.qml)
 set_source_files_properties(qml/GetUp/AdvancedPanel.qml PROPERTIES QT_RESOURCE_ALIAS AdvancedPanel.qml)
+set_source_files_properties(qml/GetUp/GMenu.qml PROPERTIES QT_RESOURCE_ALIAS GMenu.qml)
+set_source_files_properties(qml/GetUp/GMenuItem.qml PROPERTIES QT_RESOURCE_ALIAS GMenuItem.qml)
+set_source_files_properties(qml/GetUp/StatsStrip.qml PROPERTIES QT_RESOURCE_ALIAS StatsStrip.qml)
 
 qt_add_library(getup_ui STATIC)
 qt_add_qml_module(
@@ -42,7 +45,7 @@ qt_add_qml_module(
             qml/GetUp/AudioMeter.qml qml/GetUp/AudioStrip.qml qml/GetUp/AudioMixer.qml qml/GetUp/AudioPanel.qml qml/GetUp/StreamPanel.qml qml/GetUp/LibraryPanel.qml qml/GetUp/VideoPanel.qml
             qml/GetUp/GIcon.qml qml/GetUp/GCheck.qml qml/GetUp/GGlass.qml qml/GetUp/AppearancePanel.qml qml/GetUp/ShortcutsPanel.qml qml/GetUp/FilterList.qml
             qml/GetUp/PaneHandle.qml qml/GetUp/GDialog.qml qml/GetUp/CloseDialog.qml qml/GetUp/GoLiveDialog.qml qml/GetUp/SettingsWindow.qml qml/GetUp/SettingsPage.qml qml/GetUp/DevicesPanel.qml
-            qml/GetUp/AccessibilityPanel.qml qml/GetUp/AdvancedPanel.qml
+            qml/GetUp/AccessibilityPanel.qml qml/GetUp/AdvancedPanel.qml qml/GetUp/GMenu.qml qml/GetUp/GMenuItem.qml qml/GetUp/StatsStrip.qml
 )
 target_link_libraries(getup_ui PUBLIC Qt6::Quick PRIVATE Qt6::QuickControls2)
 target_include_directories(getup_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

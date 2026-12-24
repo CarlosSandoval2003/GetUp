@@ -352,9 +352,9 @@ int main()
 				CHECK_OK(studio.undo());
 				CHECK(nearly(get().transform.posX, 100), "an unchanged gesture left no entry: the next undo is the drag");
 				CHECK_OK(studio.deleteScene(*sc.value));
-				CHECK(studio.deleteSource(*box.value).error.code == "not_found", "a source only that scene used is freed with it");
+				CHECK_OK(studio.deleteSource(*box.value)); // kept for an undo until now; this ends the history
 				if (win)
-					CHECK(studio.deleteSource(*win.value).error.code == "not_found", "the window source (item already removed) is freed too");
+					CHECK(studio.deleteSource(*win.value).error.code == "not_found", "the window source (item already removed) is freed with the history");
 			}
 		}
 
@@ -467,6 +467,7 @@ int main()
 				auto aud = fs.createSource(kTestToneId, "Tone");
 				CHECK(sc && vid && aud, "filter fixtures");
 				CHECK_OK(fs.setProgramScene(*sc.value));
+				CHECK(fs.addItem(*sc.value, *vid.value), "in the scene: only what a scene uses is saved");
 				bool vColor = false, vGain = false, aGain = false, aColor = false;
 				for (const FilterType &ft : fs.filterTypes(*vid.value)) { vColor |= ft.id == "color_filter_v2"; vGain |= ft.id == "gain_filter"; CHECK(!ft.audio, "video source only gets video filters (%s)", ft.id.c_str()); }
 				for (const FilterType &ft : fs.filterTypes(*aud.value)) { aGain |= ft.id == "gain_filter"; aColor |= ft.id == "color_filter_v2"; CHECK(ft.audio, "audio source only gets audio filters (%s)", ft.id.c_str()); }
@@ -653,9 +654,27 @@ int main()
 		CHECK(waitUntil([&] { return !sourceActive(studio, *red.value); }), "red (only in A) must go inactive after switching to B");
 		CHECK(sourceActive(studio, *pat.value), "pattern is in both scenes and stays active");
 		CHECK(studio.deleteScene(*sb.value).error.code == "scene_active", "cannot delete the program scene");
-		CHECK_OK(studio.deleteScene(*sa.value));
-		CHECK(studio.sources().size() == 1, "deleting a scene keeps the sources other scenes use and frees the rest (%zu)", studio.sources().size());
-		CHECK(studio.undo().error.code == "nothing_to_undo", "history cleared by scene delete");
+		{ // deleting a scene is one undoable step
+			const auto before = studio.scenes();
+			CHECK_OK(studio.deleteScene(*sa.value));
+			CHECK(!findScene(studio.scenes(), *sa.value) && studio.sources().size() == 2, "the scene is gone and its sources wait in the history");
+			CHECK(studio.exportJson().find(*red.value) == std::string::npos && studio.exportJson().find(*pat.value) != std::string::npos, "a source that only the history holds is not saved");
+			CHECK_OK(studio.undo());
+			const auto after = studio.scenes();
+			bool same = after.size() == before.size();
+			for (size_t i = 0; same && i < after.size(); ++i) {
+				same = after[i].id == before[i].id && after[i].name == before[i].name && after[i].items.size() == before[i].items.size();
+				for (size_t k = 0; same && k < after[i].items.size(); ++k)
+					same = after[i].items[k].id == before[i].items[k].id && after[i].items[k].transform.posX == before[i].items[k].transform.posX;
+			}
+			CHECK(same, "undo brings the scene back in its place, with the same items in the same positions");
+			CHECK_OK(studio.setProgramScene(*sa.value));
+			CHECK(waitUntil([&] { return sourceActive(studio, *red.value); }), "and it can go on air");
+			CHECK(studio.redo().error.code == "scene_active" && studio.canRedo(), "redo does not delete the scene on air, and can be tried again");
+			CHECK_OK(studio.setProgramScene(*sb.value));
+			CHECK_OK(studio.redo());
+			CHECK(!findScene(studio.scenes(), *sa.value), "redo deletes it again");
+		}
 
 		// source deletion while active: its items disappear, program keeps rendering
 		CHECK_OK(studio.deleteSource(*pat.value));
@@ -1126,6 +1145,41 @@ int main()
 		CHECK(left.size() == 1 && left[0].id == *keep.value, "the orphan is freed once history cannot restore it (%zu left)", left.size());
 		auto fresh = o.createSource("color_source_v3", "Fresh", R"({"color":255,"width":64,"height":64})");
 		CHECK(fresh && o.sources().size() == 2, "a source created but not yet added is not dropped");
+
+		// A camera without a device: nothing is opened, but it has the same switch as a real one.
+		auto cam = o.createSource("dshow_input", "Camera");
+		auto ic = cam ? o.addItem(*sc.value, *cam.value) : cam;
+		CHECK(cam && ic, "camera fixture");
+		if (cam && ic) {
+			auto on = [&] {
+				obs_data_t *s = obs_source_get_settings(o.sourcePtr(*cam.value));
+				const bool active = obs_data_get_bool(s, "active");
+				obs_data_release(s);
+				return active;
+			};
+			CHECK(on(), "a camera in a scene is on");
+			CHECK_OK(o.removeItem(*ic.value));
+			CHECK(!on(), "one that only the history holds is switched off");
+			CHECK_OK(o.undo());
+			CHECK(on(), "and on again when it comes back");
+			auto other = o.createScene("Other");
+			CHECK_OK(o.setProgramScene(*other.value));
+			CHECK_OK(o.deleteScene(*sc.value));
+			CHECK(!on(), "deleting its scene switches it off too");
+			const std::string saved = o.exportJson();
+			CHECK(saved.find("dshow_input") == std::string::npos, "and it is not saved, so it does not come back at the next start");
+			CHECK_OK(o.undo());
+			CHECK(on() && o.exportJson().find("dshow_input") != std::string::npos, "undoing it brings the camera back");
+			std::string old = o.exportJson(); // files from before had the removed sources too
+			const size_t items = old.find("\"items\":[{");
+			std::vector<std::string> warn;
+			if (items != std::string::npos) {
+				old.erase(items + 9, old.find("}]", items) + 1 - (items + 9));
+				CHECK_OK(o.importJson(old, warn));
+				CHECK(o.sources().empty() && warn.empty(), "a saved source that no scene uses is left out");
+			} else
+				CHECK(false, "fixture: %s", old.c_str());
+		}
 	}
 
 	// ---- E4 collection JSON (own Studios: every Studio owns the single program channel, so this runs after the main one is gone): round trip, validation before any change, missing type / file ----

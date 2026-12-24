@@ -320,6 +320,10 @@ public:
 	Q_INVOKABLE QString suggestedExportUrl(const QString &kind, const QString &id) const; // file:// URL in Documents for the save dialog
 	Q_INVOKABLE void dismissNotice();
 	Q_INVOKABLE void saveNow(); // writes the active collection and profile now (the autosave calls this)
+	// How the computer keeps up, for the status line, which asks once a second: {fps, targetFps, frameMs, budgetMs, cpu and ownCpu (percent of the whole
+	// processor, all programs and GetUp, since the last call; -1 the first time), memoryMb (GetUp), freeGb (disk of the recordings, -1 not known), lost and frames
+	// (since the first output that runs started; lost is -1 without any)}.
+	Q_INVOKABLE QVariantMap stats();
 	void setDataDir(const QString &dir) { dataDir_ = dir; } // before start(); default is the user's local app data
 	QVariantMap savedLayout(); // before start(): Main.qml properties that open the window as it was left
 	Q_INVOKABLE QVariantMap centredPlace(QSize size = {}) const; // {x, y, width, height} in the middle of the main screen; no size: the standard one
@@ -413,6 +417,8 @@ private:
 				{"oneKbps", 0}, {"fitKbps", 0}, {"recordName", ""}, {"recordKbps", 0}, {"recordAudioKbps", 0}, {"loadText", ""}, {"skipped", 0}, {"overloaded", false},
 				{"adviceText", ""}, {"adviceLow", false}, {"moreKbps", 0}, {"twitchText", ""}, {"twitchWorse", false}};
 	getup::obs::ObsRuntime::Load loadBefore_; // when the first stream of now started
+	getup::obs::ObsRuntime::Load statsBefore_; // when the first output of now started
+	quint64 cpuBefore_[3] = {};                // all, idle, GetUp: at the last stats()
 	Destination &destination() { return destinations_[selectedDestination_]; }
 	Destination *findDestination(const QString &id);
 	Destination &newDestination(const QString &id);

@@ -102,9 +102,9 @@ QString shownText(QQuickWindow *win, const char *name)
 	return i ? i->property("text").toString() : QString();
 }
 
-void sendKey(QWindow *win, Qt::Key k, const QString &text = {})
+void sendKey(QWindow *win, Qt::Key k, const QString &text = {}, Qt::KeyboardModifiers m = Qt::NoModifier)
 {
-	QKeyEvent down(QEvent::KeyPress, k, Qt::NoModifier, text), up(QEvent::KeyRelease, k, Qt::NoModifier, text);
+	QKeyEvent down(QEvent::KeyPress, k, m, text), up(QEvent::KeyRelease, k, m, text);
 	QCoreApplication::sendEvent(win, &down);
 	QCoreApplication::sendEvent(win, &up);
 }
@@ -309,6 +309,151 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			const QString base = QCoreApplication::arguments().at(si + 1);
 			check(win->grabWindow().save(base), "screenshot saved");
 		}
+	}
+
+	{ // P07-02: the lists with the keyboard and with their menus, deleting a scene, and the line about the computer
+		const QString home = studio.scenes().first().toMap()["id"].toString();
+		studio.addScene("Lists");
+		const QString lists = studio.scenes().last().toMap()["id"].toString();
+		for (const char *name : {"Behind", "Middle", "Front"})
+			studio.addSource("color", name);
+		win->setProperty("rightTab", "sources");
+		auto settle = [&] { waitFor([] { return false; }, 150); };
+		std::function<void(QQuickItem *, const char *, QList<QQuickItem *> &)> collect = [&](QQuickItem *at, const char *name, QList<QQuickItem *> &out) {
+			if (at->objectName() == name && at->isVisible())
+				out << at;
+			for (QQuickItem *c : at->childItems())
+				collect(c, name, out);
+		};
+		auto row = [&](const char *name, int n) {
+			QList<QQuickItem *> all;
+			collect(win->contentItem(), name, all);
+			std::sort(all.begin(), all.end(), [](QQuickItem *a, QQuickItem *b) { return a->y() < b->y(); });
+			return all.value(n);
+		};
+		auto named = [&](QQuickItem *r) { return r ? r->property("modelData").toMap()["name"].toString() : QString(); };
+		auto order = [&] { return named(row("itemRow", 0)) + named(row("itemRow", 1)) + named(row("itemRow", 2)); };
+		auto focused = [&](const char *name) { QQuickItem *f = win->activeFocusItem(); return f && f->objectName() == name ? named(f) : QString("nothing"); };
+		auto press = [&](Qt::Key k, Qt::KeyboardModifiers m = Qt::NoModifier) { sendKey(win, k, {}, m); settle(); };
+		settle();
+		check(order() == "FrontMiddleBehind", "the source in front is the first of the list");
+		row("itemRow", 1)->forceActiveFocus(Qt::TabFocusReason);
+		press(Qt::Key_Up, Qt::AltModifier);
+		check(order() == "MiddleFrontBehind" && studio.items().last().toMap()["name"].toString() == "Middle" && focused("itemRow") == "Middle", "Alt+Up brings it to the front, one row up, and it keeps the keyboard");
+		press(Qt::Key_Down);
+		check(focused("itemRow") == "Front", "the arrows go through the list");
+		press(Qt::Key_Delete);
+		check(studio.items().size() == 2 && focused("itemRow") == "Behind", "Delete removes it and the keyboard goes to the next one");
+		studio.undo();
+		settle();
+		check(order() == "MiddleFrontBehind", "and it can be undone");
+
+		// Menus. The right button goes through Windows' own messages, to the main window and to the native preview.
+		auto rightClick = [&](HWND hwnd, QPointF at, qreal ratio) {
+			const LPARAM p = MAKELPARAM(int(at.x() * ratio), int(at.y() * ratio));
+			PostMessageW(hwnd, WM_RBUTTONDOWN, MK_RBUTTON, p);
+			PostMessageW(hwnd, WM_RBUTTONUP, 0, p);
+			waitFor([] { return false; }, 400);
+		};
+		auto menu = [&](const char *name) { QObject *m = win->findChild<QObject *>(name); return m && m->property("visible").toBool() ? m : nullptr; };
+		auto entry = [&](QObject *m, const char *text) -> QQuickItem * {
+			for (int i = 0; m && i < m->property("count").toInt(); ++i) {
+				QQuickItem *it = nullptr;
+				QMetaObject::invokeMethod(m, "itemAt", Q_RETURN_ARG(QQuickItem *, it), Q_ARG(int, i));
+				if (it && it->property("text").toString() == text)
+					return it;
+			}
+			return nullptr;
+		};
+		auto choose = [&](QObject *m, const char *text) {
+			QQuickItem *it = entry(m, text);
+			const bool can = it && it->isEnabled() && QMetaObject::invokeMethod(it, "click");
+			settle();
+			return can;
+		};
+		auto keepMenu = [&](QObject *m, const char *name) {
+			QQuickItem *it = entry(m, "Move up");
+			if (const QString base = arg("--screenshot"); !base.isEmpty() && it && it->window())
+				check(it->window()->grabWindow().save(QString(base).replace(".png", QString("-%1.png").arg(name))), "menu screenshot saved");
+		};
+		const HWND hwnd = HWND(win->winId());
+		QQuickItem *last = row("itemRow", 2);
+		rightClick(hwnd, last->mapToScene(QPointF(30, last->height() / 2)), win->devicePixelRatio());
+		QObject *m = menu("itemMenu");
+		check(m && entry(m, "Move up")->isEnabled() && !entry(m, "Move down")->isEnabled(), "the right button on a source opens its menu, with what can be done");
+		check(m && entry(m, "Remove")->window() != win, "in a window of its own, above the preview");
+		keepMenu(m, "item-menu");
+		check(choose(m, "Hide") && !studio.items().first().toMap()["visible"].toBool() && !menu("itemMenu"), "Hide hides that source and closes the menu");
+		studio.undo();
+		auto *host = win->findChild<PreviewHost *>("previewHost");
+		studio.selectItem("");
+		win->setProperty("rightTab", "audio");
+		settle();
+		rightClick(HWND(host->nativeHandle()), QPointF(host->width() / 2, host->height() / 2), host->pixelRatio());
+		m = menu("itemMenu");
+		check(m && studio.selection()["name"].toString() == "Middle" && entry(m, "Hide"), "the right button on the picture selects the source in front and opens the same menu");
+		check(choose(m, "Open in the Inspector") && win->property("rightTab").toString() == "inspector", "which leads to its settings");
+		win->setProperty("rightTab", "sources");
+
+		// Scenes
+		row("sceneRow", 0)->forceActiveFocus(Qt::TabFocusReason);
+		press(Qt::Key_F2);
+		QQuickItem *field = shownItem(win->contentItem(), "sceneName");
+		check(field && field->property("value").toString() == studio.scenes().first().toMap()["name"].toString() && studio.scenes().last().toMap()["program"].toBool(), "F2 renames a scene without putting it on air");
+		press(Qt::Key_Escape);
+		check(!shownItem(win->contentItem(), "sceneName") && focused("sceneRow") == studio.scenes().first().toMap()["name"].toString(), "Esc leaves the name as it was and goes back to the scene");
+		const auto count = studio.scenes().size();
+		for (qsizetype i = 1; i < count; ++i)
+			press(Qt::Key_Down);
+		press(Qt::Key_Return);
+		check(focused("sceneRow") == "Lists", "choosing a scene keeps the keyboard on it");
+		const LPARAM apps = 1 | LPARAM(MapVirtualKeyW(VK_APPS, MAPVK_VK_TO_VSC)) << 16 | 1 << 24;
+		PostMessageW(hwnd, WM_KEYDOWN, VK_APPS, apps);
+		PostMessageW(hwnd, WM_KEYUP, VK_APPS, apps | 3LL << 30);
+		waitFor([] { return false; }, 400);
+		m = menu("sceneMenu");
+		check(m && m->property("scene").toString() == lists && entry(m, "Delete")->isEnabled(), "the menu key opens the menu of the scene that has the keyboard");
+		keepMenu(m, "scene-menu");
+		if (m)
+			sendKey(entry(m, "Delete")->window(), Qt::Key_Escape);
+		settle();
+		check(!menu("sceneMenu") && focused("sceneRow") == "Lists", "Esc closes it and the keyboard is where it was");
+		QKeyEvent held(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier, QString(), true);
+		QCoreApplication::sendEvent(win, &held);
+		settle();
+		check(studio.scenes().size() == count, "holding Delete down does not go on deleting");
+		press(Qt::Key_Delete);
+		check(studio.scenes().size() == count - 1 && studio.scenes().first().toMap()["program"].toBool() && studio.message().contains("Lists was deleted. Undo brings it back"), "Delete deletes the scene, another one goes on air and it says how to go back");
+		studio.undo();
+		check(studio.scenes().size() == count && studio.scenes().last().toMap()["id"].toString() == lists && studio.scenes().first().toMap()["program"].toBool(), "Undo brings the scene back, and what is on air stays");
+		studio.selectScene(lists);
+		waitFor([&] { return studio.scenes().last().toMap()["program"].toBool(); }, 3000);
+		settle();
+		check(order() == "MiddleFrontBehind", "with its sources");
+		studio.undo(); // an edit of before the scene was deleted
+		settle();
+		check(order() == "FrontMiddleBehind", "and the steps of before can still be undone");
+		studio.selectScene(home);
+		waitFor([&] { return studio.scenes().first().toMap()["program"].toBool(); }, 3000);
+		win->setProperty("renaming", lists);
+		settle();
+		check(shownItem(win->contentItem(), "sceneName"), "the name can be edited");
+		studio.deleteScene(lists);
+		settle();
+		check(!shownItem(win->contentItem(), "sceneName"), "and the field goes away with its scene");
+
+		const QSize was = win->size();
+		win->resize(1280, 720);
+		check(waitFor([&] { return shownText(win, "statsFps").endsWith("fps") && shownText(win, "statsOwn").startsWith("GetUp "); }, 5000), "the line about the computer has the frame rate and what GetUp takes");
+		const QVariantMap s = studio.stats();
+		std::printf("  stats: %s\n", QJsonDocument::fromVariant(s).toJson(QJsonDocument::Compact).constData());
+		check(s["targetFps"].toDouble() > 59.9 && s["fps"].toDouble() > 30 && s["memoryMb"].toDouble() > 50 && s["cpu"].toDouble() >= 0 && s["cpu"].toDouble() <= 100 && s["ownCpu"].toDouble() <= s["cpu"].toDouble() + 5 &&
+			      s["freeGb"].toDouble() > 0 && s["lost"].toInt() == -1, "with figures that make sense, and no lost frames to count while nothing runs");
+		check(!shownItem(win->contentItem(), "statsLost"), "so it does not mention them");
+		win->resize(win->minimumSize());
+		settle();
+		check(!shownItem(win->contentItem(), "statsStrip"), "a short window keeps the space for the preview");
+		win->resize(was);
 	}
 
 	// E5: direct editing on the preview with REAL mouse events sent to the native child window (PreviewHost's event filter ->
@@ -615,6 +760,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		check(!shownItem(settings->contentItem(), "lockNote"), "a recording does not lock the stream settings");
 		settings->close();
 		check(waitFor([&] { return studio.recording()["seconds"].toDouble() > 1.5 && studio.recording()["bytes"].toULongLong() > 0; }, 8000), "timer and size advance");
+		check(waitFor([&] { return shownText(win, "statsLost").contains("frames"); }, 3000), "while it records, the line about the computer counts lost frames");
 		studio.setRecordingPaused(true);
 		check(studio.recording()["state"].toString() == "paused" && studio.message().isEmpty(), "recording pauses");
 		const int pi = QCoreApplication::arguments().indexOf("--screenshot"); // the paused transport bar, at the current and minimum width
@@ -938,7 +1084,13 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 				waitFor([] { return false; }, 600);
 				check(win->screen()->grabWindow(0, win->x(), win->y(), win->width(), win->height()).save(QCoreApplication::arguments().at(ti2 + 1)), "text inspector screenshot saved");
 			}
-			for (const QString &id : {textId, mediaId, imgId}) studio.removeItem(id);
+			for (const QString &id : {textId, imgId, mediaId}) studio.removeItem(id);
+			const QString moved = tmp.filePath("moved.mkv");
+			check(waitFor([&] { return QFile::rename(file, moved); }, 3000) && QFile::rename(moved, file), "a removed video lets go of its file, although it can be brought back");
+			studio.undo();
+			waitFor([] { return false; }, 1000); // trying to move it before it is open would keep it from opening
+			check(!QFile::rename(file, moved) && sizeOf(mediaId) == QSize(1920, 1080), "Undo opens it again");
+			studio.removeItem(mediaId);
 		}
 		studio.stopReplay();
 		check(waitFor([&] { return studio.replay()["state"].toString() == "idle"; }, 25000) && studio.replay()["error"].toString().isEmpty(), "replay buffer stops cleanly");

@@ -158,7 +158,7 @@ Window {
                                       : ["Media (*.mp4 *.mkv *.mov *.avi *.webm *.flv *.ts *.mp3 *.wav *.ogg *.aac *.flac)", "All files (*)"]
         onAccepted: win.studio.addFileSource(kind, selectedFile.toString())
     }
-    property bool renamingScene: false // the scene buttons give way to a name field for the on-air scene
+    property string renaming: "" // id of the scene whose name is being edited: the scene buttons give way to a name field
     property bool managingLibrary: false // the scenes column shows collections/profiles instead of the scene list
     property string filesTab: "clips" // page of the Files tab: clips | convert
     function clock(sec) {
@@ -170,6 +170,45 @@ Window {
     function onAirScene() {
         if (studio) for (const s of studio.scenes) if (s.editing) return s
         return null
+    }
+    // Gives the keyboard to a row of a list, or to one of its buttons. Later, because a list that changed has not made its rows yet.
+    function focusRow(list, index, part) {
+        Qt.callLater(() => {
+            const at = Math.max(0, Math.min(index, list.count - 1))
+            list.positionViewAtIndex(at, ListView.Contain)
+            const row = list.itemAtIndex(at)
+            if (row) (part ? row[part] : row).forceActiveFocus(Qt.TabFocusReason)
+        })
+    }
+    function moveScene(index, step) {
+        studio.moveScene(studio.scenes[index].id, step)
+        focusRow(sceneList, index + step)
+    }
+    function deleteScene(index) {
+        studio.deleteScene(studio.scenes[index].id)
+        focusRow(sceneList, index)
+    }
+    // The list has the source in front first, like the picture; studio.items starts with the one behind.
+    function itemAt(row) { return studio && studio.items[studio.items.length - 1 - row] || { id: "", name: "", visible: true, locked: false } }
+    function moveItem(row, step, part) { // step: -1 is one row up, to the front. part: the button that keeps the keyboard, null when it did not have it
+        studio.moveItem(itemAt(row).id, -step)
+        if (part !== null) focusRow(itemList, row + step, part)
+    }
+    function removeItem(row) {
+        studio.removeItem(itemAt(row).id)
+        focusRow(itemList, row)
+    }
+    // Qt 6.10 opens a ContextMenu with the right button only.
+    function menuKey(e) { return e.key === Qt.Key_Menu || (e.key === Qt.Key_F10 && (e.modifiers & Qt.ShiftModifier)) }
+    function openSceneMenu(row, over, x, y) {
+        sceneMenu.row = row
+        sceneMenu.scene = studio.scenes[row].id
+        sceneMenu.popup(over, x, y)
+    }
+    function openItemMenu(row, over, x, y) {
+        itemMenu.row = row
+        itemMenu.item = itemAt(row)
+        itemMenu.popup(over, x, y)
     }
     function toggleRecording() {
         if (!studio || !studio.engineReady) return
@@ -202,6 +241,34 @@ Window {
         anchors.fill: parent
         color: Theme.canvas
         Component.onCompleted: Theme.backdrop = appContent
+    GMenu {
+        id: sceneMenu
+        objectName: "sceneMenu"
+        property int row: 0
+        property string scene: ""
+        GMenuItem { text: "Rename"; keys: "F2"; onTriggered: win.renaming = sceneMenu.scene }
+        GMenuItem { text: "Copy"; onTriggered: win.studio.duplicateScene(sceneMenu.scene) }
+        GMenuItem { text: "Show in its own window"; onTriggered: win.studio.openProjector(sceneMenu.scene) }
+        GMenuItem { text: "Move up"; keys: "Alt+Up"; enabled: sceneMenu.row > 0; onTriggered: win.moveScene(sceneMenu.row, -1) }
+        GMenuItem { text: "Move down"; keys: "Alt+Down"; enabled: sceneMenu.row < sceneList.count - 1; onTriggered: win.moveScene(sceneMenu.row, 1) }
+        MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.borderSubtle } }
+        GMenuItem { text: "Delete"; keys: "Del"; danger: true; enabled: sceneList.count > 1; onTriggered: win.deleteScene(sceneMenu.row) }
+    }
+    GMenu {
+        id: itemMenu
+        objectName: "itemMenu"
+        property int row: 0
+        property var item: ({ id: "", visible: true, locked: false })
+        GMenuItem { text: "Open in the Inspector"; keys: "Enter"; onTriggered: { win.studio.selectItem(itemMenu.item.id); win.rightTab = "inspector" } }
+        GMenuItem { text: itemMenu.item.visible ? "Hide" : "Show"; onTriggered: win.studio.setVisible(itemMenu.item.id, !itemMenu.item.visible) }
+        GMenuItem { text: itemMenu.item.locked ? "Unlock" : "Lock"; onTriggered: win.studio.setLocked(itemMenu.item.id, !itemMenu.item.locked) }
+        GMenuItem { text: "Fit to screen"; enabled: !itemMenu.item.locked; onTriggered: win.studio.arrange(itemMenu.item.id, "fit") }
+        GMenuItem { text: "Center"; enabled: !itemMenu.item.locked; onTriggered: win.studio.arrange(itemMenu.item.id, "center") }
+        GMenuItem { text: "Move up"; keys: "Alt+Up"; enabled: itemMenu.row > 0; onTriggered: win.moveItem(itemMenu.row, -1) }
+        GMenuItem { text: "Move down"; keys: "Alt+Down"; enabled: itemMenu.row < itemList.count - 1; onTriggered: win.moveItem(itemMenu.row, 1) }
+        MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.borderSubtle } }
+        GMenuItem { text: "Remove"; keys: "Del"; danger: true; onTriggered: win.removeItem(itemMenu.row) }
+    }
     RowLayout {
         anchors.fill: parent
         anchors.margins: Theme.space3
@@ -270,10 +337,11 @@ Window {
                     Layout.fillHeight: true
                     clip: true
                     spacing: Theme.space1
-                    model: win.studio ? win.studio.scenes : []
-                    activeFocusOnTab: true
+                    model: win.studio ? win.studio.scenes.length : 0 // the rows stay while their data changes, and with them the keyboard focus
                     delegate: Rectangle {
-                        required property var modelData
+                        required property int index
+                        objectName: "sceneRow"
+                        readonly property var modelData: win.studio && win.studio.scenes[index] || { id: "", name: "", program: false, preview: false, editing: false }
                         width: sceneList.width
                         height: Theme.controlHeight + Theme.space1
                         radius: Theme.radiusMd
@@ -284,9 +352,16 @@ Window {
                         Keys.onReturnPressed: win.studio.selectScene(modelData.id)
                         Keys.onSpacePressed: win.studio.selectScene(modelData.id)
                         Keys.onPressed: (e) => {
-                            if (e.key === Qt.Key_F2) { win.studio.selectScene(modelData.id); win.renamingScene = true; e.accepted = true }
-                            else if ((e.modifiers & Qt.AltModifier) && (e.key === Qt.Key_Up || e.key === Qt.Key_Down)) { win.studio.moveScene(modelData.id, e.key === Qt.Key_Up ? -1 : 1); e.accepted = true }
+                            const step = e.key === Qt.Key_Up ? -1 : e.key === Qt.Key_Down ? 1 : 0
+                            if (e.key === Qt.Key_F2) win.renaming = modelData.id
+                            else if (e.key === Qt.Key_Delete) { if (!e.isAutoRepeat) win.deleteScene(index) } // one press, one scene
+                            else if (win.menuKey(e)) win.openSceneMenu(index, this, Theme.space3, height)
+                            else if (step === 0) return
+                            else if (!(e.modifiers & Qt.AltModifier)) win.focusRow(sceneList, index + step)
+                            else if (index + step >= 0 && index + step < sceneList.count) win.moveScene(index, step)
+                            e.accepted = true
                         }
+                        ContextMenu.onRequested: (at) => win.openSceneMenu(index, this, at.x, at.y)
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left
@@ -352,14 +427,14 @@ Window {
                     }
                 }
                 RowLayout {
-                    visible: !win.managingLibrary && !win.renamingScene
+                    visible: !win.managingLibrary && win.renaming === ""
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GButton {
                         Layout.fillWidth: true
                         text: "Rename"
                         enabled: win.onAirScene() !== null
-                        onClicked: { win.renamingScene = true; sceneName.focusEntry() }
+                        onClicked: win.renaming = win.onAirScene().id
                     }
                     GButton {
                         Layout.fillWidth: true
@@ -377,7 +452,7 @@ Window {
                     }
                 }
                 RowLayout { // projectors: separate windows (F11 inside one toggles fullscreen)
-                    visible: !win.managingLibrary && !win.renamingScene
+                    visible: !win.managingLibrary && win.renaming === ""
                     Layout.fillWidth: true
                     spacing: Theme.space1
                     GButton {
@@ -397,12 +472,19 @@ Window {
                 }
                 GField {
                     id: sceneName
-                    visible: !win.managingLibrary && win.renamingScene
+                    objectName: "sceneName"
+                    readonly property var scene: win.studio && win.studio.scenes.find(s => s.id === win.renaming) || null
+                    onSceneChanged: if (!scene) win.renaming = "" // it was deleted meanwhile
+                    visible: !win.managingLibrary && win.renaming !== ""
                     Layout.fillWidth: true
                     label: "Scene name"
-                    value: win.onAirScene() ? win.onAirScene().name : ""
-                    onCommitted: (v) => win.studio.renameScene(win.onAirScene().id, v)
-                    onFinished: win.renamingScene = false
+                    value: scene ? scene.name : ""
+                    onCommitted: (v) => win.studio.renameScene(win.renaming, v)
+                    onFinished: {
+                        const at = win.studio.scenes.findIndex(s => s.id === win.renaming)
+                        win.renaming = ""
+                        Qt.callLater(() => { if (!win.activeFocusItem || win.activeFocusItem === win.contentItem) win.focusRow(sceneList, at) }) // not if the user went elsewhere
+                    }
                     onVisibleChanged: if (visible) focusEntry()
                 }
             }
@@ -474,6 +556,10 @@ Window {
                         visible: win.studio !== null && win.studio.engineReady && !previewFrame.empty && win.previewOn
                         anchors.fill: parent
                         anchors.margins: 1
+                        onMenuRequested: (x, y) => { // the click before it selected what is under the pointer
+                            const at = win.studio.items.findIndex(i => i.id === win.studio.selection.id)
+                            if (at >= 0) win.openItemMenu(win.studio.items.length - 1 - at, preview, x, y)
+                        }
                     }
                     ColumnLayout {
                         objectName: "emptyScene"
@@ -858,6 +944,13 @@ Window {
                     onClicked: settings.open("")
                 }
             }
+            StatsStrip {
+                objectName: "statsStrip"
+                visible: win.height >= 600 || losing // a short window needs the line for the preview
+                Layout.fillWidth: true
+                Layout.preferredHeight: height
+                studio: win.studio
+            }
         }
 
         PaneHandle {
@@ -982,10 +1075,14 @@ Window {
                     Layout.fillHeight: true
                     clip: true
                     spacing: Theme.space1
-                    model: win.studio ? win.studio.items : []
+                    model: win.studio ? win.studio.items.length : 0 // like the scenes
                     delegate: Rectangle {
                         id: itemRow
-                        required property var modelData
+                        required property int index
+                        objectName: "itemRow"
+                        readonly property var modelData: win.itemAt(index)
+                        readonly property alias up: upButton
+                        readonly property alias down: downButton
                         readonly property bool selected: win.studio !== null && win.studio.selection.id === modelData.id
                         function choose() { win.studio.selectItem(modelData.id); win.rightTab = "inspector" }
                         width: itemList.width
@@ -997,6 +1094,16 @@ Window {
                         activeFocusOnTab: true
                         Keys.onReturnPressed: choose()
                         Keys.onSpacePressed: choose()
+                        Keys.onPressed: (e) => {
+                            const step = e.key === Qt.Key_Up ? -1 : e.key === Qt.Key_Down ? 1 : 0
+                            if (e.key === Qt.Key_Delete) { if (!e.isAutoRepeat) win.removeItem(index) }
+                            else if (win.menuKey(e)) win.openItemMenu(index, this, Theme.space3, height)
+                            else if (step === 0) return
+                            else if (!(e.modifiers & Qt.AltModifier)) win.focusRow(itemList, index + step)
+                            else if (index + step >= 0 && index + step < itemList.count) win.moveItem(index, step)
+                            e.accepted = true
+                        }
+                        ContextMenu.onRequested: (at) => win.openItemMenu(index, this, at.x, at.y)
                         Accessible.role: Accessible.ListItem
                         Accessible.name: modelData.name
                         Accessible.description: "Opens the inspector"
@@ -1016,8 +1123,8 @@ Window {
                                 color: modelData.visible ? Theme.textPrimary : Theme.textTertiary
                                 font.pixelSize: Theme.fontBody
                             }
-                            GButton { glyph: "up"; Accessible.name: "Move " + modelData.name + " up"; onClicked: win.studio.moveItem(modelData.id, 1) }
-                            GButton { glyph: "down"; Accessible.name: "Move " + modelData.name + " down"; onClicked: win.studio.moveItem(modelData.id, -1) }
+                            GButton { id: upButton; glyph: "up"; enabled: itemRow.index > 0; Accessible.name: "Move " + modelData.name + " up"; onClicked: win.moveItem(itemRow.index, -1, !visualFocus ? null : itemRow.index > 1 ? "up" : "") }
+                            GButton { id: downButton; glyph: "down"; enabled: itemRow.index < itemList.count - 1; Accessible.name: "Move " + modelData.name + " down"; onClicked: win.moveItem(itemRow.index, 1, !visualFocus ? null : itemRow.index < itemList.count - 2 ? "down" : "") }
                             GButton {
                                 glyph: modelData.visible ? "eye" : "eyeOff"
                                 Accessible.name: (modelData.visible ? "Hide " : "Show ") + modelData.name
@@ -1029,7 +1136,7 @@ Window {
                                 Accessible.name: (modelData.locked ? "Unlock " : "Lock ") + modelData.name
                                 onClicked: win.studio.setLocked(modelData.id, !modelData.locked)
                             }
-                            GButton { glyph: "close"; danger: true; Accessible.name: "Remove " + modelData.name; onClicked: win.studio.removeItem(modelData.id) }
+                            GButton { glyph: "close"; danger: true; Accessible.name: "Remove " + modelData.name; onClicked: visualFocus ? win.removeItem(itemRow.index) : win.studio.removeItem(modelData.id) }
                         }
                     }
                 }

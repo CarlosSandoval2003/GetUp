@@ -42,7 +42,6 @@ ColumnLayout {
         clip: true
         spacing: Theme.space1
         model: root.entries
-        activeFocusOnTab: true
         delegate: Rectangle {
             required property var modelData
             width: list.width
