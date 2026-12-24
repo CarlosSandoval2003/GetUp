@@ -32,6 +32,10 @@ int main()
 	expectGone("stream_key=SENTINEL_KEY_4 ok", "SENTINEL_KEY_4");
 	expectGone("Authorization: SENTINEL_AUTH_5", "SENTINEL_AUTH_5");
 	expectGone("password: SENTINEL_PW_6", "SENTINEL_PW_6");
+	getup::addKnownSecret("live_SENTINEL7");
+	getup::addKnownSecret("live_SENTINEL7_long");
+	getup::addKnownSecret("kbps"); // too short to be a key
+	expectEq("play live_SENTINEL7_long, live_SENTINEL7.", "play <redacted>, <redacted>.");
 	expectEq("rtmps://live.example.com:443/app/k", "rtmps://live.example.com:443/<redacted>");
 	expectEq("no secrets here, 6000 kbps", "no secrets here, 6000 kbps");
 	if (failures) {

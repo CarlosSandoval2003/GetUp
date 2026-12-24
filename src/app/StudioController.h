@@ -76,10 +76,11 @@ class StudioController : public QObject {
 	Q_PROPERTY(QVariantMap virtualCam READ virtualCam NOTIFY virtualCamChanged)
 	// Not CONSTANT: QML gets `studio` before start() fills them, and a constant property never notifies.
 	// Streaming to one RTMP(S) server. streaming = {state: idle|connecting|live|reconnecting|stopping, seconds, bytes, kbps,
-	// frames, dropped, congestion, reconnects, error, host}; streamSettings = {service, server, hasKey, videoEncoder,
-	// audioEncoder, videoBitrate, audioBitrate, delay, retries, warning}. The key is write-only: it is never read back into
-	// QML and, until the credential vault exists (E4), it lives in memory only. streamServices = preset names;
-	// streamServers = [{label, value}] of the chosen preset.
+	// frames, dropped, congestion, reconnects, attempt, cancelling, error, host, outcome: "" | ended | failed (the last stream)};
+	// live = the server accepts what GetUp sends; whether the channel is public is only known on the service's page.
+	// streamSettings = {service, server, serverHidden, destination, hasKey, videoEncoder, audioEncoder, videoBitrate, audioBitrate,
+	// delay, retries, warning, profileWarning}. The key is not in it (see revealStreamKey), nor what follows "?" in the address,
+	// which can be a token (serverHidden says that there is something). streamServices = preset names; streamServers = [{label, value}] of the chosen preset.
 	Q_PROPERTY(QVariantMap streaming READ streaming NOTIFY streamChanged)
 	Q_PROPERTY(QVariantMap streamSettings READ streamSettings NOTIFY streamChanged)
 	Q_PROPERTY(QStringList streamServices READ streamServices NOTIFY streamChanged)
@@ -286,6 +287,9 @@ public:
 	// key: service | server | key | videoEncoder | audioEncoder | videoBitrate | audioBitrate | delay | retries. Refused while streaming.
 	Q_INVOKABLE void setVideoSetting(const QString &key, const QVariant &value); // width | height | fps | size ("WxH")
 	Q_INVOKABLE void setStreamSetting(const QString &key, const QVariant &value);
+	// The saved key, only when the user asks to see it. Until concealStreamKey, screen captures leave that window out.
+	Q_INVOKABLE QString revealStreamKey(QObject *window);
+	Q_INVOKABLE void concealStreamKey(QObject *window);
 	// kind: "collection" | "profile". Create/duplicate/rename/delete/switch/export/import with the reason in `message` when refused.
 	// Switching and deleting the active one are refused while recording or streaming.
 	Q_INVOKABLE void libraryCreate(const QString &kind, const QString &name);
@@ -408,10 +412,11 @@ private:
 	void applyProfile(const QString &id, QStringList &notes);
 	bool applyCollection(const QString &id, QStringList &notes);
 	void loadActive(QStringList &notes);
-	void storeStreamKey();
+	void storeStreamSecrets();
 	void setNotice(const QStringList &parts);
 	void refreshLibraries();
 	getup::storage::Library &lib(const QString &kind) { return kind == "profile" ? *profilesLib_ : *collectionsLib_; }
+	getup::obs::StreamConfig streamConfig() const;
 	void publishStreamSettings();
 	void pollAudio();                  // 30 Hz: levels; every 2 s also re-checks that chosen devices still exist
 	void reportAudio(const getup::obs::Status &s); // message + republish, without rebuilding the scene lists

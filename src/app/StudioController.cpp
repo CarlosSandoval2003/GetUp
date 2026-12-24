@@ -19,6 +19,7 @@
 #include <QFileInfo>
 #include <QUrl>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QScreen>
 #include <QStandardPaths>
 #include <algorithm>
@@ -101,7 +102,7 @@ StudioController::StudioController(QObject *parent) : QObject(parent), dataDir_(
 	connect(&recTimer_, &QTimer::timeout, this, &StudioController::pollRecording);
 	streamTimer_.setInterval(500);
 	connect(&streamTimer_, &QTimer::timeout, this, &StudioController::pollStream);
-	streaming_ = {{"state", "idle"}, {"seconds", 0.0}, {"bytes", 0}, {"kbps", 0.0}, {"frames", 0}, {"dropped", 0}, {"congestion", 0.0}, {"reconnects", 0}, {"error", ""}, {"host", ""}};
+	streaming_ = {{"state", "idle"}, {"seconds", 0.0}, {"bytes", 0}, {"kbps", 0.0}, {"frames", 0}, {"dropped", 0}, {"congestion", 0.0}, {"reconnects", 0}, {"error", ""}, {"host", ""}, {"outcome", ""}};
 	recording_ = {{"state", "idle"}, {"seconds", 0.0}, {"bytes", 0}, {"frames", 0}, {"dropped", 0}, {"path", ""}, {"error", ""}};
 }
 
@@ -782,14 +783,25 @@ void StudioController::pollStream()
 		      {"dropped", i.droppedFrames},
 		      {"congestion", double(i.congestion)},
 		      {"reconnects", i.reconnects},
+		      {"attempt", i.attempt},
+		      {"cancelling", i.cancelling},
 		      {"error", QString::fromStdString(i.lastError)},
-		      {"host", streaming_.value("host")}};
+		      {"host", streaming_.value("host")},
+		      {"outcome", i.state != StreamState::Idle ? "" : !i.lastError.empty() ? "failed" : was == "idle" ? streaming_.value("outcome").toString() : i.seconds > 0 ? "ended" : ""}};
+	QString say;
+	if (i.state == StreamState::Live && was == "connecting")
+		say = QString("GetUp is sending to %1. Check on its page that your channel is live.").arg(streaming_.value("host").toString());
 	if (i.state == StreamState::Idle) {
 		streamTimer_.stop();
-		if (was != "idle" && !i.lastError.empty()) { // the stream died on its own: say so in the status line
-			message_ = QString::fromStdString(i.lastError);
-			emit stateChanged();
-		}
+		const int s = int(i.seconds);
+		if (was != "idle" && !i.lastError.empty()) // the stream died on its own: say so in the status line
+			say = QString::fromStdString(i.lastError);
+		else if (was != "idle" && i.seconds > 0)
+			say = QString::asprintf("The stream ended after %02d:%02d:%02d, %d frames dropped.", s / 3600, s / 60 % 60, s % 60, i.droppedFrames);
+	}
+	if (!say.isEmpty()) {
+		message_ = say;
+		emit stateChanged();
 	}
 	emit streamChanged();
 }
@@ -802,15 +814,18 @@ void StudioController::publishStreamSettings()
 		for (const ServerOption &o : listStreamServers(streamService_.toStdString()))
 			streamServers_.append(QVariantMap{{"label", QString::fromStdString(o.label)}, {"value", QString::fromStdString(o.url)}});
 	streamSettings_["service"] = streamService_;
-	streamSettings_["server"] = streamServer_;
+	const bool custom = streamService_.isEmpty();
+	streamSettings_["server"] = custom ? streamServer_.section('?', 0, 0) : streamServer_;
+	streamSettings_["serverHidden"] = custom && streamServer_.contains('?');
+	streamSettings_["destination"] = custom ? QString::fromStdString(streamServerHost(streamServer_.toStdString())) : streamService_;
+	const StreamProfileCheck profile = checkStreamProfile(streamConfig());
+	streamSettings_["profileWarning"] = QString::fromStdString(profile.error.empty() ? profile.note : profile.error);
 	streamSettings_["hasKey"] = !streamKey_.isEmpty();
 	streamSettings_["warning"] = streamService_.isEmpty() ? QString::fromStdString(streamServerWarning(streamServer_.toStdString())) : QString();
 }
 
-void StudioController::startStreaming()
+StreamConfig StudioController::streamConfig() const
 {
-	if (!streamer_)
-		return;
 	StreamConfig c;
 	c.service = streamService_.toStdString();
 	c.server = streamServer_.trimmed().toStdString();
@@ -821,9 +836,15 @@ void StudioController::startStreaming()
 	c.audioBitrateKbps = streamSettings_["audioBitrate"].toInt();
 	c.delaySec = streamSettings_["delay"].toInt();
 	c.reconnectRetries = streamSettings_["retries"].toInt();
-	report(streamer_->start(c));
-	// Only the host is ever shown; the path and query of the address may carry credentials.
-	streaming_["host"] = streamService_.isEmpty() ? QString::fromStdString(streamServerHost(c.server)) : streamService_;
+	return c;
+}
+
+void StudioController::startStreaming()
+{
+	if (!streamer_)
+		return;
+	report(streamer_->start(streamConfig()));
+	streaming_["host"] = streamSettings_["destination"]; // only the host is ever shown; the path and query of the address may carry credentials
 	streamTimer_.start();
 	pollStream();
 }
@@ -937,7 +958,11 @@ Status StudioController::applyStreamSetting(const QString &key, const QVariant &
 		publishStreamSettings(); // fills streamServers_ for the new preset
 		streamServer_ = v.isEmpty() ? customServer_ : (streamServers_.isEmpty() ? QString() : streamServers_.first().toMap().value("value").toString());
 	} else if (key == "server") {
-		streamServer_ = value.toString().trimmed();
+		const QString v = value.toString().trimmed();
+		static const QRegularExpression signIn("^[^/]*//[^/?#]*@");
+		if (signIn.match(v).hasMatch()) // the RTMP module cannot use them, and the address is saved as plain text
+			return bad("server_invalid", "Enter the address without a user name and password. Only the stream key is supported.");
+		streamServer_ = v;
 	} else if (key == "key") {
 		streamKey_ = value.toString().trimmed(); // "" clears it
 	} else if (key == "videoEncoder" || key == "audioEncoder") {
@@ -963,6 +988,21 @@ Status StudioController::applyStreamSetting(const QString &key, const QVariant &
 	return {};
 }
 
+QString StudioController::revealStreamKey(QObject *window)
+{
+	auto *w = qobject_cast<QWindow *>(window);
+	if (w && SetWindowDisplayAffinity(reinterpret_cast<HWND>(w->winId()), WDA_EXCLUDEFROMCAPTURE))
+		return streamKey_;
+	report(Status{Error{"reveal_failed", "Windows cannot keep this window out of screen captures, so the key stays hidden.", {}}});
+	return {};
+}
+
+void StudioController::concealStreamKey(QObject *window)
+{
+	if (auto *w = qobject_cast<QWindow *>(window))
+		SetWindowDisplayAffinity(reinterpret_cast<HWND>(w->winId()), WDA_NONE);
+}
+
 void StudioController::setStreamSetting(const QString &key, const QVariant &value)
 {
 	if (streaming_.value("state").toString() != "idle")
@@ -970,8 +1010,8 @@ void StudioController::setStreamSetting(const QString &key, const QVariant &valu
 	const Status s = applyStreamSetting(key, value);
 	if (!s.ok())
 		return report(s);
-	if (key == "key")
-		storeStreamKey(); // straight to the vault, not debounced: a key must not be lost to a crash
+	if (key == "key" || key == "server")
+		storeStreamSecrets(); // straight to the vault, not debounced: a key must not be lost to a crash
 	report({});
 	emit streamChanged();
 	markDirty();

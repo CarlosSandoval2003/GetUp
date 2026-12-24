@@ -1,7 +1,7 @@
 """E3 streaming evidence: run `getup_engine_probe --stream` against a loopback RTMP receiver and check what arrived.
 
-The receiver is ffmpeg itself in RTMP listen mode, bound to 127.0.0.1 only (nothing is downloaded, nothing leaves the machine).
-usage: python -I scripts/verify-stream.py <ffmpeg-bin-dir> <getup_engine_probe.exe> --scenario basic|reconnect|delay|app [--app GetUp.exe] [--json out.json]   (needs numpy)
+The receiver is ffmpeg itself in RTMP listen mode, or MediaMTX in the server and faults scenarios, bound to 127.0.0.1 only (nothing is downloaded, nothing leaves the machine but one DNS query for a reserved name in faults).
+usage: python -I scripts/verify-stream.py <ffmpeg-bin-dir> <getup_engine_probe.exe> --scenario basic|reconnect|delay|app|server|faults [--app GetUp.exe] [--mediamtx mediamtx.exe] [--json out.json]   (needs numpy)
 
 basic:     8 s stream; the received file must be H.264 + AAC, decode without errors, 60 fps, ~2 s keyframes, a 440 Hz tone,
            the key must not appear in the probe's output or report.
@@ -9,12 +9,20 @@ reconnect: the receiver is killed mid-stream and a second one starts on the same
            second receiver must get decodable audio and video.
 app:       the real GetUp window (--selftest --stream-to) goes live through the controller, then the same file checks.
 delay:     the same stream with a 4 s delay reaches the receiver at least 3 s later than without delay.
+server:    P04-03, a real RTMP server (the pinned MediaMTX) over RTMP and over RTMPS: a viewer joins in the middle and gets the same
+           checks as basic. The server refuses a wrong key; GetUp refuses a certificate that is untrusted, expired or for another host.
+           The certificates are made here with Git's openssl and trusted only inside the probe, never in Windows.
+faults:    P04-04, MediaMTX behind a relay that can slow down, freeze, refuse or say nothing: every failure must end in Idle with a
+           reason, Stop must work in every state and cancel the retries, and a stream must survive a slow connection.
 """
 import json
+import re
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import wave
 from pathlib import Path
@@ -65,12 +73,14 @@ def inspect(path, tag, min_seconds, tone=True):
           [s["codec_name"] for s in info["streams"]])
     if not (v and a):
         return
-    dec = subprocess.run([ffmpeg, "-v", "error", "-i", str(path), "-f", "null", "-"], capture_output=True, text=True)
+    dec = subprocess.run([ffmpeg, "-v", "error", "-i", str(path), "-enc_time_base:v", "demux", "-f", "null", "-"], capture_output=True, text=True)
     check(f"{tag}: decodes without errors", dec.returncode == 0 and dec.stderr.strip() == "", dec.stderr.strip()[:200])
-    num, den = (int(x) for x in v[0]["r_frame_rate"].split("/"))
-    check(f"{tag}: 1920x1080 at 60 fps", v[0]["width"] == 1920 and v[0]["height"] == 1080 and num == 60 * den, f'{v[0]["width"]}x{v[0]["height"]} {v[0]["r_frame_rate"]}')
     check(f"{tag}: audio 48 kHz stereo", a[0]["sample_rate"] == "48000" and a[0]["channels"] == 2, [a[0]["sample_rate"], a[0]["channels"]])
     pk = run(ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", str(path)).decode().splitlines()
+    # Counted, because RTMP times are whole milliseconds and ffprobe can guess a wrong rate. Without the last frames: a cut leaves holes there (B-frames).
+    pts = sorted(float(l.split(",")[0]) for l in pk)[:-8]
+    fps = (len(pts) - 1) / (pts[-1] - pts[0]) if len(pts) > 1 else 0
+    check(f"{tag}: 1920x1080 at 60 fps", v[0]["width"] == 1920 and v[0]["height"] == 1080 and abs(fps - 60) < 0.5, f'{v[0]["width"]}x{v[0]["height"]} {fps:.2f} fps')
     keys = [float(l.split(",")[0]) for l in pk if "K" in l.split(",")[1]]
     gaps = np.diff(keys) if len(keys) > 1 else np.array([])
     check(f"{tag}: keyframes every 2 s at most", len(gaps) > 0 and gaps.max() <= 2.1, f"{len(keys)} keyframes, max gap {gaps.max():.2f}s" if len(gaps) else "fewer than 2 keyframes")
@@ -131,6 +141,225 @@ def run_basic(seconds=8, delay=0, tag="basic"):
     return out, rep, first
 
 
+def make_certs():
+    """A throwaway authority and three server certificates signed by it: valid, for another host, and expired."""
+    ssl = shutil.which("openssl") or str(Path(shutil.which("git")).parents[1] / "mingw64/bin/openssl.exe")
+
+    def cert(name, host, *extra):
+        run(ssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(work / f"{name}.key"), "-out", str(work / f"{name}.crt"), "-subj", f"/CN={host}", *extra)
+
+    cert("ca", "GetUp test CA", "-days", "2")
+    signed = ["-CA", str(work / "ca.crt"), "-CAkey", str(work / "ca.key")]
+    cert("good", "localhost", *signed, "-addext", "subjectAltName=DNS:localhost", "-days", "2")
+    cert("other", "other.test", *signed, "-addext", "subjectAltName=DNS:other.test", "-days", "2")
+    cert("old", "localhost", *signed, "-addext", "subjectAltName=DNS:localhost", "-not_before", "20200101000000Z", "-not_after", "20200201000000Z")
+    run(ssl, "x509", "-in", str(work / "ca.crt"), "-outform", "DER", "-out", str(work / "ca.der"))
+
+
+def start_server(exe, name, path=f"live/{KEY}"):
+    """MediaMTX with everything but RTMP(S) off; the only path it accepts is the right key."""
+    port, tls = free_port(), free_port()
+    cfg, log = work / f"{name}.yml", work / f"{name}.log"
+    cfg.write_text(f"""rtsp: false
+hls: false
+webrtc: false
+srt: false
+moq: false
+rtmpEncryption: optional
+rtmpAddress: 127.0.0.1:{port}
+rtmpsAddress: 127.0.0.1:{tls}
+rtmpServerKey: '{work / name}.key'
+rtmpServerCert: '{work / name}.crt'
+paths:
+  '{path}':
+""", encoding="utf8")
+    proc = subprocess.Popen([exe, str(cfg)], stdout=log.open("wb"), stderr=subprocess.STDOUT)
+    return proc, port, tls, log
+
+
+def wait_log(log, pattern, limit, times=1):
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        if len(re.findall(pattern, log.read_text(encoding="utf8"))) >= times:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def go(url, seconds, *extra, key=KEY):
+    return subprocess.Popen([str(probe), "--stream", url, "--key", key, "--seconds", str(seconds), *extra], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def run_server(exe):
+    make_certs()
+    servers = {}
+    try:
+        for n in ("good", "other", "old"):
+            servers[n] = start_server(exe, n)
+        for n, (_, _, _, log) in servers.items():
+            up = wait_log(log, r"\[RTMPS\] started", 15)
+            where = re.findall(r"listener on (\S+)", log.read_text(encoding="utf8"))
+            check(f"server: '{n}' listens on this computer only", up and len(where) == 2 and all(w.startswith("127.0.0.1:") for w in where), where)
+        _, port, tls, log = servers["good"]
+        ca = ["--trust-ca", str(work / "ca.der")]
+
+        # The refusals never get to encode, so they run together. The untrusted one goes through the real Windows store.
+        refusals = {
+            "untrusted certificate": go(f"rtmps://localhost:{tls}/live", 20, "--expect-error", "certificate"),
+            "certificate of another host": go(f"rtmps://localhost:{servers['other'][2]}/live", 20, "--expect-error", "certificate", *ca),
+            "expired certificate": go(f"rtmps://localhost:{servers['old'][2]}/live", 20, "--expect-error", "certificate", *ca),
+            "wrong key": go(f"rtmp://127.0.0.1:{port}/live", 20, "--expect-error", "stream key", key="getupWRONG77aa"),
+        }
+        for name, pr in refusals.items():
+            text, _ = pr.communicate(timeout=60)
+            if pr.returncode == 77:
+                sys.exit(77)
+            why = re.search(r"the error says why (.*)", text)
+            check(f"server: {name} is refused", pr.returncode == 0, why.group(1) if why else text[-300:])
+        check("server: nothing was published by the refused streams", all("is publishing" not in s[3].read_text(encoding="utf8") for s in servers.values()))
+
+        for n, (tag, url, extra) in enumerate([("rtmp", f"rtmp://127.0.0.1:{port}/live", []), ("rtmps", f"rtmps://localhost:{tls}/live", ca)], 1):
+            pr = go(url, 11, *extra)
+            check(f"{tag}: published to the exact path", wait_log(log, rf"\[{tag.upper()}\] \[conn \S+\] is publishing to path 'live/{KEY}'", 20))
+            time.sleep(1)  # the viewer joins between two keyframes
+            out = work / f"{tag}.mkv"
+            subprocess.run([ffmpeg, "-v", "error", "-y", "-i", f"rtmp://127.0.0.1:{port}/live/{KEY}", "-t", "6", "-c", "copy", str(out)], timeout=30)
+            text, _ = pr.communicate(timeout=60)
+            check(f"{tag}: probe passed", pr.returncode == 0, "" if pr.returncode == 0 else text[-600:])
+            check(f"{tag}: the key is not in the probe's output", KEY not in text)
+            check(f"{tag}: the server saw the stream end cleanly", wait_log(log, "stream unpublished", 5, n))
+            inspect(out, tag, 5.5)
+    finally:
+        for s in servers.values():
+            s[0].kill()
+            s[0].wait()
+
+
+class Link:
+    """The network between GetUp and the server: a TCP relay on loopback that can get slow or break."""
+
+    def __init__(self, target=None):
+        self.target = target  # None: accepts and says nothing
+        self.rate = None      # bytes/s towards the server; 0: reads nothing
+        self.refuse = False   # hangs up on every call
+        self.calls, self.socks = [], []
+        self.listener = socket.socket()
+        self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)  # so that a slow link is felt at once
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(8)
+        self.url = f"rtmp://127.0.0.1:{self.listener.getsockname()[1]}/live"
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            a, _ = self.listener.accept()
+            self.calls.append(time.monotonic())
+            if self.refuse:
+                a.close()
+                continue
+            self.socks.append(a)
+            if self.target:
+                b = socket.create_connection(("127.0.0.1", self.target))
+                self.socks.append(b)
+                threading.Thread(target=self.pump, args=(a, b, True), daemon=True).start()
+                threading.Thread(target=self.pump, args=(b, a, False), daemon=True).start()
+
+    def pump(self, a, b, upload):
+        try:
+            while data := a.recv(4096):
+                b.sendall(data)
+                if upload and self.rate:
+                    time.sleep(len(data) / self.rate)
+                while upload and self.rate == 0:
+                    time.sleep(0.02)
+        except OSError:
+            pass
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def cut(self):
+        self.refuse = True
+        for s in self.socks:
+            s.close()
+
+
+def run_faults(exe):
+    make_certs()
+    proc, port, tls, log = start_server(exe, "good", f"~^live/{KEY}")
+
+    def done(name, pr, limit=60):
+        text, _ = pr.communicate(timeout=limit)
+        if pr.returncode == 77:
+            sys.exit(77)
+        why = re.search(r"the error says why (.*)", text)
+        check(f"{name}", pr.returncode == 0, "; ".join(re.findall(r"^FAIL.*", text, re.M)) or (why.group(1) if why else ""))
+        stop = re.search(r"stream stops (\d+) ms", text)
+        return text, int(stop.group(1)) if stop else 99999
+
+    try:
+        check("the server is up", wait_log(log, r"\[RTMPS\] started", 15))
+        # First wave: failures, which hardly encode, and many short streams.
+        silent, dead, lost = Link(), Link(port), Link(port)
+        runs = {
+            "an address that does not exist is explained": go("rtmp://getup-test.invalid/live", 30, "--expect-error", "Hostname not found"),
+            "rtmp:// to an encrypted port is explained": go(f"rtmp://127.0.0.1:{tls}/live", 30, "--expect-error", "RTMPS"),
+            "rtmps:// to a plain port is explained": go(f"rtmps://localhost:{port}/live", 30, "--expect-error", "RTMPS"),
+            "a server that never comes back ends the stream after the retries": go(dead.url, 30, "--expect-error", "could not be restored", "--retries", "2", key=KEY + "-dead"),
+            "eight streams one after another": go(f"rtmp://127.0.0.1:{port}/live", 4, "--sessions", "8", key=KEY + "-many"),
+        }
+        waiting = go(silent.url, 2, "--stop-in", "connecting")
+        retrying = go(lost.url, 7, "--stop-in", "reconnecting", key=KEY + "-lost")
+        up = [bool(wait_log(log, rf"publishing to path 'live/{KEY}-{k}'", 20)) for k in ("dead", "lost")]
+        check("two streams are on the server before it breaks", all(up), up)
+        dead.cut()
+        lost.cut()
+        time.sleep(2)  # by now Stop was asked on the silent server
+        hung_up = time.monotonic()
+        silent.cut()
+        done("Stop while the server does not answer", waiting)
+        check("the attempt ends when the server hangs up", time.monotonic() - hung_up < 5, f"{time.monotonic() - hung_up:.1f} s")
+        done("Stop while reconnecting", retrying)
+        end = time.monotonic()
+        late = [round(end - t, 1) for t in lost.calls if end - t < 4.5]
+        check("Stop cancels the retries", len(lost.calls) >= 2 and not late, f"{len(lost.calls)} calls, {len(late)} after Stop")
+        for name, pr in runs.items():
+            done(name, pr)
+        check("the server saw every one of them", wait_log(log, "opened", 1, 8 + 2 + 2), "")
+
+        # Second wave: a slow connection, and a server that stops reading. ffmpeg receives the slow one, because MediaMTX drops its
+        # viewers when frames are missing ("too many reordered frames").
+        out, rx_port = work / "slow.mkv", free_port()
+        rx = receiver(rx_port, out)
+        time.sleep(1.5)
+        slow, frozen = Link(rx_port), Link(port)
+        a = go(slow.url, 17, "--stop-in", "live")
+        b = go(frozen.url, 6, "--stop-in", "live", key=KEY + "-frozen")
+        check("both are on their servers", first_bytes_delay(out, time.monotonic(), 20) is not None and wait_log(log, f"publishing to path 'live/{KEY}-frozen'", 20))
+        frozen.rate = 0
+        time.sleep(1)
+        slow.rate = 375_000  # 3000 kbps for a stream of 6160
+        time.sleep(5)
+        slow.rate = None
+        _, ms = done("Stop while the server does not read", b)
+        check("it takes 12 s at most", ms < 12000, f"{ms} ms")  # the module waits 5 s for the last packets, then for a blocked send
+        text, ms = done("a slow connection does not end the stream", a)
+        s = [tuple(float(x) for x in m) for m in re.findall(r"^sample \d+ live (\d+) (\d+) ([\d.]+)", text, re.M)]  # kbps, dropped, congestion
+        check("frames are dropped while it is slow", len(s) > 10 and s[-1][1] > 30 and max(x[2] for x in s) > 0.8, f"{s[-1][1]:.0f} frames" if s else "")
+        check("and none after it recovers", s[-1][1] == s[-4][1] and s[-1][0] > 5000, f"{s[-1][0]:.0f} kbps at the end")
+        check("Stop is prompt again", ms < 3000, f"{ms} ms")
+        finish(rx, 15)
+        dec = subprocess.run([ffmpeg, "-v", "error", "-i", str(out), "-enc_time_base:v", "demux", "-f", "null", "-"], capture_output=True, text=True)
+        check("the video that arrived has no damage", dec.returncode == 0 and dec.stderr.strip() == "", dec.stderr.strip()[:200])
+        at = [float(x) for x in run(ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(out)).decode().replace(",", "").split()]
+        check("and its sound has no gaps", len(at) > 300 and max(np.diff(at)) < 0.05, f"{at[-1] - at[0]:.1f} s, longest step {max(np.diff(at)) * 1000:.0f} ms" if len(at) > 1 else "")
+    finally:
+        proc.kill()
+        proc.wait()
+
+
 try:
     if scenario == "basic":
         out, rep, _ = run_basic()
@@ -176,7 +405,6 @@ try:
         check("app: selftest passed with the live stream", pr.returncode == 0, f"exit {pr.returncode}")
         check("app: the key is not in the app output", KEY not in pr.stdout and KEY not in pr.stderr)
         inspect(out, "app", 2.5, tone=False)
-        import shutil
         for f in work.glob("app-*.png"):
             shutil.copy(f, Path(args[args.index("--keep-shots") + 1]) / f.name) if "--keep-shots" in args else None
         for f in work.glob("app-*.png"):
@@ -186,6 +414,10 @@ try:
         _, _, t4 = run_basic(14, 4, "delay4")
         check("delay: data reaches the receiver later with a 4 s delay", t0 is not None and t4 is not None and t4 - t0 >= 3.0,
               f"no delay {t0 and round(t0, 2)} s, delay {t4 and round(t4, 2)} s")
+    elif scenario == "server":
+        run_server(str(Path(args[args.index("--mediamtx") + 1])))
+    elif scenario == "faults":
+        run_faults(str(Path(args[args.index("--mediamtx") + 1])))
     else:
         sys.exit("unknown scenario")
 finally:
@@ -193,5 +425,7 @@ finally:
         out_json.write_text(json.dumps({"scenario": scenario, "results": results}, indent=1))
 
 failed = [r for r in results if not r["pass"]]
+if not failed and scenario != "app":  # the app scenario prints the screenshots it leaves there
+    shutil.rmtree(work, ignore_errors=True)
 print(f"{scenario}: {len(results) - len(failed)}/{len(results)} checks passed")
 sys.exit(1 if failed else 0)

@@ -12,7 +12,7 @@ Window {
     minimumWidth: 940 // left 220 + right 300 + margins leave the center column the ~370 px its mixer strips need; fits a 1080p screen at 200 %
     minimumHeight: 480 // the mixer scrolls when short, so the previews and both command rows stay visible; fits a 1080p screen at 200 %
     visible: true
-    title: [studio && studio.streaming.state === "live" ? "Live" : "", // the taskbar shows it when the window is minimized or covered
+    title: [studio && studio.streaming.state === "live" ? "Streaming" : "", // the taskbar shows it when the window is minimized or covered
             studio && studio.recording.state === "recording" ? "Recording" : studio && studio.recording.state === "paused" ? "Recording paused" : "", "GetUp"].filter(s => s !== "").join(" - ")
     color: Theme.canvas
     // Controls without a GetUp wrapper (tooltips, scroll bars, spin box) take their colours from here.
@@ -724,14 +724,26 @@ Window {
                           (rb.saving ? "  saving\u2026" : rb.saved > 0 ? "  saved " + rb.saved + ", last " + Math.round(rb.lastSeconds) + " s" : "")
                 }
                 Status {
+                    objectName: "streamStatus"
                     readonly property var str: win.studio ? win.studio.streaming : ({ state: "idle" })
                     visible: str.state !== "idle"
                     mark: str.state === "live" ? "dot" : ""
                     color: str.state === "live" ? Theme.danger : Theme.warning
-                    text: (str.state === "live" ? "LIVE " : str.state === "connecting" ? "Connecting " : str.state === "reconnecting" ? "Reconnecting " : "Ending ") +
-                          (str.state === "live" || str.state === "stopping" ? win.clock(str.seconds) + "  " + Math.round(str.kbps) + " kbps" : "") +
+                    // "Sending", not "live": GetUp knows that the server takes the stream, not that the channel is public.
+                    width: Math.min(implicitWidth, parent.width)
+                    elide: Text.ElideRight
+                    text: str.cancelling ? "Cancelling the connection, up to 30 s" : str.state === "connecting" ? "Connecting to " + str.host :
+                          (str.state === "live" ? "SENDING " + win.clock(str.seconds) + "  " + Math.round(str.kbps) + " kbps" :
+                           str.state === "reconnecting" ? "Reconnecting, try " + str.attempt + " of " + win.studio.streamSettings.retries : "Ending " + win.clock(str.seconds)) +
                           (str.dropped > 0 ? "  dropped " + str.dropped : "")
-                    Accessible.name: text + " to " + str.host
+                    Accessible.name: str.state === "live" ? text + " to " + str.host : text
+                }
+                GButton { // stays until the next stream, because the message goes away with the next action
+                    objectName: "streamFailed"
+                    visible: win.studio !== null && win.studio.streaming.outcome === "failed"
+                    danger: true
+                    text: "Stream failed: see why"
+                    onClicked: settings.open("stream")
                 }
                 GButton {
                     readonly property string st: win.studio ? win.studio.replay.state : "idle"
@@ -753,7 +765,8 @@ Window {
                     text: st === "idle" ? "Go live" : "Stop stream"
                     danger: st !== "idle"
                     busy: st === "connecting" || st === "reconnecting" || st === "stopping"
-                    Accessible.description: st === "idle" ? "Starts sending video and audio to the server chosen in Settings, Stream" : "Stops sending to " + win.studio.streaming.host
+                    Accessible.description: st !== "idle" ? "Stops sending to " + win.studio.streaming.host
+                        : win.studio && win.studio.streamSettings.destination ? "Starts sending video and audio to " + win.studio.streamSettings.destination : "Choose where to stream in Settings, Stream first"
                     onClicked: st === "idle" ? win.studio.startStreaming() : win.studio.stopStreaming()
                 }
                 GButton {

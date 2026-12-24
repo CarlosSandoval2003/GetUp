@@ -8,7 +8,7 @@
 //                                           to swipe while on air at 3.5 s, swipe back to red at 4 s (verify-fade.py)
 //   --capture-matrix <out.json> [--media f] [--include-camera] [--exe <game.exe>]   one real instance per source class, PASS/SKIP/FAIL
 //   --record-audio <file.mkv> --audio-mode tone|devices|app [--seconds N] [--mic <device id|default|program.exe>] [--report f.json]   E2: Recorder + AudioMixer
-//   --stream <rtmp(s) url> --key K [--seconds N] [--delay S] [--expect-reconnect] [--report f.json]   E3: Streamer + AudioMixer to a (local) server
+//   --stream <rtmp(s) url> --key K [--seconds N] [--delay S] [--expect-reconnect | --expect-error TEXT [--retries N] | --stop-in connecting|reconnecting] [--sessions N] [--trust-ca f.der] [--report f.json]   E3: Streamer + AudioMixer to a (local) server
 //   --remux <folder> [--cancel-at PERCENT] [--quit-at PERCENT] [--reserve-mb N]   P03-05: every .mkv of the folder to MP4, one JSON line per job (no engine)
 //   --stage <root>                          runtime root (default: two levels above this exe)
 // Exit codes: 0 ok, 1 usage, 2 engine/recording failure, 77 graphics unsupported (ctest SKIP).
@@ -566,6 +566,8 @@ int main(int argc, char **argv)
 	int hold = 0;
 	std::string matrix, media, recCap, kind, exe, recAudio, audioMode, mic, reportFile, streamUrl, streamKey;
 	bool expectReconnect = false;
+	std::string expectError, stopIn, trustCa;
+	int retries = -1, sessions = 1;
 	int delaySec = 0;
 	int seconds = 5;
 	int duration = 5, cycles = 1;
@@ -600,6 +602,11 @@ int main(int argc, char **argv)
 		else if (a == "--key" && next()) streamKey = v;
 		else if (a == "--delay" && next()) delaySec = std::atoi(v.c_str());
 		else if (a == "--expect-reconnect") expectReconnect = true;
+		else if (a == "--expect-error" && next()) expectError = v;
+		else if (a == "--trust-ca" && next()) trustCa = v;
+		else if (a == "--retries" && next()) retries = std::atoi(v.c_str());
+		else if (a == "--stop-in" && next()) stopIn = v;
+		else if (a == "--sessions" && next()) sessions = std::atoi(v.c_str());
 		else if (a == "--seconds" && next()) seconds = std::atoi(v.c_str());
 		else if (a == "--out" && next()) out = v;
 		else if (a == "--record-fixture" && next()) record = v;
@@ -631,6 +638,7 @@ int main(int argc, char **argv)
 	if (doRecCap) recCap = fs::absolute(recCap).string();
 	if (doRecAudio) recAudio = fs::absolute(recAudio).string();
 	if (!reportFile.empty()) reportFile = fs::absolute(reportFile).string();
+	if (!trustCa.empty()) trustCa = fs::absolute(trustCa).string();
 	if (!media.empty()) media = fs::absolute(media).string();
 	if (!record.empty()) record = fs::absolute(record).string();
 	stage = fs::absolute(stage);
@@ -640,6 +648,7 @@ int main(int argc, char **argv)
 	cfg.adapter = adapter;
 
 	for (int c = 1; c <= cycles; ++c) {
+		const long memBefore = bnum_allocs();
 		auto rt = ObsRuntime::create(cfg);
 		if (!rt) {
 			std::fprintf(stderr, "engine_probe: %s: %s\n", rt.error.code.c_str(), rt.error.message.c_str());
@@ -650,8 +659,16 @@ int main(int argc, char **argv)
 		ObsRuntime &engine = **rt.value;
 		if (vcam)
 			return runVirtualCamProbe(engine, hold);
-		if (!streamUrl.empty())
-			return runStreamProbe(engine, streamUrl, streamKey, seconds, delaySec, expectReconnect, reportFile);
+		if (!streamUrl.empty()) {
+			const int rc = runStreamProbe(engine, {streamUrl, streamKey, seconds, delaySec, expectReconnect, expectError, retries, stopIn, sessions, trustCa, reportFile});
+			rt.value->reset();
+			// A host with several addresses (localhost): the module frees the slower attempts on a thread of its own, up to seconds later.
+			for (int i = 0; i < 100 && bnum_allocs() > memBefore; ++i)
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			const int leaks = static_cast<int>(bnum_allocs() - memBefore);
+			std::printf("%s nothing left in memory after shutdown (%d blocks)\n", leaks ? "FAIL" : "PASS", leaks);
+			return rc ? rc : leaks ? 2 : 0;
+		}
 		if (doRecAudio)
 			return runAudioProbe(engine, audioMode, recAudio, seconds, mic, reportFile);
 		if (doRecCap) {

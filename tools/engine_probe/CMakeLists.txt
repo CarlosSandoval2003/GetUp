@@ -1,5 +1,5 @@
 add_executable(getup_engine_probe main.cpp CaptureMatrix.cpp AudioProbe.cpp StreamProbe.cpp)
-target_link_libraries(getup_engine_probe PRIVATE getup_obs getup_warnings psapi dbghelp)
+target_link_libraries(getup_engine_probe PRIVATE getup_obs getup_warnings psapi dbghelp crypt32)
 
 # obs.dll must sit next to the exe, so the probe lives in the staged runtime root.
 add_custom_command(
@@ -90,6 +90,14 @@ if(GETUP_FFMPEG_DIR AND Python3_FOUND)
     add_test(NAME stream_${_sc} COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-stream.py" "${GETUP_FFMPEG_DIR}" "${_probe}" --scenario ${_sc})
     set_tests_properties(stream_${_sc} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180 RUN_SERIAL TRUE)
   endforeach()
+  # P04-03, P04-04: a real RTMP(S) server on loopback, the pinned MediaMTX (dependencies/lock.json). Without the download there is no test.
+  find_program(GETUP_MEDIAMTX mediamtx PATHS "${CMAKE_SOURCE_DIR}/dependencies/downloads/mediamtx-1.23.0/bin" NO_DEFAULT_PATH)
+  if(GETUP_MEDIAMTX)
+    foreach(_sc server faults)
+      add_test(NAME stream_${_sc} COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-stream.py" "${GETUP_FFMPEG_DIR}" "${_probe}" --scenario ${_sc} --mediamtx "${GETUP_MEDIAMTX}")
+      set_tests_properties(stream_${_sc} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180 RUN_SERIAL TRUE)
+    endforeach()
+  endif()
   add_test(NAME stream_app COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-stream.py" "${GETUP_FFMPEG_DIR}" "${_probe}" --scenario app --app "${GETUP_STAGE_DIR}/bin/64bit/GetUp.exe")
   set_tests_properties(stream_app PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${GETUP_QT_ROOT}/bin;QT_FORCE_STDERR_LOGGING=set:1") # the key must not be in the Qt log either
 endif()

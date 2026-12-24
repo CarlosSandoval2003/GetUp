@@ -38,17 +38,25 @@ struct StreamConfig {
 	int reconnectSec = 2;        // first wait; libobs grows it up to its own cap
 };
 
+// What the chosen service does not take. error: such a stream does not start. note: it starts with a lower bitrate.
+struct StreamProfileCheck {
+	std::string error, note;
+};
+StreamProfileCheck checkStreamProfile(const StreamConfig &cfg);
+
 enum class StreamState { Idle, Connecting, Live, Reconnecting, Stopping };
 
 struct StreamInfo {
 	StreamState state = StreamState::Idle;
-	double seconds = 0;
+	double seconds = 0;    // since the server accepted the stream; 0 before
 	uint64_t bytes = 0;
 	double kbps = 0;       // outgoing, averaged between two info() calls at least one second apart
 	int frames = 0, droppedFrames = 0;
 	float congestion = 0;  // 0-1, libobs' own measure
 	int connectMs = 0;
 	int reconnects = 0;    // times the connection dropped and libobs retried, this session
+	int attempt = 0;       // Reconnecting: the current try, from 1
+	bool cancelling = false; // Stopping, asked while there was no connection: ends with the attempt, up to ~30 s if the server is silent
 	std::string lastError; // set when the last session ended badly or could not start; cleared by start()
 	int stopCode = 0;      // OBS_OUTPUT_* of the last finished session
 };
@@ -76,12 +84,15 @@ private:
 		std::atomic<int> phase{0};
 		std::atomic<int> stopCode{0};
 		std::atomic<int> reconnects{0};
+		std::atomic<int> attempt{0};
+		std::atomic<int64_t> liveMs{0}; // 0: not accepted yet
 	};
 	static void onStart(void *shared, calldata_t *);
 	static void onStop(void *shared, calldata_t *);
 	static void onReconnect(void *shared, calldata_t *);
 	static void onReconnected(void *shared, calldata_t *);
 	void reap();
+	double uptime() const;
 	void requestStop(); // owner thread: moves to Stopping and asks libobs to stop from a helper thread
 	Status err(const char *code, std::string msg) const;
 
@@ -92,10 +103,10 @@ private:
 	OutputRef output_;
 	std::thread stopper_; // libobs' stop joins the connect thread, so it must not run on the UI thread
 	StreamInfo last_;
-	int64_t startedMs_ = 0, rateMs_ = 0;
+	int64_t rateMs_ = 0;
 	uint64_t rateBytes_ = 0;
 	double kbps_ = 0;
-	std::string secret_; // the key of the running session, only to scrub it from messages
+	bool cancelling_ = false;
 };
 
 } // namespace getup::obs

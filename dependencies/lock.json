@@ -97,10 +97,20 @@
       "usage": "runtime",
       "platform": "windows-x64",
       "note": "6.11.x not installable with aqtinstall 3.3.0 (repository layout changed: Updates.xml fetch fails)"
+    },
+    {
+      "name": "MediaMTX (local RTMP/RTMPS test server)",
+      "version": "1.23.0",
+      "url": "https://github.com/bluenviron/mediamtx/releases/download/v1.23.0/mediamtx_v1.23.0_windows_amd64.zip",
+      "sha256": "4bd2a2d5347c9644faa1479aacfb6bd7d376870f4b27a60de829ac8d3c5a1534",
+      "bytes": 29579880,
+      "path": "dependencies/downloads/mediamtx-1.23.0/bin/mediamtx.exe",
+      "platform": "windows-x64",
+      "license": "MIT",
+      "usage": "test-only, never redistributed"
     }
   ],
   "pending": [
-    "MediaMTX (P04-03)",
     "font and icon licenses (P07-01)",
     "per-artifact license audit (P10-02)"
   ]

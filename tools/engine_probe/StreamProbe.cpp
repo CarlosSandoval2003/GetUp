@@ -11,6 +11,10 @@
 #include <fstream>
 #include <thread>
 
+#define NOMINMAX
+#include <Windows.h>
+#include <wincrypt.h>
+
 using namespace getup::obs;
 using Clock = std::chrono::steady_clock;
 
@@ -20,11 +24,46 @@ const char *name(StreamState s)
 	static const char *n[] = {"idle", "connecting", "live", "reconnecting", "stopping"};
 	return n[int(s)];
 }
+
+PCCERT_CONTEXT testCa = nullptr;
+HCERTSTORE WINAPI testRootStore(HCRYPTPROV_LEGACY, LPCWSTR)
+{
+	HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, nullptr);
+	CertAddCertificateContextToStore(store, testCa, CERT_STORE_ADD_ALWAYS, nullptr);
+	return store;
+}
+
+// The streaming module reads the trusted authorities from the Windows ROOT store. Its import of that call is pointed at a store
+// with only the test authority, so a valid certificate can be tested without adding one to the user's Windows.
+bool trustOnly(const std::string &derFile)
+{
+	std::ifstream f(derFile, std::ios::binary);
+	const std::string der((std::istreambuf_iterator<char>(f)), {});
+	testCa = CertCreateCertificateContext(X509_ASN_ENCODING, reinterpret_cast<const BYTE *>(der.data()), static_cast<DWORD>(der.size()));
+	auto *base = reinterpret_cast<BYTE *>(GetModuleHandleW(L"obs-outputs.dll"));
+	HMODULE crypt = GetModuleHandleW(L"crypt32.dll");
+	if (!testCa || !base || !crypt)
+		return false;
+	auto *nt = reinterpret_cast<IMAGE_NT_HEADERS *>(base + reinterpret_cast<IMAGE_DOS_HEADER *>(base)->e_lfanew);
+	const auto &iat = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IAT];
+	auto *real = reinterpret_cast<void *>(GetProcAddress(crypt, "CertOpenSystemStoreW"));
+	auto **slot = reinterpret_cast<void **>(base + iat.VirtualAddress), **end = slot + iat.Size / sizeof(void *);
+	slot = std::find(slot, end, real);
+	DWORD old = 0;
+	if (slot == end || !VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old))
+		return false;
+	*slot = reinterpret_cast<void *>(&testRootStore);
+	return VirtualProtect(slot, sizeof *slot, old, &old);
+}
 } // namespace
 
-int runStreamProbe(ObsRuntime &engine, const std::string &server, const std::string &key, int seconds, int delaySec, bool expectReconnect,
-		   const std::string &reportPath)
+int runStreamProbe(ObsRuntime &engine, const StreamProbeOptions &opt)
 {
+	const bool expectReconnect = opt.expectReconnect, expectError = !opt.expectError.empty();
+	if (!opt.trustCa.empty() && !trustOnly(opt.trustCa)) {
+		std::fprintf(stderr, "stream probe: could not use the test certificate\n");
+		return 2;
+	}
 	int failures = 0;
 	auto check = [&](bool ok, const char *what, const std::string &detail = {}) {
 		std::printf("%s %s %s\n", ok ? "PASS" : "FAIL", what, detail.c_str());
@@ -44,11 +83,28 @@ int runStreamProbe(ObsRuntime &engine, const std::string &server, const std::str
 	}
 	Streamer streamer(engine);
 	StreamConfig cfg;
-	cfg.server = server;
-	cfg.key = key;
-	cfg.delaySec = delaySec;
-	cfg.reconnectRetries = expectReconnect ? 20 : 0;
+	cfg.server = opt.server;
+	cfg.key = opt.key;
+	cfg.delaySec = opt.delaySec;
+	const bool stopInRetry = opt.stopIn == "reconnecting", givesUp = expectError && opt.retries >= 0;
+	cfg.reconnectRetries = opt.retries >= 0 ? opt.retries : expectReconnect || expectError || stopInRetry ? 20 : 0; // 20 is GetUp's default: a refused stream must not retry
 	cfg.reconnectSec = 1;
+
+	auto waitState = [&](StreamState want, int sec) {
+		const auto end = Clock::now() + std::chrono::seconds(sec);
+		while (streamer.info().state != want && Clock::now() < end)
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		return streamer.info().state == want;
+	};
+	int ended = 0;
+	for (int s = 1; s < opt.sessions; ++s) {
+		const bool live = streamer.start(cfg).ok() && waitState(StreamState::Live, 10);
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		streamer.stop();
+		ended += waitState(StreamState::Idle, 10) && live && streamer.info().lastError.empty();
+	}
+	if (opt.sessions > 1)
+		check(ended == opt.sessions - 1, "short streams, one after another", std::to_string(ended) + " of " + std::to_string(opt.sessions - 1));
 
 	const auto t0 = Clock::now();
 	auto ms = [&] { return int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count()); };
@@ -60,9 +116,9 @@ int runStreamProbe(ObsRuntime &engine, const std::string &server, const std::str
 	std::string timeline;
 	StreamState last = StreamState::Idle;
 	double maxKbps = 0;
-	int liveAtMs = -1, maxDropped = 0, reconnects = 0;
+	int liveAtMs = -1, maxDropped = 0, reconnects = 0, sampled = 0;
 	StreamInfo i;
-	while (ms() < seconds * 1000) {
+	while (ms() < opt.seconds * 1000) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
 		i = streamer.info();
 		if (i.state != last) {
@@ -74,13 +130,29 @@ int runStreamProbe(ObsRuntime &engine, const std::string &server, const std::str
 		maxKbps = std::max(maxKbps, i.kbps);
 		maxDropped = std::max(maxDropped, i.droppedFrames);
 		reconnects = std::max(reconnects, i.reconnects);
+		if (ms() / 1000 > sampled) {
+			sampled = ms() / 1000;
+			std::printf("sample %d %s %.0f %d %.2f\n", sampled, name(i.state), i.kbps, i.droppedFrames, i.congestion);
+			std::fflush(stdout);
+		}
 		if (i.state == StreamState::Idle)
 			break;
 	}
 	const StreamState before = i.state;
 	std::printf("timeline %s, live at %d ms, max %.0f kbps, dropped %d, reconnects %d\n", timeline.c_str(), liveAtMs, maxKbps, maxDropped, reconnects);
-	check(liveAtMs >= 0, "reached Live");
-	if (expectReconnect) {
+	if (!expectError && opt.stopIn != "connecting")
+		check(liveAtMs >= 0, "reached Live");
+	if (expectError) {
+		if (givesUp)
+			check(liveAtMs >= 0 && reconnects >= 1, "lost the server and tried again", timeline);
+		else
+			check(liveAtMs < 0 && reconnects == 0, "never Live, no retries", timeline);
+		check(before == StreamState::Idle, "ended by itself", name(before));
+		check(i.lastError.find(opt.expectError) != std::string::npos, "the error says why", i.lastError);
+		check(i.lastError.find(opt.key) == std::string::npos, "the key is not in the error");
+	} else if (!opt.stopIn.empty()) {
+		check(opt.stopIn == name(before), "in the state to stop from", timeline);
+	} else if (expectReconnect) {
 		check(reconnects >= 1 && timeline.find("reconnecting") != std::string::npos, "saw the connection drop", timeline);
 		check(before == StreamState::Live, "back to Live after the server returned", name(before));
 	} else {
@@ -88,22 +160,27 @@ int runStreamProbe(ObsRuntime &engine, const std::string &server, const std::str
 	}
 	streamer.stop();
 	const auto sd = Clock::now();
-	while (streamer.info().state != StreamState::Idle && Clock::now() - sd < std::chrono::seconds(30))
+	while (streamer.info().state != StreamState::Idle && Clock::now() - sd < std::chrono::seconds(40))
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	const int stopMs = int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - sd).count());
 	i = streamer.info();
 	check(i.state == StreamState::Idle, "stream stops", std::to_string(stopMs) + " ms");
-	check(i.lastError.empty() && i.stopCode == 0, "clean end", i.lastError);
+	if (!expectError)
+		check(i.lastError.empty() && i.stopCode == 0, "clean end", i.lastError);
+	if (stopInRetry) { // long enough for the next retry, had Stop not cancelled it; the script counts the calls to the server
+		std::this_thread::sleep_for(std::chrono::seconds(5));
+		check(streamer.info().state == StreamState::Idle, "stays stopped");
+	}
 	bool leaked = false;
 	for (const std::string &l : engine.logLines())
-		leaked |= l.find(key) != std::string::npos;
+		leaked |= l.find(opt.key) != std::string::npos;
 	check(!leaked, "the key is not in the engine log");
 
 	char buf[640];
 	std::snprintf(buf, sizeof buf,
 		      "{\n  \"timeline\": \"%s\",\n  \"liveAtMs\": %d,\n  \"maxKbps\": %.0f,\n  \"droppedFrames\": %d,\n  \"reconnects\": %d,\n  \"frames\": %d,\n  \"bytes\": %llu,\n  \"stopMs\": %d,\n  \"keyInLog\": %s,\n  \"failures\": %d\n}\n",
 		      timeline.c_str(), liveAtMs, maxKbps, maxDropped, reconnects, i.frames, (unsigned long long)i.bytes, stopMs, leaked ? "true" : "false", failures);
-	if (!reportPath.empty())
-		std::ofstream(reportPath, std::ios::binary) << buf;
+	if (!opt.reportPath.empty())
+		std::ofstream(opt.reportPath, std::ios::binary) << buf;
 	return failures ? 2 : 0;
 }

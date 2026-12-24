@@ -21,6 +21,7 @@ const char *const kRecordingKeys[] = {"directory", "filenameFormat", "container"
 const char *const kStreamNumberKeys[] = {"videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "delay", "retries"};
 
 QString keyRef(const QString &profileId) { return "stream-" + profileId; }
+QString serverRef(const QString &profileId) { return "server-" + profileId; } // only an address with "?": a token can follow it
 
 QString localPath(const QString &p) { return p.startsWith("file:") ? QUrl(p).toLocalFile() : p; }
 
@@ -80,10 +81,10 @@ QJsonObject StudioController::profileDoc() const
 	for (const char *k : kStreamNumberKeys)
 		stream[k] = QJsonValue::fromVariant(streamSettings_.value(k));
 	stream["service"] = streamService_;
-	stream["server"] = streamServer_;
-	stream["customServer"] = streamService_.isEmpty() ? streamServer_ : customServer_;
+	stream["server"] = streamSettings_["server"].toString();
+	stream["customServer"] = (streamService_.isEmpty() ? streamServer_ : customServer_).section('?', 0, 0);
 	const QJsonObject video{{"width", videoSettings_["width"].toInt()}, {"height", videoSettings_["height"].toInt()}, {"fps", videoSettings_["fps"].toString()}};
-	return {{"recording", rec}, {"stream", stream}, {"video", video}}; // no key: it lives in the vault
+	return {{"recording", rec}, {"stream", stream}, {"video", video}}; // no key and no "?..." of the address: they live in the vault
 }
 
 QJsonObject StudioController::collectionDoc() const
@@ -119,6 +120,10 @@ void StudioController::applyProfile(const QString &id, QStringList &notes)
 		if (!vid.isEmpty() && !applyVideo(vid.toVariantMap()).ok())
 			bad << "video";
 		customServer_ = st.value("customServer").toString();
+		if (const auto whole = vault_->load(serverRef(id)))
+			customServer_ = QString::fromUtf8(*whole);
+		else if (customServer_.contains('?')) // saved by a version that kept it in the document; the next save removes it there
+			vault_->store(serverRef(id), customServer_.toUtf8());
 		streamServer_ = customServer_;
 		if (st.contains("service") && !st.value("service").toString().isEmpty()) {
 			if (applyStreamSetting("service", st.value("service").toString()).ok()) { // picks the first server of the preset
@@ -417,15 +422,23 @@ void StudioController::refreshLibraries()
 	emit libraryChanged();
 }
 
-void StudioController::storeStreamKey()
+void StudioController::storeStreamSecrets()
 {
 	if (!persistReady_ || activeProfile_.isEmpty())
 		return;
-	QString err;
-	if (streamKey_.isEmpty())
-		vault_->remove(keyRef(activeProfile_));
-	else if (!vault_->store(keyRef(activeProfile_), streamKey_.toUtf8(), &err))
-		setNotice({"The stream key could not be saved and will be forgotten when you close GetUp: " + err});
+	const QString server = streamService_.isEmpty() ? streamServer_ : customServer_;
+	QStringList problems;
+	auto store = [&](const QString &ref, const QString &secret, const QString &what) {
+		QString err;
+		if (secret.isEmpty() && !vault_->remove(ref))
+			problems << what + " could not be deleted from this computer. Try again.";
+		else if (!secret.isEmpty() && !vault_->store(ref, secret.toUtf8(), &err))
+			problems << what + " could not be saved and will be forgotten when you close GetUp: " + err;
+	};
+	store(keyRef(activeProfile_), streamKey_, "The stream key");
+	store(serverRef(activeProfile_), server.contains('?') ? server : QString(), "The server address");
+	if (!problems.isEmpty())
+		setNotice(problems);
 }
 
 // ---- collections and profiles ---------------------------------------------------------------
@@ -499,8 +512,9 @@ void StudioController::libraryDuplicate(const QString &kind, const QString &id, 
 	if (copy.isEmpty())
 		return report(fail(err));
 	if (kind == "profile")
-		if (const auto key = vault_->load(keyRef(id)))
-			vault_->store(keyRef(copy), *key);
+		for (const auto &ref : {keyRef, serverRef})
+			if (const auto secret = vault_->load(ref(id)))
+				vault_->store(ref(copy), *secret);
 	refreshLibraries();
 	report({});
 }
@@ -539,7 +553,8 @@ void StudioController::libraryDelete(const QString &kind, const QString &id)
 	if (!lib(kind).remove(id, &err))
 		return report(fail(err));
 	if (kind == "profile")
-		vault_->remove(keyRef(id));
+		for (const auto &ref : {keyRef, serverRef})
+			vault_->remove(ref(id));
 	refreshLibraries();
 	report({});
 }

@@ -870,6 +870,20 @@ int main()
 		CHECK(st.start(bad).error.code == "config_invalid", "delay beyond 900 s refused");
 		bad = c; bad.videoEncoderId = "nope";
 		CHECK(st.start(bad).error.code == "encoder_unsupported", "unknown encoder refused");
+		bad = c; bad.audioEncoderId = "ffmpeg_opus";
+		CHECK(st.start(bad).error.code == "encoder_incompatible", "Opus over RTMP refused before connecting");
+		StreamConfig tw = c; tw.service = "Twitch"; tw.videoBitrateKbps = 8000;
+		CHECK(checkStreamProfile(tw).error.empty() && checkStreamProfile(tw).note.find("6000 kbps") != std::string::npos, "the limit of Twitch is announced: '%s'", checkStreamProfile(tw).note.c_str());
+		tw.videoBitrateKbps = 6000;
+		CHECK(checkStreamProfile(tw).note.empty() && checkStreamProfile(c).note.empty() && checkStreamProfile(c).error.empty(), "nothing to say within the limits");
+		int others = 0;
+		for (const EncoderOption &e : listEncoders(true))
+			if (std::string(obs_get_encoder_codec(e.id.c_str())) != "h264") {
+				++others;
+				tw.videoEncoderId = e.id;
+				CHECK(checkStreamProfile(tw).error.find("Twitch does not accept") == 0, "%s refused for Twitch", e.id.c_str());
+			}
+		std::printf("  video encoders that Twitch does not take: %d\n", others);
 		CHECK(st.info().state == StreamState::Idle && st.info().lastError.empty(), "idle after refused starts");
 
 		// A closed loopback port: the connection is refused, the session ends by itself with an actionable message, nothing leaks the key.
@@ -894,15 +908,37 @@ int main()
 		c.server = "rtmp://127.0.0.1:" + std::to_string(ntohs(addr.sin_port)) + "/live";
 		CHECK_OK(st.start(c));
 		pumpFor(600);
-		CHECK(st.info().state == StreamState::Connecting, "waits for a server that never answers");
+		CHECK(st.info().state == StreamState::Connecting && st.info().seconds == 0, "waits for a server that never answers; the clock has not started");
+		blog(LOG_INFO, "a line with %s in the middle", c.key.c_str());
+		CHECK(rt.logLines().back().find("a line with <redacted> in the middle") != std::string::npos, "the log knows the key and hides it: %s", rt.logLines().back().c_str());
 		SOCKET held = accept(ls, nullptr, nullptr); // the server picked up the call and says nothing
 		const auto t0 = std::chrono::steady_clock::now();
 		CHECK_OK(st.stop());
 		const auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
 		CHECK(stopMs < 500, "Stop does not block the caller (%lld ms)", (long long)stopMs);
-		CHECK(st.info().state == StreamState::Stopping, "reads Stopping while the attempt is still open");
+		CHECK(st.info().state == StreamState::Stopping && st.info().cancelling, "reads Stopping, and why, while the attempt is still open");
 		closesocket(held); // the attempt ends; libobs can now finish the stop
-		CHECK(waitUntil([&] { return st.info().state == StreamState::Idle; }, 15000), "Stop completes once the attempt ends");
+		CHECK(waitUntil([&] { return st.info().state == StreamState::Idle; }, 15000) && !st.info().cancelling, "Stop completes once the attempt ends");
+
+		// The same server, and GetUp is closed while it connects: the exit waits for the attempt and leaves nothing behind.
+		std::thread server;
+		std::chrono::steady_clock::time_point gone2;
+		{
+			Streamer closing(rt);
+			CHECK_OK(closing.start(c));
+			server = std::thread([&] {
+				SOCKET s = accept(ls, nullptr, nullptr);
+				std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+				gone2 = std::chrono::steady_clock::now();
+				closesocket(s);
+			});
+			pumpFor(600);
+			CHECK(closing.info().state == StreamState::Connecting, "still connecting when GetUp is closed");
+		}
+		const auto closedAt = std::chrono::steady_clock::now();
+		server.join();
+		CHECK(closedAt >= gone2 && closedAt - gone2 < std::chrono::seconds(4), "closing ends with the attempt (%lld ms later)",
+		      (long long)std::chrono::duration_cast<std::chrono::milliseconds>(closedAt - gone2).count());
 		closesocket(ls);
 		WSACleanup();
 		for (const std::string &line : rt.logLines())

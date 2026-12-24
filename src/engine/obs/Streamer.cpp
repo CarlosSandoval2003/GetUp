@@ -38,22 +38,13 @@ std::string describeStop(int code)
 {
 	switch (code) {
 	case OBS_OUTPUT_BAD_PATH: return "The server address is not valid.";
-	case OBS_OUTPUT_CONNECT_FAILED: return "Could not connect to the server. Check the address, the port and your network.";
+	case OBS_OUTPUT_CONNECT_FAILED: return "Could not connect to the server. Check the address, whether it is RTMP or RTMPS, the port and your network.";
 	case OBS_OUTPUT_INVALID_STREAM: return "The server refused the stream. Check the stream key and the server path.";
 	case OBS_OUTPUT_DISCONNECTED: return "The connection to the server was lost and could not be restored.";
 	case OBS_OUTPUT_UNSUPPORTED: return "The selected encoder or protocol is not supported on this computer.";
 	case OBS_OUTPUT_ENCODE_ERROR: return "The encoder failed while streaming.";
 	default: return "The stream stopped with an error.";
 	}
-}
-
-std::string replaceAll(std::string s, const std::string &from, const char *to)
-{
-	if (from.size() < 6) // a very short key would garble ordinary words; real stream keys are far longer
-		return s;
-	for (size_t p = 0; (p = s.find(from, p)) != std::string::npos; p += std::strlen(to))
-		s.replace(p, from.size(), to);
-	return s;
 }
 
 } // namespace
@@ -120,10 +111,46 @@ std::vector<ServerOption> listStreamServers(const std::string &service)
 	return out;
 }
 
+StreamProfileCheck checkStreamProfile(const StreamConfig &cfg)
+{
+	StreamProfileCheck r;
+	ServiceRef service;
+	if (!cfg.service.empty()) {
+		DataRef s(obs_data_create());
+		obs_data_set_string(s.get(), "service", cfg.service.c_str());
+		service.reset(obs_service_create_private("rtmp_common", "getup check", s.get()));
+	}
+	const std::string who = service ? cfg.service : "An RTMP server";
+	auto check = [&](const std::string &encoder, const char *output, const char **accepted, const char *what) {
+		const char *c = obs_get_encoder_codec(encoder.c_str());
+		if (!c || !r.error.empty())
+			return; // an unknown encoder has its own error
+		const std::string codec = c;
+		bool ok = (";" + std::string(output ? output : "") + ";").find(";" + codec + ";") != std::string::npos;
+		if (ok && accepted) // no list: the service does not say
+			for (ok = false; *accepted && !ok; ++accepted)
+				ok = codec == *accepted;
+		if (!ok)
+			r.error = who + " does not accept " + (codec == "h264" ? "H.264" : codec == "hevc" ? "HEVC" : codec == "av1" ? "AV1" : codec == "opus" ? "Opus" : codec) + " " + what +
+				  ". Choose another " + what + " encoder in Settings, Output.";
+	};
+	check(cfg.videoEncoderId, obs_get_output_supported_video_codecs("rtmp_output"), service ? obs_service_get_supported_video_codecs(service.get()) : nullptr, "video");
+	check(cfg.audioEncoderId, obs_get_output_supported_audio_codecs("rtmp_output"), service ? obs_service_get_supported_audio_codecs(service.get()) : nullptr, "audio");
+	int video = 0, audio = 0;
+	if (service)
+		obs_service_get_max_bitrate(service.get(), &video, &audio); // libobs lowers the encoders to it on its own
+	if (video && cfg.videoBitrateKbps > video)
+		r.note = who + " accepts at most " + std::to_string(video) + " kbps of video, so GetUp sends that.";
+	if (audio && cfg.audioBitrateKbps > audio)
+		r.note += (r.note.empty() ? "" : " ") + who + " accepts at most " + std::to_string(audio) + " kbps of audio, so GetUp sends that.";
+	return r;
+}
+
 Streamer::Streamer(ObsRuntime &runtime) : rt_(runtime), shared_(std::make_unique<Shared>()) {}
 
 void Streamer::onStart(void *p, calldata_t *)
 {
+	static_cast<Shared *>(p)->liveMs = nowMs();
 	int expect = kConnecting; // a stop that already won the race must not be overwritten
 	static_cast<Shared *>(p)->phase.compare_exchange_strong(expect, kLive);
 }
@@ -131,6 +158,7 @@ void Streamer::onStart(void *p, calldata_t *)
 void Streamer::onReconnect(void *p, calldata_t *)
 {
 	auto *s = static_cast<Shared *>(p);
+	++s->attempt; // libobs signals every try
 	int expect = kLive;
 	if (s->phase.compare_exchange_strong(expect, kReconnecting))
 		++s->reconnects;
@@ -138,6 +166,7 @@ void Streamer::onReconnect(void *p, calldata_t *)
 
 void Streamer::onReconnected(void *p, calldata_t *)
 {
+	static_cast<Shared *>(p)->attempt = 0;
 	int expect = kReconnecting;
 	static_cast<Shared *>(p)->phase.compare_exchange_strong(expect, kLive);
 }
@@ -169,6 +198,7 @@ void Streamer::requestStop()
 	for (int from : {kConnecting, kLive, kReconnecting}) {
 		int expect = from;
 		if (shared_->phase.compare_exchange_strong(expect, kStopping)) {
+			cancelling_ = from != kLive;
 			// obs_output_stop ignores an output that is not active yet, so a first connection in progress needs the forced variant.
 			obs_output_t *out = output_.get();
 			stopper_ = std::thread([out, from] { from == kConnecting ? obs_output_force_stop(out) : obs_output_stop(out); });
@@ -179,7 +209,13 @@ void Streamer::requestStop()
 
 Status Streamer::err(const char *code, std::string msg) const
 {
-	return Status{Error{code, getup::redactSecrets(replaceAll(std::move(msg), secret_, "***")), {}}};
+	return Status{Error{code, getup::redactSecrets(msg), {}}};
+}
+
+double Streamer::uptime() const
+{
+	const int64_t since = shared_->liveMs.load();
+	return since ? (nowMs() - since) / 1000.0 : 0;
 }
 
 void Streamer::reap()
@@ -198,7 +234,6 @@ void Streamer::reap()
 	service_.reset();
 	venc_.reset();
 	aenc_.reset();
-	secret_.clear();
 	shared_->phase = kIdle;
 }
 
@@ -211,7 +246,10 @@ Status Streamer::start(const StreamConfig &cfg)
 		return err("already_streaming", "A stream is already in progress.");
 	last_ = {};
 	kbps_ = 0;
-	secret_ = cfg.key; // from here on every message is scrubbed of it
+	cancelling_ = false;
+	getup::addKnownSecret(cfg.key); // from here on no message and no log line shows it
+	if (const size_t q = cfg.server.find('?'); q != std::string::npos)
+		getup::addKnownSecret(cfg.server.substr(q + 1));
 
 	if (cfg.server.empty())
 		return err("server_missing", "Enter the server address of your streaming service.");
@@ -235,6 +273,8 @@ Status Streamer::start(const StreamConfig &cfg)
 		return err("config_invalid", "Video bitrate must be 100-100000 kbps and audio bitrate 32-1024 kbps.");
 	if (cfg.delaySec < 0 || cfg.delaySec > 900 || cfg.reconnectRetries < 0 || cfg.reconnectRetries > 100 || cfg.reconnectSec < 1 || cfg.reconnectSec > 60)
 		return err("config_invalid", "Delay must be 0-900 s, retries 0-100 and the retry wait 1-60 s.");
+	if (const StreamProfileCheck p = checkStreamProfile(cfg); !p.error.empty())
+		return err("encoder_incompatible", p.error);
 	if (obs_source_t *prog = obs_get_output_source(0))
 		obs_source_release(prog);
 	else
@@ -271,6 +311,8 @@ Status Streamer::start(const StreamConfig &cfg)
 	shared_->phase = kConnecting;
 	shared_->stopCode = 0;
 	shared_->reconnects = 0;
+	shared_->attempt = 0;
+	shared_->liveMs = 0;
 	signal_handler_t *sh = obs_output_get_signal_handler(output_.get());
 	signal_handler_connect(sh, "start", onStart, shared_.get());
 	signal_handler_connect(sh, "stop", onStop, shared_.get());
@@ -279,11 +321,11 @@ Status Streamer::start(const StreamConfig &cfg)
 	if (!obs_output_start(output_.get())) {
 		const char *le = obs_output_get_last_error(output_.get());
 		std::string why = le && *le ? le : "The output failed to start.";
-		last_.lastError = getup::redactSecrets(replaceAll(why, secret_, "***"));
+		last_.lastError = getup::redactSecrets(why);
 		reap();
 		return err("output_start_failed", why);
 	}
-	startedMs_ = rateMs_ = nowMs();
+	rateMs_ = nowMs();
 	rateBytes_ = 0;
 	return {};
 }
@@ -305,14 +347,14 @@ StreamInfo Streamer::info()
 		last_.frames = obs_output_get_total_frames(output_.get());
 		last_.droppedFrames = obs_output_get_frames_dropped(output_.get());
 		last_.bytes = obs_output_get_total_bytes(output_.get());
-		last_.seconds = (nowMs() - startedMs_) / 1000.0;
+		last_.seconds = uptime();
 		last_.reconnects = shared_->reconnects.load();
 		if (last_.stopCode != OBS_OUTPUT_SUCCESS) {
 			const char *le = obs_output_get_last_error(output_.get());
 			std::string why = describeStop(last_.stopCode);
 			if (le && *le)
 				why += std::string(" Details: ") + le;
-			last_.lastError = getup::redactSecrets(replaceAll(std::move(why), secret_, "***"));
+			last_.lastError = getup::redactSecrets(why);
 		}
 		reap();
 	}
@@ -322,16 +364,17 @@ StreamInfo Streamer::info()
 		case kConnecting: r.state = StreamState::Connecting; break;
 		case kLive: r.state = StreamState::Live; break;
 		case kReconnecting: r.state = StreamState::Reconnecting; break;
-		default: r.state = StreamState::Stopping;
+		default: r.state = StreamState::Stopping; r.cancelling = cancelling_;
 		}
 		const int64_t now = nowMs();
-		r.seconds = (now - startedMs_) / 1000.0;
+		r.seconds = uptime();
 		r.bytes = obs_output_get_total_bytes(output_.get());
 		r.frames = obs_output_get_total_frames(output_.get());
 		r.droppedFrames = obs_output_get_frames_dropped(output_.get());
 		r.congestion = obs_output_get_congestion(output_.get());
 		r.connectMs = obs_output_get_connect_time_ms(output_.get());
 		r.reconnects = shared_->reconnects.load();
+		r.attempt = shared_->attempt.load();
 		if (now - rateMs_ >= 1000) {
 			kbps_ = r.bytes >= rateBytes_ ? (r.bytes - rateBytes_) * 8.0 / (now - rateMs_) : 0;
 			rateMs_ = now;

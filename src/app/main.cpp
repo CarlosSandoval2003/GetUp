@@ -27,6 +27,8 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QStandardPaths>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -1014,23 +1016,111 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		studio.setStreamSetting("server", "http://example.com/live");
 		studio.startStreaming();
 		check(studio.message().contains("rtmp://") && studio.streaming()["state"].toString() == "idle", "wrong scheme refused");
+		const auto told = [&] { return QJsonDocument::fromVariant(studio.streamSettings()).toJson(); }; // all that the window can read
+		studio.setStreamSetting("server", "rtmp://me:SELFTEST-PASS@127.0.0.1/live");
+		check(studio.message().contains("without a user name") && studio.streamSettings()["server"].toString() == "http://example.com/live", "an address with a password is refused, not saved");
+		studio.setStreamSetting("server", "rtmp://127.0.0.1:1/live?token=SELFTEST-TOKEN");
+		studio.setStreamSetting("service", "Twitch");
+		studio.setStreamSetting("service", "");
+		check(studio.streamSettings()["server"].toString() == "rtmp://127.0.0.1:1/live" && studio.streamSettings()["serverHidden"].toBool() && !told().contains("SELFTEST-TOKEN"), "a token in the address is kept and hidden");
+		studio.setStreamSetting("server", "http://example.com/live");
+		check(!studio.streamSettings()["serverHidden"].toBool(), "a new address has no hidden part");
 		studio.setStreamSetting("videoBitrate", "abc");
 		check(studio.streamSettings()["videoBitrate"].toInt() == 6000 && !studio.message().isEmpty(), "invalid bitrate refused, value kept");
 		studio.setStreamSetting("service", "Twitch");
+		check(studio.streamSettings()["profileWarning"].toString().isEmpty(), "nothing to warn about at 6000 kbps");
+		studio.setStreamSetting("videoBitrate", 8000);
+		check(studio.streamSettings()["profileWarning"].toString().contains("at most 6000 kbps"), "the limit of the service is shown");
+		studio.setStreamSetting("videoBitrate", 6000);
 		check(studio.streamSettings()["service"].toString() == "Twitch" && !studio.streamServers().isEmpty() &&
 			      studio.streamSettings()["server"].toString() == studio.streamServers().first().toMap()["value"].toString(),
 		      "choosing a preset lists its servers and picks the first");
 		studio.setStreamSetting("service", "");
 		check(studio.streamSettings()["server"].toString() == "http://example.com/live", "back to custom keeps the typed address");
 		studio.setStreamSetting("key", "SELFTEST-KEY-123");
-		check(studio.streamSettings()["hasKey"].toBool() && !QVariant(studio.streamSettings()).toString().contains("SELFTEST-KEY") &&
-			      !studio.streamSettings().values().contains("SELFTEST-KEY-123"), "the key is never read back");
+		check(studio.streamSettings()["hasKey"].toBool() && !told().contains("SELFTEST-KEY"), "the settings never carry the key");
+		{ // P04-01: the key is shown only when asked, and captures do not see that window meanwhile
+			QQuickWindow *settings = openSettings(win, "stream");
+			auto *show = settings->findChild<QQuickItem *>("showKey");
+			auto *key = settings->findChild<QQuickItem *>("shownKey");
+			const auto affinity = [&] { DWORD a = 99; GetWindowDisplayAffinity(reinterpret_cast<HWND>(settings->winId()), &a); return a; };
+			check(show && key && key->property("text").toString().isEmpty() && affinity() == WDA_NONE, "the key is hidden at first");
+			if (show && key) {
+				QMetaObject::invokeMethod(show, "click");
+				check(key->property("text").toString() == "SELFTEST-KEY-123" && affinity() == WDA_EXCLUDEFROMCAPTURE, "Show key shows it, in a window that captures leave out");
+				const int si = QCoreApplication::arguments().indexOf("--screenshot");
+				if (si >= 0 && si + 1 < QCoreApplication::arguments().size()) {
+					waitFor([] { return false; }, 300);
+					check(settings->grabWindow().save(QString(QCoreApplication::arguments().at(si + 1)).replace(".png", "-settings-key.png")), "key screenshot saved");
+				}
+				QMetaObject::invokeMethod(show, "click");
+				check(key->property("text").toString().isEmpty() && affinity() == WDA_EXCLUDEFROMCAPTURE, "Hide key hides it first");
+				check(waitFor([&] { return affinity() == WDA_NONE; }, 2000), "and then captures see the window again");
+				QMetaObject::invokeMethod(show, "click");
+				const bool shown = !key->property("text").toString().isEmpty();
+				settings->close();
+				check(shown && waitFor([&] { return key->property("text").toString().isEmpty() && affinity() == WDA_NONE; }, 3000), "closing Settings hides the key");
+				openSettings(win, "stream");
+				if (waitFor([&] { return QGuiApplication::focusWindow() == settings; }, 2000)) { // not when the user is working in another program
+					QMetaObject::invokeMethod(show, "click");
+					const bool again = !key->property("text").toString().isEmpty();
+					win->requestActivate();
+					check(again && waitFor([&] { return key->property("text").toString().isEmpty(); }, 3000), "going to another window hides the key");
+				} else {
+					std::printf("SKIP going to another window hides the key: Settings did not get the focus\n");
+				}
+			}
+			settings->close();
+		}
 		studio.setStreamSetting("server", "rtmp://127.0.0.1:1/live");
 		studio.setStreamSetting("retries", 0);
 		studio.startStreaming();
 		check(waitFor([&] { return studio.streaming()["state"].toString() == "idle" && !studio.streaming()["error"].toString().isEmpty(); }, 15000),
 		      "a refused connection ends in Idle with an error");
 		check(!studio.streaming()["error"].toString().contains("SELFTEST-KEY") && studio.message().contains("connect"), "the error is actionable and has no key");
+		{
+			auto *button = win->findChild<QQuickItem *>("streamFailed");
+			studio.selectScene(studio.scenes().first().toMap()["id"].toString()); // any action clears the message
+			check(button && button->isVisible() && studio.streaming()["outcome"].toString() == "failed", "a failed stream stays on the screen");
+			const int fi = QCoreApplication::arguments().indexOf("--screenshot");
+			QQuickWindow *settings = win->findChild<QQuickWindow *>("settings");
+			if (button)
+				QMetaObject::invokeMethod(button, "click");
+			auto *why = settings ? settings->findChild<QQuickItem *>("streamError") : nullptr;
+			check(why && settings->isVisible() && why->isVisible() && why->property("text").toString().contains("Could not connect"), "and its button opens the reason");
+			if (fi >= 0 && fi + 1 < QCoreApplication::arguments().size()) {
+				const QString base = QCoreApplication::arguments().at(fi + 1);
+				const QSize size = win->size();
+				win->resize(win->minimumWidth(), win->minimumHeight());
+				waitFor([] { return false; }, 600);
+				check(win->grabWindow().save(QString(base).replace(".png", "-failed-min.png")) && settings && settings->grabWindow().save(QString(base).replace(".png", "-failed-why.png")), "failed stream screenshots saved");
+				win->resize(size);
+			}
+			if (settings)
+				settings->close();
+		}
+		{ // P04-04: a server that accepts and says nothing. Stop has to wait for the attempt to end, so the window says so
+			QTcpServer mute;
+			check(mute.listen(QHostAddress::LocalHost), "silent server listens");
+			studio.setStreamSetting("server", QString("rtmp://127.0.0.1:%1/live").arg(mute.serverPort()));
+			studio.startStreaming();
+			check(waitFor([&] { return mute.hasPendingConnections() && shownText(win, "streamStatus").startsWith("Connecting"); }, 5000), "connecting is shown");
+			check(closeDialog->property("reasons").toStringList().join(' ').contains("attempt will be cancelled"), "closing now speaks of the attempt, not of a stream");
+			studio.stopStreaming();
+			check(waitFor([&] { return shownText(win, "streamStatus").startsWith("Cancelling"); }, 2000), "the wait after Stop is explained");
+			const int mi = QCoreApplication::arguments().indexOf("--screenshot");
+			if (mi >= 0 && mi + 1 < QCoreApplication::arguments().size()) {
+				const QSize size = win->size();
+				win->resize(win->minimumWidth(), win->minimumHeight());
+				waitFor([] { return false; }, 600);
+				check(win->grabWindow().save(QString(QCoreApplication::arguments().at(mi + 1)).replace(".png", "-cancelling-min.png")), "cancelling screenshot saved");
+				win->resize(size);
+			}
+			delete mute.nextPendingConnection(); // the server hangs up
+			check(waitFor([&] { return studio.streaming()["state"].toString() == "idle"; }, 15000) && studio.streaming()["error"].toString().isEmpty() && !studio.streaming()["cancelling"].toBool(),
+			      "a cancelled attempt is not an error");
+			studio.setStreamSetting("server", "rtmp://127.0.0.1:1/live");
+		}
 		studio.setStreamSetting("key", "");
 		check(!studio.streamSettings()["hasKey"].toBool(), "key cleared");
 
@@ -1043,7 +1133,9 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			studio.setStreamSetting("retries", 20);
 			studio.startStreaming();
 			check(waitFor([&] { return studio.streaming()["state"].toString() == "live"; }, 15000), "go live reaches Live");
-			waitFor([] { return false; }, 3500);
+			check(shownText(win, "streamStatus").startsWith("SENDING 00:00:0") && studio.message().contains("Check on its page"), "the window says that GetUp is sending, not that the channel is live");
+			check(studio.streaming()["outcome"].toString().isEmpty() && !win->findChild<QQuickItem *>("streamFailed")->isVisible(), "the earlier failure is gone");
+			waitFor([] { return false; }, 4000);
 			const QVariantMap live = studio.streaming();
 			check(live["state"].toString() == "live" && live["kbps"].toDouble() > 500 && live["seconds"].toDouble() > 3 && live["dropped"].toInt() == 0,
 			      "live counters advance: kbps and seconds");
@@ -1056,6 +1148,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			studio.stopStreaming();
 			check(waitFor([&] { return studio.streaming()["state"].toString() == "idle"; }, 15000) && studio.streaming()["error"].toString().isEmpty(),
 			      "stop ends the stream cleanly");
+			check(studio.streaming()["outcome"].toString() == "ended" && studio.message().startsWith("The stream ended after 00:00:0"), "a stream that ended is not a failure");
 			studio.setStreamSetting("key", "");
 		}
 	}
@@ -1627,7 +1720,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		waitFor([&] { return studio.replay()["buffered"].toDouble() > 2; }, 10000);
 		studio.saveReplay();
 		check(waitFor([&] { return studio.clips().size() == 1; }, 15000), "a replay is saved before the crash");
-		studio.setStreamSetting("server", "rtmp://127.0.0.1:1935/live");
+		studio.setStreamSetting("server", "rtmp://127.0.0.1:1935/live?token=PERSIST-SENTINEL-KEY-777");
 		studio.setStreamSetting("delay", 3);
 		studio.setStreamSetting("key", "PERSIST-SENTINEL-KEY-777");
 		studio.setAudioVolume("desktop", -12.5);
@@ -1659,7 +1752,9 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		check(studio.videoSettings()["width"].toInt() == 1080 && studio.videoSettings()["height"].toInt() == 1920 && studio.videoSettings()["fps"].toString() == "30", "canvas size and frame rate restored");
 		const QVariantMap ss = studio.streamSettings();
 		check(ss["server"].toString() == "rtmp://127.0.0.1:1935/live" && ss["delay"].toInt() == 3 && ss["hasKey"].toBool(), "stream settings restored and the key is back from the vault");
-		check(!QVariant(ss).toString().contains("PERSIST-SENTINEL"), "the key is still never read back into the UI");
+		check(!QJsonDocument::fromVariant(ss).toJson().contains("PERSIST-SENTINEL"), "the key is still never read back into the UI");
+		const QString whole = getup::storage::Vault(studio.dataFolder() + "/vault").load("server-" + studio.profiles().first().toMap()["id"].toString()).value_or("");
+		check(ss["serverHidden"].toBool() && whole == "rtmp://127.0.0.1:1935/live?token=PERSIST-SENTINEL-KEY-777", "the token of the address is back from the vault");
 		check(qAbs(studio.audio()["desktop"].toMap()["volumeDb"].toDouble() + 12.5) < 0.01 && studio.audio()["desktop"].toMap()["muted"].toBool(), "fader and mute restored");
 		check(studio.audio()["mic"].toMap()["state"].toString() == "off", "the microphone is still off: nothing starts listening unasked");
 		pressKeys(VK_F21);
@@ -1705,10 +1800,10 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 
 		// profiles: the key belongs to its profile
 		studio.libraryCreate("profile", "Second profile");
-		check(studio.profiles().size() == 2 && !studio.streamSettings()["hasKey"].toBool() && studio.recordingSettings()["container"].toString() == "mkv" &&
+		check(studio.profiles().size() == 2 && !studio.streamSettings()["hasKey"].toBool() && !studio.streamSettings()["serverHidden"].toBool() && studio.recordingSettings()["container"].toString() == "mkv" &&
 			      studio.videoSettings()["width"].toInt() == 1920, "a new profile starts from defaults (1920x1080), without the key");
 		studio.librarySwitch("profile", defPro);
-		check(studio.streamSettings()["hasKey"].toBool() && studio.recordingSettings()["container"].toString() == "mp4", "switching back brings the settings and the key");
+		check(studio.streamSettings()["hasKey"].toBool() && studio.streamSettings()["serverHidden"].toBool() && studio.recordingSettings()["container"].toString() == "mp4", "switching back brings the settings and the key");
 		check(studio.videoSettings()["width"].toInt() == 1080, "the canvas belongs to the profile");
 		const QString exportProfile = studio.dataFolder() + "/exported-profile.json";
 		studio.libraryExport("profile", defPro, exportProfile);
@@ -1717,7 +1812,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.libraryImport("profile", exportProfile);
 		const QString imported = byName(studio.profiles(), "Default (2)");
 		studio.librarySwitch("profile", imported);
-		check(!imported.isEmpty() && !studio.streamSettings()["hasKey"].toBool() && studio.streamSettings()["delay"].toInt() == 3, "an imported profile has the settings but not the key");
+		check(!imported.isEmpty() && !studio.streamSettings()["hasKey"].toBool() && !studio.streamSettings()["serverHidden"].toBool() && studio.streamSettings()["delay"].toInt() == 3, "an imported profile has the settings but not the key");
 		studio.librarySwitch("profile", defPro);
 		studio.libraryDelete("profile", imported);
 		studio.libraryDelete("profile", byName(studio.profiles(), "Second profile"));

@@ -66,6 +66,12 @@ ColumnLayout {
                 value: root.stream.videoBitrate
                 onCommitted: (v) => root.studio.setStreamSetting("videoBitrate", v)
             }
+            SettingsPage.Note {
+                objectName: "profileWarning"
+                visible: !!root.stream.profileWarning
+                color: Theme.warning
+                text: root.stream.profileWarning !== undefined ? root.stream.profileWarning : ""
+            }
         }
     }
     SettingsPage {

@@ -19,7 +19,8 @@ Window {
     readonly property var reasons: {
         const out = []
         if (!studio) return out
-        if (studio.streaming.state !== "idle") out.push("You are streaming to " + studio.streaming.host + ". The stream will end.")
+        if (studio.streaming.state === "connecting" || studio.streaming.cancelling) out.push("GetUp is connecting to " + studio.streaming.host + ". The attempt will be cancelled. That can take up to 30 s if the server does not answer.")
+        else if (studio.streaming.state !== "idle") out.push("You are streaming to " + studio.streaming.host + ". The stream will end.")
         if (studio.recording.state !== "idle") out.push("A recording is in progress. It will be stopped and saved.")
         if (studio.replay.state !== "idle") out.push("The replay buffer is on. What you did not save from it will be lost.")
         if (cameraOn) out.push("The virtual camera is on. Programs that use it will lose the picture.")
