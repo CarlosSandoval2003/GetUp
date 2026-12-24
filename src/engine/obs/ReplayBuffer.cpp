@@ -3,6 +3,7 @@
 #include "Recorder.h" // makeEncoders
 #include "Redact.h"
 #include "Remux.h" // playableSeconds
+#include "Streamer.h"
 #include "Utf8.h"
 
 #include <obs.h>
@@ -151,8 +152,9 @@ void ReplayBuffer::collectSave()
 	}
 }
 
-Status ReplayBuffer::start(const ReplayConfig &cfg)
+Status ReplayBuffer::start(const ReplayConfig &asked)
 {
+	ReplayConfig cfg = asked;
 	namespace fs = std::filesystem;
 	if (!rt_.onOwnerThread())
 		return err("wrong_thread", "Engine calls must run on the thread that created the runtime.");
@@ -170,6 +172,13 @@ Status ReplayBuffer::start(const ReplayConfig &cfg)
 		return err("config_invalid", "Unknown recording format.");
 	if (cfg.seconds < 1 || cfg.seconds > 1200)
 		return err("config_invalid", "Replay length must be 1-1200 s.");
+	if (cfg.sameAsStream) {
+		const StreamProfileCheck p = checkStreamProfile(*cfg.sameAsStream);
+		if (!p.error.empty())
+			return err("encoder_incompatible", p.error);
+		cfg.videoBitrateKbps = p.videoKbps;
+		cfg.audioBitrateKbps = p.audioKbps;
+	}
 	if (cfg.videoBitrateKbps < 100 || cfg.videoBitrateKbps > 100000 || cfg.audioBitrateKbps < 32 || cfg.audioBitrateKbps > 1024)
 		return err("config_invalid", "Video bitrate must be 100-100000 kbps and audio bitrate 32-1024 kbps.");
 	if (cfg.filenameFormat.empty() || cfg.filenameFormat.find_first_of("/\\:") != std::string::npos)
@@ -185,7 +194,9 @@ Status ReplayBuffer::start(const ReplayConfig &cfg)
 	else
 		return err("no_program", "There is no scene on air to buffer.");
 
-	if (Status st = makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup replay", nullptr, venc_, aenc_); !st.ok())
+	if (Status st = cfg.sameAsStream ? makeStreamEncoders(*cfg.sameAsStream, venc_, aenc_)
+					 : makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup replay", nullptr, venc_, aenc_);
+	    !st.ok())
 		return st;
 
 	DataRef os(obs_data_create());

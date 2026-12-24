@@ -3,7 +3,7 @@
 Current branch / commit: `main`; remote `origin` (GitHub) exists, pushing is the owner's decision
 Plan version: PLAN.md 1.0 / DESIGN.md 1.0
 Dependency pins: OBS Studio tag `33.0.3` = `f2aa9ce69caa7239ef26660b5889de4f53d9880e` (submodule `third_party/obs-studio`, recursive submodules checked out). Qt / obs-deps / MSVC / SDK: see "Toolchain findings"; `dependencies/lock.json` NOT written yet (no fabricated hashes).
-Current phase / gate: (2026-12-23: P05 started: P05-01 and P05-02 done, see "P05-01 and P05-02"; P05-03 and P05-04 done on this machine with loopback servers, see "P05-03" and "P05-04"; G05 not evaluated) (2026-12-23: P04-01 to P04-05 done, G04 met on this machine with loopback servers, see "P04 review and G04"; G03 waits for the owner's own session) (2026-12-22: P02 leftovers closed except the owner-attended game tests; OBS parity program: E1 recording, E2 audio, E3 streaming, E4 persistence and E5 scene/preview editing and E6 filters/transitions/Studio Mode and E7 replay buffer/projectors and E8 source UIs/output formats/multitrack/virtual camera done, partial; next Tier 3) P01 done (G01 passed). P02 IN PROGRESS, G02 NOT passed (report `docs/test-reports/2026-12-21-P02.md`)
+Current phase / gate: (2026-12-23: P05 started: P05-01 and P05-02 done, see "P05-01 and P05-02"; P05-03, P05-04 and P05-05 done and G05 met on this machine with loopback servers, see "P05-03", "P05-04" and "P05-05 and G05") (2026-12-23: P04-01 to P04-05 done, G04 met on this machine with loopback servers, see "P04 review and G04"; G03 waits for the owner's own session) (2026-12-22: P02 leftovers closed except the owner-attended game tests; OBS parity program: E1 recording, E2 audio, E3 streaming, E4 persistence and E5 scene/preview editing and E6 filters/transitions/Studio Mode and E7 replay buffer/projectors and E8 source UIs/output formats/multitrack/virtual camera done, partial; next Tier 3) P01 done (G01 passed). P02 IN PROGRESS, G02 NOT passed (report `docs/test-reports/2026-12-21-P02.md`)
 Environment (2026-12-21): Windows 11 Home 10.0.26300 x64 · i7-11800H, 31.8 GB RAM · Intel UHD + NVIDIA RTX 3050 Ti Laptop (driver 32.0.16.1062, hybrid GPU) · C: 25 GB free
 
 | Task | Status | Evidence | Next action |
@@ -44,7 +44,8 @@ Environment (2026-12-21): Windows 11 Home 10.0.26300 x64 · i7-11800H, 31.8 GB R
 | P05-01 | PASS (engine, dev machine) | See "P05-01 and P05-02" below | - |
 | P05-02 | PASS (dev machine, loopback; x264, NVENC and QSV) | See "P05-01 and P05-02" below | - |
 | P05-03 | PASS (dev machine, loopback) | See "P05-03" below | - |
-| P05-04 | PASS (dev machine, loopback) | See "P05-04" below | P05-05: stream, recording and replay at once, sharing and a benchmark; then G05 |
+| P05-04 | PASS (dev machine, loopback) | See "P05-04" below | - |
+| P05-05 | PASS (dev machine, loopback) | See "P05-05 and G05" below | G05 evaluated; next P06 (Twitch, YouTube and TikTok presets and their notices), with the owner's go-ahead |
 | P07-04 | PARTIAL (dev machine; settings reorganized, search not built) | See "P07-04" below | Owner tries the new Settings; then the rest of DESIGN 6.3 (search) |
 | P07-01 | PARTIAL (dev machine) | See "P07-01" below. Tokens (dark, light, two high-contrast columns), appearance preferences, own glyphs, control states, glass on popups with opaque fallback; ctest `theme_contrast` + selftest block | Refraction and elevation shadows, app icon, glass intensity / density / text scale, DPI and screen-reader pass. G07 not evaluated |
 | G02 | NOT PASSED (adapter-switch game test left) | Capture matrix `docs/test-reports/2026-12-21-P02-capture-matrix*.json`: PASS color/image/text/media/display/window; video_device PASS after the owner authorized it; real-content check PASS for full screen, Opera window and camera (`verify-capture.py`); game PASS on adapter 0 (PES 2013, real content) but FAIL on adapter 1 (mixed GPU). 2026-12-22: the GPU guidance and adapter setting now exist (see P02-06) | 2026-12-22 PES 2013 (adapter 0): alt-tab, borderless, minimize/restore and close/reopen PASS (see P02-06). Adapter switch + restart in the app: adapter 0 picture, adapter 1 none (see P02-06). Left: the matching case (game on the NVIDIA GPU via Windows graphics settings + GetUp on adapter 1), exclusive fullscreen if a game offers it. Then decide G02 |
@@ -297,7 +298,7 @@ A profile has a list of destinations. Each one has a name, a service or address,
 
 - One encoder also for the stream that comes back: 531 of 531 of its packets are in the file of the third one.
 - Soak: no reconnection, no dropped frame, private memory 2190 MB at the start and 2199 MB at the end, everything decodes without errors. A first attempt was not valid: the script passed "30.0" minutes, the app read 0 and ran the short scenario. Corrected in the script.
-- **Open:** where the 2.2 GB of private memory come from (x264 twice, a looping 720p video, 1080p60 canvas; the working set was 1.65 GB). It does not grow. To be compared with OBS on the same load.
+- **Open:** where the 2.2 GB of private memory come from (x264 twice, a looping 720p video, 1080p60 canvas; the working set was 1.65 GB). It does not grow. To be compared with OBS on the same load. (2026-12-24: explained, see "P05-05 and G05": each x264 encoding takes about 0.9 GB on this processor.)
 - Evidence: 45 of 48 in the full run (three tests at a time where allowed); the other three were looked into, corrected and passed when repeated with others at the same time. The product code did not change after the full run. Build without compiler warnings, `out/logs/p0503-destinations.log`, `p0503-soak.log`; screenshots `docs/test-reports/screenshots/2026-12-23-P05-03-*.png` (dark, light and smallest window).
 - Command for the soak: `verify-stream.py <ffmpeg bin> <probe> --scenario destinations --app <GetUp.exe> --soak 30` (about 2.3 GB of temporary files).
 - The three: (1) `studio_scenes_preview` expected no error text after a refused start; a refused start now keeps its reason, on purpose, and the test asks for it. (2) `engine_failure_paths`, 4 blocks at shutdown when the CPU is busy: not a leak, they are free less than 3 s later. `win-capture` waits for its start-up thread only the first time a process loads it (a `static` in `wait_for_hook_initialization`), and this test starts the engine twice. GetUp starts it twice only when the saved graphics adapter fails, before any module is loaded. The test now waits up to 10 s for the blocks. (3) `fade_verify`: a sound gap when its recording shares the computer with others, as noted before; `fade_record` now runs alone, and it passed 4 of 4.
@@ -315,7 +316,7 @@ GetUp says what the streams take before they start, and the user chooses what to
 | Encodings for the streams | Frames skipped |
 |---|---|
 | x264, one shared, 2500 kbps | 8 of 3534 (0.2%); in another run, with other commands running, 261 of 4851 (5%) |
-| x264, two, 2500 and 2000 kbps | 1531 of 3526 (43%) |
+| x264, two, 2500 and 2000 kbps | 1531 of 3526 (43%); on 2026-12-24, with 2500 and 1500 kbps, none in 1 min. Drawing a frame took 4.1 ms the first time and 1.3 ms the second: the computer was slower that night, why is not known |
 | NVENC, two, 2500 and 2000 kbps | 0 |
 
 - The skipped frames leave no gap in the files: the picture before is repeated, so earlier checks of gaps and drops could not see them.
@@ -327,3 +328,33 @@ GetUp says what the streams take before they start, and the user chooses what to
 - Evidence (2026-12-24, final code): full run 48 of 48, three tests at a time where allowed, and `stream_faults` three more times. A run the night before was cut by a shutdown of the PC after 14 tests, all passed. Build without compiler warnings. Logs `out/logs/p0504-*.log`; screenshots `docs/test-reports/screenshots/2026-12-23-P05-04-*.png`.
 - Command for the table: `verify-stream.py <ffmpeg bin> <probe> --scenario destinations --app <GetUp.exe> --soak 1 [--encoder obs_nvenc_h264_tex] [--third-kbps 2000]`.
 - UNVERIFIED: real services and a real upload, AMD encoders, a screen reader (only the accessible names and the focus were checked).
+
+## P05-05 and G05 (2026-12-24; `ponytail`, `ui-ux-pro-max` and `frontend-design` active)
+The recording and the replay buffer can take the encoding of the stream, and the preview can be turned off.
+- **Settings > Output > Recording > Quality:** "Same as the stream" or "Its own" (the default, so no profile changes by itself). With the first, the stream, the recording and the replays use one encoder, whoever starts first; the extra sound tracks have their own AAC. It copies the best stream among those that run, or else among those that Go live would start, and the page names it with its bitrates.
+- **No pause then:** libobs pauses the encoder, so the streams would freeze. The button is not shown and the shortcut answers why. With its own quality it pauses and the streams go on.
+- **Preview off:** the eye next to Studio Mode, kept between sessions. All the controls stay. Performance mode now also updates the meters 10 times a second instead of 30.
+- **Proof** (`stream_together`, real window, two loopback servers): the recording starts first, then the replay buffer, then two streams; they end and start again in several orders, with the preview off and on. Every packet that the servers got while the recording ran is in the recording, except at most the first one (it has an extra header); the same for the replay. All the files decode without a gap. With its own quality no packet is the same.
+- **Benchmark**, 1080p60, two streams at 6000 kbps, 6 s for each case. "Its own" is a recording at 20000 kbps and the replay buffer, i.e. two more encodings. Cores in two runs, memory in the second:
+
+| Case | Cores | Private memory | Frames skipped | Skipped with GetUp limited to 4 threads |
+|---|---|---|---|---|
+| x264, only the streams | 1.5 and 1.2 | 1.4 GB | 0 | 0 |
+| x264, same as the stream | 1.3 and 1.2 | 1.4 GB | 0 | 0 |
+| x264, its own | 4.8 and 4.2 | 3.2 GB | 0 | 336 in 6 s, most of them |
+| NVENC, only the streams | 0.45 and 0.36 | 0.9 GB | 0 | 0 |
+| NVENC, same as the stream | 0.43 and 0.42 | 1.0 GB | 0 | 0 |
+| NVENC, its own | 0.57 and 0.54 | 1.8 GB | 0 | 0 |
+
+- **What the preview costs** (streaming and recording with NVENC, three rounds in turn, 1600 x 900 window): use of the Intel card about 32% on and 23% off; drawing a frame 1.1 and 0.8 ms of 16.7. No reliable difference in the processor (0.50 and 0.53 cores). Performance mode on top: 0.05 to 0.09 cores less. So it helps a graphics card that is full, not the processor. The warning about skipped frames now says so when the graphics card is the cause, and names the quality of the stream when a recording of its own is running.
+- **Memory:** an x264 encoding takes about 0.9 GB here and an NVENC one about 0.4 GB; GetUp without them about 0.5 GB. x264 takes less with fewer threads (about 0.35 GB with 4). That is where the 2.2 GB of P05-03 came from.
+- **Error found on the way, from P05-04:** the second stream of a session could say "-421 frames were skipped". libobs sets that counter to zero with the first encoder that starts, and GetUp had noted the old value just before. Without an encoder it now counts 0 (`ObsRuntime::load`). A test with a slow receiver fails with the old code and passes with the new one.
+- Skipped on purpose: a choice of which stream to copy, one quality for the recording and another for the replays, and turning the preview off automatically.
+
+**G05: met on this machine with loopback servers.** Three streams and a recording at once (`stream_destinations`, `--soak`); the loss of one leaves the others and the recording without a gap; what arrives decodes and has no gap; one encoder for all is shown by equal packets; the upload estimate warns and says that it promises nothing.
+- **OPEN, a crash inside the graphics driver:** in the first full run GetUp ended once with 0xC0000005 while it recorded at 1280x720 (`persist_restart`). The dump shows libobs presenting the preview and Qt presenting the window at the same moment, each with its own Direct3D device, and the fault inside `igd10iumd64.dll`, the Intel driver 30.0.100.9864 of August 2021. That code did not change today. It is the only such crash in the Windows log of the last 30 days; 18 more recordings like it and the second full run had none. Not fixed and the cause inside the driver not known. The owner can try a newer Intel driver; if it comes back with one, look for a way not to present both at once.
+- The other failure of that run was a hang of `studio_scenes_preview`, an error of a check written today (a receiver of frames that is always late keeps a lock of libobs). Reproduced with three at once, corrected, and then 6 of 6 under the same load.
+- The Windows log has one crash of `obs-ffmpeg-mux.exe` for each full run: `replay_record` puts a file where the folder was, on purpose, and GetUp reports the failed replay.
+- Evidence (2026-12-24, final code): the first full run 47 of 49, see above; the second one 49 of 49 in 719 s, three at a time where allowed. `stream_together` 14 of 14. Build without compiler warnings. Logs `out/logs/p0505-*.log`; screenshots `docs/test-reports/screenshots/2026-12-24-P05-05-*.png`.
+- Commands: `verify-stream.py <ffmpeg bin> <probe> --scenario together --app <GetUp.exe> [--benchmark recording | --benchmark preview --encoder ID]`.
+- UNVERIFIED: real services and a real upload, AMD encoders, a screen reader, the preview in a maximized window or on a 4K screen.

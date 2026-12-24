@@ -13,6 +13,8 @@
 
 namespace getup::obs {
 
+struct StreamConfig;
+
 struct EncoderOption {
 	std::string id, label;
 };
@@ -38,14 +40,15 @@ struct RecorderConfig {
 	std::string audioEncoderId = "ffmpeg_aac";
 	int videoBitrateKbps = 6000;                        // CBR
 	int audioBitrateKbps = 160;
+	std::shared_ptr<const StreamConfig> sameAsStream;   // use the encoders of this stream instead of those four; no pause then
 	uint64_t lowSpaceBytes = 2ull * 1024 * 1024 * 1024; // RecorderInfo::lowSpace below this much free space
 	int stallStopMs = 5000; // a stop still running after this long may be forced by calling stop() again
 };
 
 // Validates both encoder ids and creates a CBR video encoder (2 s keyframes) plus an audio encoder bound to the engine's
 // video/audio. `service` (streams only) adjusts the settings first, as OBS does. Streams whose settings end up equal get the same encoder,
-// so the picture is encoded once for all of them; each caller holds a reference and never changes the encoder. Recordings and replays
-// get their own: pausing a shared one would pause the streams too.
+// so the picture is encoded once for all of them; each caller holds a reference and never changes the encoder. Without a service it is a
+// new one, which its owner may pause.
 Status makeEncoders(const std::string &videoId, const std::string &audioId, int videoKbps, int audioKbps, const char *name,
 		    obs_service_t *service, EncoderRef &video, EncoderRef &audio, size_t audioMixer = 0);
 // The settings makeEncoders gives them. Equal ones, for the same encoder id, mean a shared encoder.
@@ -61,6 +64,7 @@ struct RecorderInfo {
 	std::filesystem::path path; // the file being written, or the last one written
 	double seconds = 0; // media time: from the output's start signal, pauses excluded
 	uint64_t freeBytes = 0; // free space in the recording folder, while a session is open
+	bool canPause = false;
 	bool lowSpace = false, stalled = false; // stalled: finalizing takes too long, stop() now forces it
 	uint64_t bytes = 0;
 	int frames = 0, droppedFrames = 0;
@@ -105,6 +109,7 @@ private:
 	double elapsed() const; // seconds recorded so far
 	void settlePause() const; // call before anything that unpauses
 	int64_t pauseMs_ = 0, pausedTotalMs_ = 0, stopAskedMs_ = 0; // owner thread
+	bool sharesStream_ = false;
 	uint64_t lowSpaceBytes_ = 0;
 	int stallStopMs_ = 0;
 };

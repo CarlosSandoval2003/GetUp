@@ -49,6 +49,9 @@ StreamProfileCheck checkStreamProfile(const StreamConfig &cfg);
 constexpr double kUploadShare = 0.75;
 // The video bitrate, in steps of 100 kbps, with which that many streams fit in it. 0 when it would be under 1000, a poor picture at any size.
 int videoKbpsThatFits(int uploadMbps, int streams, int audioKbpsOfAll);
+// The encoders of a stream with this configuration: those of the streams, recordings and replays that already use the same settings, or
+// new ones that the next to ask will get. It does not matter who starts first, and they last as long as anybody uses them.
+Status makeStreamEncoders(const StreamConfig &cfg, EncoderRef &video, EncoderRef &audio, size_t audioMixer = 0);
 // What start() would refuse before it connects: address, key, service, codecs, numbers. Starts nothing.
 Status checkStreamConfig(const StreamConfig &cfg);
 

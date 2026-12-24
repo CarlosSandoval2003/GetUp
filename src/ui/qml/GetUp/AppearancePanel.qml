@@ -19,7 +19,7 @@ SettingsPage {
             }
         }
         SettingsPage.Check {
-            text: "Performance mode (no effects or motion)"
+            text: "Performance mode (no effects or motion, slower meters)"
             enabled: root.studio !== null
             checked: root.a.performance === true
             onToggled: root.studio.setAppearance("performance", checked)

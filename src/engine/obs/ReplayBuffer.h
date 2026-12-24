@@ -12,6 +12,8 @@
 
 namespace getup::obs {
 
+struct StreamConfig;
+
 struct ReplayConfig {
 	std::filesystem::path directory;                          // must exist
 	std::string filenameFormat = "Replay %CCYY-%MM-%DD %hh-%mm-%ss"; // OBS filename tokens
@@ -21,6 +23,7 @@ struct ReplayConfig {
 	std::string audioEncoderId = "ffmpeg_aac";
 	int videoBitrateKbps = 6000;
 	int audioBitrateKbps = 160;
+	std::shared_ptr<const StreamConfig> sameAsStream;         // use the encoders of this stream instead of those four
 };
 
 // Memory limit of a buffer with these settings, in MB: its encoded size plus headroom. start() refuses a buffer that would

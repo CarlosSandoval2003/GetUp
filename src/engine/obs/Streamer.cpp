@@ -111,15 +111,21 @@ std::vector<ServerOption> listStreamServers(const std::string &service)
 	return out;
 }
 
+// Enough to know what the service changes in the encoders.
+static ServiceRef serviceWithoutKey(const StreamConfig &cfg)
+{
+	const bool custom = cfg.service.empty();
+	DataRef s(obs_data_create());
+	obs_data_set_string(s.get(), custom ? "server" : "service", (custom ? cfg.server : cfg.service).c_str());
+	return ServiceRef(obs_service_create_private(custom ? "rtmp_custom" : "rtmp_common", "getup check", s.get()));
+}
+
 StreamProfileCheck checkStreamProfile(const StreamConfig &cfg)
 {
 	StreamProfileCheck r;
 	ServiceRef service;
-	if (!cfg.service.empty()) {
-		DataRef s(obs_data_create());
-		obs_data_set_string(s.get(), "service", cfg.service.c_str());
-		service.reset(obs_service_create_private("rtmp_common", "getup check", s.get()));
-	}
+	if (!cfg.service.empty())
+		service = serviceWithoutKey(cfg);
 	const std::string who = service ? cfg.service : "An RTMP server";
 	auto check = [&](const std::string &encoder, const char *output, const char **accepted, const char *what) {
 		const char *c = obs_get_encoder_codec(encoder.c_str());
@@ -145,16 +151,19 @@ StreamProfileCheck checkStreamProfile(const StreamConfig &cfg)
 		r.note += (r.note.empty() ? "" : " ") + who + " accepts at most " + std::to_string(audio) + " kbps of audio, so GetUp sends that.";
 	if (!r.error.empty())
 		return r;
-	if (!service) {
-		DataRef s(obs_data_create());
-		obs_data_set_string(s.get(), "server", cfg.server.c_str());
-		service.reset(obs_service_create_private("rtmp_custom", "getup check", s.get()));
-	}
+	service = serviceWithoutKey(cfg);
 	const EncoderSettings e = encoderSettings(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, service.get());
 	r.videoKbps = int(obs_data_get_int(e.video.get(), "bitrate"));
 	r.audioKbps = int(obs_data_get_int(e.audio.get(), "bitrate"));
 	r.encoding = cfg.videoEncoderId + obs_data_get_json(e.video.get());
 	return r;
+}
+
+Status makeStreamEncoders(const StreamConfig &cfg, EncoderRef &video, EncoderRef &audio, size_t audioMixer)
+{
+	if (const StreamProfileCheck p = checkStreamProfile(cfg); !p.error.empty())
+		return Status{Error{"encoder_incompatible", p.error, {}}};
+	return makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup stream", serviceWithoutKey(cfg).get(), video, audio, audioMixer);
 }
 
 int videoKbpsThatFits(int uploadMbps, int streams, int audioKbpsOfAll)
@@ -327,7 +336,7 @@ Status Streamer::begin(const StreamConfig &cfg)
 		service_.reset();
 		return err("protocol_unsupported", "Only RTMP and RTMPS destinations are supported.");
 	}
-	if (Status st = makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup stream", service_.get(), venc_, aenc_); !st.ok()) {
+	if (Status st = makeStreamEncoders(cfg, venc_, aenc_); !st.ok()) {
 		service_.reset();
 		return st;
 	}

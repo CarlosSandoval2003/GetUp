@@ -18,7 +18,7 @@ using namespace getup::obs;
 using getup::storage::LoadResult;
 
 namespace {
-const char *const kRecordingKeys[] = {"directory", "filenameFormat", "container", "videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "tracks", "replaySeconds"};
+const char *const kRecordingKeys[] = {"quality", "directory", "filenameFormat", "container", "videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "tracks", "replaySeconds"};
 const char *const kStreamNumberKeys[] = {"videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "delay", "retries", "uploadMbps"};
 
 const char *const kFirstDestination = "main"; // of a new profile, and of one saved when there was only one: its secrets are under the profile alone
@@ -56,7 +56,8 @@ void StudioController::setSaving(const QString &state, const QString &error)
 
 void StudioController::resetProfileDefaults()
 {
-	recSettings_ = {{"directory", QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) + "/GetUp")},
+	recSettings_ = {{"quality", "own"},
+			{"directory", QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) + "/GetUp")},
 			{"filenameFormat", "%CCYY-%MM-%DD %hh-%mm-%ss"},
 			{"container", "mkv"},
 			{"videoEncoder", "obs_x264"},

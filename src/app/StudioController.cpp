@@ -25,6 +25,7 @@
 #include <QStandardPaths>
 #include <QUuid>
 #include <algorithm>
+#include <tuple>
 #include <cmath>
 
 using namespace getup::obs;
@@ -605,6 +606,7 @@ void StudioController::pollRecording()
 		      {"freeBytes", qulonglong(i.freeBytes)},
 		      {"lowSpace", i.lowSpace},
 		      {"stalled", i.stalled},
+		      {"canPause", i.canPause},
 		      {"path", QDir::toNativeSeparators(QString::fromStdWString(i.path.wstring()))},
 		      {"error", QString::fromStdString(i.lastError)}};
 	if (i.state == RecorderState::Idle) {
@@ -642,7 +644,7 @@ bool StudioController::saveAppDoc()
 		{"monitorDevice", monitorId_}, {"monitorDeviceName", monitorName_},
 		{"appearance", QJsonObject{{"theme", appearance_["theme"].toString()}, {"highContrast", appearance_["highContrast"].toBool()},
 			{"reducedMotion", appearance_["reducedMotion"].toBool()}, {"reducedTransparency", appearance_["reducedTransparency"].toBool()},
-			{"performance", appearance_["performance"].toBool()}}},
+			{"performance", appearance_["performance"].toBool()}, {"preview", appearance_["preview"].toBool()}}},
 		{"hotkeys", hotkeysDoc()}, {"layout", QJsonObject::fromVariantMap(layout_)}}, &why);
 	if (appDirty_)
 		setSaving("failed", why);
@@ -651,10 +653,11 @@ bool StudioController::saveAppDoc()
 
 bool StudioController::applyAppearance(const QString &key, const QVariant &value)
 {
-	const bool flag = key == "highContrast" || key == "reducedMotion" || key == "reducedTransparency" || key == "performance";
+	const bool flag = key == "highContrast" || key == "reducedMotion" || key == "reducedTransparency" || key == "performance" || key == "preview";
 	if (key == "theme" ? !QStringList{"system", "dark", "light"}.contains(value.toString()) : !flag || value.typeId() != QMetaType::Bool)
 		return false;
 	appearance_[key] = value;
+	audioTimer_.setInterval(appearance_["performance"].toBool() ? 100 : 33);
 	return true;
 }
 
@@ -934,7 +937,7 @@ void StudioController::publishStreamPlan()
 				     (fit == "yes" ? "There is room for bad moments." : "Over 75% leaves little room: a bad moment drops frames.");
 	}
 	// libobs hands each frame to the encoders that use the processor one after the other, in one thread: they share the time of a frame,
-	// however many cores there are. Measured here at 1080p60 with a recording: one x264 for the streams skipped 0.2% to 5% of the frames, two 43%.
+	// however many cores there are. Measured here at 1080p60 with a recording: with the computer busy, one x264 for the streams skipped 0.2% to 5% of the frames and two 43%; with it free, none.
 	const bool crowded = encodings.size() > 1 && streamSettings_["videoEncoder"] == "obs_x264";
 	QString encodingText;
 	if (encodings.size() == 1) {
@@ -945,8 +948,12 @@ void StudioController::publishStreamPlan()
 			each << QString("%1 kbps for %2").arg(e.kbps).arg(english.createSeparatedList(e.names));
 		encodingText = QString("Your computer encodes the picture %1 times: %2.").arg(encodings.size()).arg(each.join("; "));
 	}
+	const Destination *recorded = recordedStream();
+	const bool sameQuality = recSettings_["quality"] == "stream" && recorded;
 	if (!encodings.empty())
-		encodingText += " A recording and the replay buffer add one each.";
+		encodingText += !sameQuality ? " A recording and the replay buffer add one each."
+				: encodings.size() == 1 ? " A recording and the replay buffer use it too."
+							: " A recording and the replay buffer use the one of " + names[int(recorded - destinations_.data())] + ".";
 	if (crowded)
 		encodingText += " With x264 they take turns on the processor, and it skips the frames that do not get through all of them in time. The encoder of a graphics card, if you have one, avoids that.";
 
@@ -959,6 +966,8 @@ void StudioController::publishStreamPlan()
 	}
 	streamPlan_ = {{"count", count}, {"kbps", kbps}, {"share", share}, {"fit", fit}, {"uploadText", uploadText}, {"encodings", int(encodings.size())}, {"crowded", crowded}, {"encodingText", encodingText},
 		       {"unready", unready}, {"oneKbps", one}, {"fitKbps", idle && (fit == "tight" || fit == "no") ? videoKbpsThatFits(upload, count, audio) : 0},
+		       {"recordName", recorded ? names[int(recorded - destinations_.data())] : QString()}, {"recordKbps", recorded ? recorded->profile.videoKbps : 0},
+		       {"recordAudioKbps", recorded ? recorded->profile.audioKbps : 0},
 		       {"loadText", ""}, {"skipped", 0}, {"overloaded", false}};
 	if (idle)
 		return;
@@ -969,8 +978,14 @@ void StudioController::publishStreamPlan()
 	streamPlan_["loadText"] = QString("Sending %1 Mbps now. Drawing a frame takes %2 of the %3 ms there are. ").arg(mbps(now / 1000), mbps(l.frameMs), mbps(l.budgetMs)) +
 				  (late + skipped == 0 ? QString("No frame was skipped.")
 							: QString("Of %1 frames, %2 were skipped because the encoder did not keep up and %3 because the graphics card did not.").arg(frames).arg(skipped).arg(late));
-	if (skipped > frames / 100)
-		streamPlan_["loadText"] = streamPlan_["loadText"].toString() + " The picture stutters. After the stream, choose the encoder of a graphics card, one bitrate for all or a smaller picture.";
+	QString advice;
+	if (skipped > frames / 100) {
+		const bool ownFile = recSettings_["quality"] == "own" && (recording_.value("state", "idle") != "idle" || replay_.value("state", "idle") != "idle");
+		advice = QString(" The picture stutters. After the stream, choose the encoder of a graphics card, one bitrate for all%1 or a smaller picture.").arg(ownFile ? ", the quality of the stream for the recording" : "");
+	} else if (late > frames / 100) {
+		advice = QString(" The picture stutters.%1 A smaller picture or fewer frames per second help too.").arg(appearance_["preview"].toBool() ? " Turn the preview off to give the graphics card less to draw." : "");
+	}
+	streamPlan_["loadText"] = streamPlan_["loadText"].toString() + advice;
 }
 
 // A key is never copied into streamSettings_: QML only learns whether one is set.
@@ -1004,6 +1019,29 @@ void StudioController::publishStreamSettings()
 	streamSettings_["profileWarning"] = notes.join(" ");
 	publishDestinations();
 	publishStreamPlan();
+	emit recordingChanged(); // its settings tell the memory of a replay, which may follow the stream
+}
+
+// The stream that a recording and the replays copy when they take its quality: the best of those that run, or else of the ones that would
+// start with Go live.
+const StudioController::Destination *StudioController::recordedStream() const
+{
+	auto rank = [](const Destination &d) { return std::tuple(d.status.value("state", "idle") != "idle", d.enabled && d.problem.isEmpty(), d.profile.videoKbps); };
+	const Destination *best = nullptr;
+	for (const Destination &d : destinations_)
+		if (!best || rank(d) > rank(*best))
+			best = &d;
+	return best;
+}
+
+std::shared_ptr<const StreamConfig> StudioController::recordingStream() const
+{
+	const Destination *d = recSettings_["quality"] == "stream" ? recordedStream() : nullptr;
+	if (!d)
+		return {};
+	StreamConfig c = streamConfig(*d);
+	c.key.clear(); // not needed for the encoders
+	return std::make_shared<const StreamConfig>(std::move(c));
 }
 
 StreamConfig StudioController::streamConfig(const Destination &d, int mostKbps) const
@@ -1412,7 +1450,8 @@ void StudioController::pollAudio()
 {
 	if (!mixer_)
 		return;
-	if (++audioTicks_ % 60 == 0) { // ~2 s: unplugging or plugging a device changes the state shown
+	if ((sinceDeviceCheckMs_ += audioTimer_.interval()) >= 2000) { // unplugging or plugging a device changes the state shown
+		sinceDeviceCheckMs_ = 0;
 		mixer_->checkDevices();
 		publishAudio();
 	}
@@ -1507,6 +1546,7 @@ void StudioController::startRecording()
 	c.audioEncoderId = recSettings_["audioEncoder"].toString().toStdString();
 	c.videoBitrateKbps = recSettings_["videoBitrate"].toInt();
 	c.audioBitrateKbps = recSettings_["audioBitrate"].toInt();
+	c.sameAsStream = recordingStream();
 	// Only the default folder is created on demand; a mistyped custom folder must be reported, not created.
 	if (dir == QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) + "/GetUp"))
 		QDir().mkpath(dir);
@@ -1610,6 +1650,7 @@ void StudioController::startReplay()
 	c.audioEncoderId = recSettings_["audioEncoder"].toString().toStdString();
 	c.videoBitrateKbps = recSettings_["videoBitrate"].toInt();
 	c.audioBitrateKbps = recSettings_["audioBitrate"].toInt();
+	c.sameAsStream = recordingStream();
 	c.seconds = recSettings_["replaySeconds"].toInt();
 	if (dir == QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) + "/GetUp"))
 		QDir().mkpath(dir);
@@ -1637,7 +1678,8 @@ void StudioController::stopReplay()
 QVariantMap StudioController::recordingSettings() const
 {
 	QVariantMap m = recSettings_;
-	m["replayMemoryMb"] = replayMemoryMb(m["replaySeconds"].toInt(), m["videoBitrate"].toInt(), m["audioBitrate"].toInt());
+	const Destination *d = m["quality"] == "stream" ? recordedStream() : nullptr;
+	m["replayMemoryMb"] = replayMemoryMb(m["replaySeconds"].toInt(), d ? d->profile.videoKbps : m["videoBitrate"].toInt(), d ? d->profile.audioKbps : m["audioBitrate"].toInt());
 	return m;
 }
 
@@ -1707,6 +1749,8 @@ Status StudioController::applyRecordingSetting(const QString &key, const QVarian
 	if ((key == "videoEncoder" && !knownEncoder(videoEncoders_, value.toString())) ||
 	    (key == "audioEncoder" && !knownEncoder(audioEncoders_, value.toString())))
 		return bad("encoder_unsupported", "That encoder is not available on this computer.");
+	if (key == "quality" && value != "own" && value != "stream")
+		return bad("config_invalid", "Choose the quality of the stream or its own.");
 	if (key == "tracks") {
 		bool ok = false;
 		v = value.toInt(&ok);
@@ -1725,7 +1769,7 @@ Status StudioController::applyRecordingSetting(const QString &key, const QVarian
 	} else if (key == "directory") { // the folder dialog gives a file: URL
 		const QUrl url(value.toString());
 		v = url.isLocalFile() ? QDir::toNativeSeparators(url.toLocalFile()) : value.toString();
-	} else if (key == "filenameFormat" || key == "container" || key == "videoEncoder" || key == "audioEncoder") {
+	} else if (key == "filenameFormat" || key == "container" || key == "videoEncoder" || key == "audioEncoder" || key == "quality") {
 		v = value.toString();
 	} else {
 		return bad("config_invalid", "Unknown recording setting.");
@@ -1742,6 +1786,10 @@ void StudioController::setRecordingSetting(const QString &key, const QVariant &v
 	if (!s.ok())
 		return report(s);
 	report({});
+	if (key == "quality") {
+		publishStreamPlan();
+		emit streamChanged();
+	}
 	emit recordingChanged();
 	markDirty();
 }

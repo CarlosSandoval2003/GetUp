@@ -402,12 +402,14 @@ private:
 		QVariantMap status;
 		std::unique_ptr<getup::obs::Streamer> streamer;
 	};
+	const Destination *recordedStream() const;
+	std::shared_ptr<const getup::obs::StreamConfig> recordingStream() const; // null: a quality of its own
 	std::vector<Destination> destinations_; // never empty once started. Streams stop before the recorder, studio and runtime go
 	size_t selectedDestination_ = 0;
 	QStringList starting_; // asked to start and not yet told about
 	QVariantList destinationList_;
 	QVariantMap streamPlan_{{"count", 0}, {"kbps", 0}, {"share", 0.0}, {"fit", "unknown"}, {"uploadText", ""}, {"encodings", 0}, {"crowded", false}, {"encodingText", ""}, {"unready", QVariantList{}},
-				{"oneKbps", 0}, {"fitKbps", 0}, {"loadText", ""}, {"skipped", 0}, {"overloaded", false}};
+				{"oneKbps", 0}, {"fitKbps", 0}, {"recordName", ""}, {"recordKbps", 0}, {"recordAudioKbps", 0}, {"loadText", ""}, {"skipped", 0}, {"overloaded", false}};
 	getup::obs::ObsRuntime::Load loadBefore_; // when the first stream of now started
 	Destination &destination() { return destinations_[selectedDestination_]; }
 	Destination *findDestination(const QString &id);
@@ -466,7 +468,7 @@ private:
 	void reportAudio(const getup::obs::Status &s); // message + republish, without rebuilding the scene lists
 	void publishAudio();               // rebuild `audio` from the mixer
 	QTimer audioTimer_;
-	int audioTicks_ = 0;
+	int sinceDeviceCheckMs_ = 0;
 	QVariantMap audio_;
 	QStringList audioKeys_;
 	QVariantMap levels_;
@@ -477,7 +479,7 @@ private:
 	QTimer recTimer_, replayTimer_, vcamTimer_, remuxTimer_, streamTimer_, saveTimer_;
 	QString dataDir_, activeCollection_, activeProfile_, notice_;
 	QVariantList collectionList_, profileList_;
-	QVariantMap appearance_{{"theme", "system"}, {"highContrast", false}, {"reducedMotion", false}, {"reducedTransparency", false}, {"performance", false},
+	QVariantMap appearance_{{"theme", "system"}, {"highContrast", false}, {"reducedMotion", false}, {"reducedTransparency", false}, {"performance", false}, {"preview", true},
 				{"systemHighContrast", false}, {"systemReducedMotion", false}, {"systemReducedTransparency", false}};
 	QVariantMap gpu_{{"active", 0}, {"saved", 0}, {"activeName", ""}, {"choices", QVariantList{}}, {"restartNeeded", false}};
 	QString startupNote_; // shown with the first notice (e.g. the saved GPU could not be used)

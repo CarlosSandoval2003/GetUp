@@ -1,4 +1,5 @@
 #include "Recorder.h"
+#include "Streamer.h"
 
 #include "Redact.h"
 #include "Utf8.h"
@@ -242,16 +243,18 @@ Status Recorder::start(const RecorderConfig &cfg)
 	for (size_t i = 0; i < 6; ++i)
 		if (cfg.tracks & (1 << i))
 			trackIdx.push_back(i);
-	if (Status st = makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup rec", nullptr, venc_, aenc_, trackIdx[0]); !st.ok())
+	sharesStream_ = cfg.sameAsStream != nullptr;
+	if (Status st = sharesStream_ ? makeStreamEncoders(*cfg.sameAsStream, venc_, aenc_, trackIdx[0])
+				      : makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup rec", nullptr, venc_, aenc_, trackIdx[0]);
+	    !st.ok())
 		return st;
+	const DataRef first(obs_encoder_get_settings(aenc_.get()));
 	for (size_t k = 1; k < trackIdx.size(); ++k) {
 		EncoderRef more;
 		const std::string trackName = "getup rec audio " + std::to_string(trackIdx[k] + 1);
-		DataRef as(obs_encoder_defaults(cfg.audioEncoderId.c_str()));
-		if (!as)
-			as.reset(obs_data_create());
-		obs_data_set_int(as.get(), "bitrate", cfg.audioBitrateKbps);
-		more.reset(obs_audio_encoder_create(cfg.audioEncoderId.c_str(), trackName.c_str(), as.get(), trackIdx[k], nullptr));
+		DataRef as(obs_data_create());
+		obs_data_apply(as.get(), first.get());
+		more.reset(obs_audio_encoder_create(obs_encoder_get_id(aenc_.get()), trackName.c_str(), as.get(), trackIdx[k], nullptr));
 		if (!more) {
 			venc_.reset();
 			aenc_.reset();
@@ -328,6 +331,8 @@ Status Recorder::pause(bool on)
 		return err("not_recording", "No recording is in progress.");
 	if (obs_output_paused(output_.get()) == on)
 		return {};
+	if (sharesStream_)
+		return err("shared_encoder", "This recording uses the encoding of the stream, which would freeze with it, so it cannot be paused. For a recording that can, choose a quality of its own in Settings, Output, Recording.");
 	if (!obs_output_can_pause(output_.get()))
 		return err("output_unsupported", "This recording format cannot be paused.");
 	if (!on)
@@ -383,6 +388,7 @@ RecorderInfo Recorder::info()
 		default: r.state = RecorderState::Stopping;
 		}
 		r.seconds = elapsed();
+		r.canPause = !sharesStream_ && obs_output_can_pause(output_.get());
 		std::error_code ec;
 		const auto space = std::filesystem::space(last_.path.parent_path(), ec);
 		if (!ec) {

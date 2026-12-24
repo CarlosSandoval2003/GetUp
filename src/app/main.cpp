@@ -1465,7 +1465,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			waitFor([] { return false; }, 400);
 			const QStringList names = walk(win, tab == QString("files") ? QString("files/%1").arg(files) : QString(tab), 16);
 			if (tab == QString("sources"))
-				check(names.contains("Go live") && names.contains("Record") && names.contains("Studio Mode") && names.contains("Settings"), "the walk reaches Go live, Record, Studio Mode and Settings");
+				check(names.contains("Go live") && names.contains("Record") && names.contains("Studio Mode") && names.contains("Turn the preview off") && names.contains("Settings"), "the walk reaches Go live, Record, Studio Mode, the preview and Settings");
 		}
 		win->setProperty("rightTab", "sources");
 		win->setProperty("filesTab", "clips");
@@ -1486,10 +1486,10 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			std::printf("INFO pages: %s\n", qPrintable(order.join(" ")));
 		check(order.join(" ") == "appearance stream output audio video hotkeys accessibility advanced", "Down walks its pages in the order of OBS");
 		const struct { const char *page, *tab; int least; QStringList has; } pages[] = {
-			{"appearance", "", 5, {"Theme", "Performance mode (no effects or motion)", "Reset window layout"}},
+			{"appearance", "", 5, {"Theme", "Performance mode (no effects or motion, slower meters)", "Reset window layout"}},
 			{"stream", "", 6, {"Service", "Server address", "Stream key", "Add destination"}},
 			{"output", "streaming", 9, {"Stream audio encoder", "Stream video encoder", "Video bitrate (kbps)"}},
-			{"output", "recording", 18, {"Recording folder", "Browse for the recording folder", "Recording format", "Video encoder", "Audio encoder", "Record audio track 1, on", "Video bitrate (kbps)"}},
+			{"output", "recording", 18, {"Recording folder", "Browse for the recording folder", "Recording format", "Quality of the recording and the replays", "Video encoder", "Audio encoder", "Record audio track 1, on", "Video bitrate (kbps)"}},
 			{"output", "audio", 8, {"Stream audio bitrate (kbps)", "Recording audio bitrate (kbps)"}},
 			{"output", "replay", 7, {"Maximum replay time (s)"}},
 			{"audio", "", 10, {"Desktop Audio device", "Mic/Aux device", "App Audio program", "Monitoring device"}},
@@ -1837,6 +1837,20 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 	return failed ? 1 : 0;
 }
 
+QString arg(const char *name)
+{
+	const QStringList args = QCoreApplication::arguments();
+	const qsizetype i = args.indexOf(name);
+	return i >= 0 ? args.value(i + 1) : QString();
+}
+
+double privateMb()
+{
+	PROCESS_MEMORY_COUNTERS_EX m{};
+	GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&m), sizeof m);
+	return double(m.PrivateUsage) / 1048576;
+}
+
 // --selftest --destinations <url>,<url>,<url> --stream-key K --picture <video> [--soak <minutes> [--encoder <id>] [--third-kbps <n>]]: P05-03 with real streams. scripts/verify-stream.py runs the
 // servers and breaks the first one when a line "DO ..." asks for it.
 int destinationsPhase(StudioController &studio, QQuickWindow *win)
@@ -1851,8 +1865,6 @@ int destinationsPhase(StudioController &studio, QQuickWindow *win)
 		std::printf("SKIP engine: %s\n", qPrintable(studio.engineError()));
 		return studio.engineError().contains("Direct3D 11") ? 77 : 1;
 	}
-	const QStringList args = QCoreApplication::arguments();
-	auto arg = [&](const char *name) { const qsizetype i = args.indexOf(name); return i >= 0 ? args.value(i + 1) : QString(); };
 	const QStringList urls = arg("--destinations").split(',');
 	const int soak = arg("--soak").toInt();
 	auto dest = [&](int i) { return studio.destinations().value(i).toMap(); };
@@ -1929,13 +1941,8 @@ int destinationsPhase(StudioController &studio, QQuickWindow *win)
 	check(studio.recording()["state"] == "recording", "with a recording at the same time");
 
 	if (soak > 0) {
-		auto memory = [] {
-			PROCESS_MEMORY_COUNTERS_EX m{};
-			GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&m), sizeof m);
-			return double(m.PrivateUsage) / 1048576;
-		};
 		pause(soak > 1 ? 30000 : 8000); // buffers fill
-		const double before = memory();
+		const double before = privateMb();
 		QElapsedTimer t;
 		t.start();
 		bool steady = true;
@@ -1944,7 +1951,7 @@ int destinationsPhase(StudioController &studio, QQuickWindow *win)
 				steady &= is(i, "live") && dest(i)["reconnects"].toInt() == 0;
 			steady &= studio.recording()["state"] == "recording";
 			if (n % (soak > 1 ? 30 : 5) == 1)
-				std::printf("soak %lld s, %.0f MB, kbps %.0f %.0f %.0f, dropped %d %d %d and %d recorded\n", t.elapsed() / 1000, memory(), dest(0)["kbps"].toDouble(), dest(1)["kbps"].toDouble(),
+				std::printf("soak %lld s, %.0f MB, kbps %.0f %.0f %.0f, dropped %d %d %d and %d recorded\n", t.elapsed() / 1000, privateMb(), dest(0)["kbps"].toDouble(), dest(1)["kbps"].toDouble(),
 					    dest(2)["kbps"].toDouble(), dest(0)["dropped"].toInt(), dest(1)["dropped"].toInt(), dest(2)["dropped"].toInt(), studio.recording()["dropped"].toInt()),
 					std::printf("  %s\n", qPrintable(studio.streamPlan()["loadText"].toString()));
 			std::fflush(stdout);
@@ -1953,7 +1960,7 @@ int destinationsPhase(StudioController &studio, QQuickWindow *win)
 		check(steady, "the three streams and the recording never stopped");
 		check(studio.streamPlan()["encodings"].toInt() > 1 || !studio.streamPlan()["overloaded"].toBool(), "fewer than 1 frame in 100 was skipped");
 		check(dest(0)["dropped"].toInt() + dest(1)["dropped"].toInt() + dest(2)["dropped"].toInt() + studio.recording()["dropped"].toInt() == 0, "and dropped no frame");
-		const double grown = memory() - before;
+		const double grown = privateMb() - before;
 		check(grown < 50, qPrintable(QString("memory grew %1 MB").arg(grown, 0, 'f', 1)));
 	} else {
 		pause(2500);
@@ -2043,6 +2050,209 @@ int destinationsPhase(StudioController &studio, QQuickWindow *win)
 	return failed ? 1 : 0;
 }
 
+// --together <url,url> --stream-key K --record-to <dir> --picture <video>: P05-05, two streams, a recording and the replay buffer at once,
+// all with the quality of the stream, and then the recording with its own. With --benchmark recording or --benchmark preview
+// --encoder <id>, what each costs instead. scripts/verify-stream.py receives and compares the files.
+int togetherPhase(StudioController &studio, QQuickWindow *win)
+{
+	int failed = 0;
+	auto check = [&](bool ok, const char *what) {
+		std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
+		std::fflush(stdout);
+		failed += !ok;
+	};
+	if (!studio.engineReady()) {
+		std::printf("SKIP engine: %s\n", qPrintable(studio.engineError()));
+		return studio.engineError().contains("Direct3D 11") ? 77 : 1;
+	}
+	auto pause = [](int ms) { waitFor([] { return false; }, ms); };
+	auto dest = [&](int i) { return studio.destinations().value(i).toMap(); };
+	auto rec = [&](const char *what) { return studio.recording()[what]; };
+	auto live = [&](int i) { return dest(i)["state"] == "live"; };
+	auto bothLive = [&] { return waitFor([&] { return live(0) && live(1); }, 20000); };
+	auto idle = [&] { return waitFor([&] { return studio.streaming()["state"] == "idle"; }, 20000); };
+	auto recordingEnds = [&](const char *tag) {
+		studio.stopRecording();
+		const bool ok = waitFor([&] { return rec("state") == "idle"; }, 25000) && rec("error").toString().isEmpty();
+		std::printf("%s %s\n", tag, qPrintable(rec("path").toString()));
+		return ok;
+	};
+	auto replaySaved = [&](const char *tag) {
+		const int before = studio.replay()["saved"].toInt();
+		studio.saveReplay();
+		const bool ok = waitFor([&] { return studio.replay()["saved"].toInt() == before + 1; }, 10000);
+		std::printf("%s %s\n", tag, qPrintable(studio.replay()["lastSaved"].toString()));
+		return ok;
+	};
+	auto shot = [&](const char *name, QQuickWindow *w) {
+		if (const QString base = arg("--screenshot"); !base.isEmpty())
+			check(w->grabWindow().save(QString(base).replace(".png", QString("-%1.png").arg(name))), name);
+	};
+
+	studio.addFileSource("media", arg("--picture"));
+	studio.setSourceProperty(studio.items().value(0).toMap()["id"].toString(), "looping", "true");
+	studio.setRecordingSetting("directory", arg("--record-to"));
+	const QStringList urls = arg("--together").split(',');
+	for (int i = 0; i < urls.size(); ++i) {
+		if (i > 0)
+			studio.addDestination();
+		studio.setStreamSetting("server", urls[i]);
+		studio.setStreamSetting("key", arg("--stream-key"));
+		studio.setStreamSetting("name", i ? "YouTube" : "Twitch");
+	}
+	studio.setStreamSetting("videoBitrate", 4000);
+	studio.setRecordingSetting("replaySeconds", 6);
+	QQuickWindow *settings = openSettings(win, "output", "recording");
+	if (auto *quality = shownItem(settings->contentItem(), "recordingQuality"))
+		QMetaObject::invokeMethod(quality, "picked", Q_ARG(QString, "stream"));
+	pause(200);
+	check(studio.recordingSettings()["quality"] == "stream" && shownText(settings, "recordingQualityNote").contains("4000 and 160 kbps") && studio.streamPlan()["encodingText"].toString().contains("use it too"), "the recording takes the quality of the stream");
+	shot("quality", settings);
+	const QSize usualSize = settings->size();
+	settings->resize(settings->minimumSize());
+	studio.setAppearance("theme", "light");
+	pause(400);
+	shot("quality-min-light", settings);
+	openSettings(win, "output", "replay");
+	pause(300);
+	shot("replay-min-light", settings);
+	studio.setAppearance("theme", "dark");
+	settings->resize(usualSize);
+	settings->close();
+
+	if (const QString benchmark = arg("--benchmark"); !benchmark.isEmpty()) {
+		studio.setStreamSetting("videoBitrate", 6000);
+		studio.setRecordingSetting("videoBitrate", 20000);
+		auto cores = [] { // CPU seconds used so far by GetUp
+			FILETIME created, exited, kernel, user;
+			GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+			auto s = [](const FILETIME &f) { return (quint64(f.dwHighDateTime) << 32 | f.dwLowDateTime) / 1e7; };
+			return s(kernel) + s(user);
+		};
+		auto measure = [&](const char *name) {
+			pause(2000);
+			const int skipped = studio.streamPlan()["skipped"].toInt();
+			const double before = cores();
+			QElapsedTimer t;
+			t.start();
+			const QString from = QTime::currentTime().toString();
+			pause(benchmark == "preview" ? 4000 : 6000);
+			std::printf("BENCH %s-%s %s: %.2f cores, %d frames skipped, %.0f MB. %s\n", qPrintable(from), qPrintable(QTime::currentTime().toString()), name, (cores() - before) * 1000 / t.elapsed(),
+				    studio.streamPlan()["skipped"].toInt() - skipped, privateMb(), qPrintable(studio.streamPlan()["loadText"].toString()));
+			std::fflush(stdout);
+		};
+		if (benchmark == "preview") { // what the window costs: several times in turn, because the graphics card changes its clock on its own
+			studio.setStreamSetting("videoEncoder", arg("--encoder"));
+			studio.startStreaming();
+			studio.startRecording();
+			check(bothLive() && rec("state") == "recording", "it streams and records");
+			for (int i = 0; i < 9; ++i) {
+				studio.setAppearance("preview", i % 3 == 0);
+				studio.setAppearance("performance", i % 3 == 2);
+				measure(i % 3 == 0 ? "preview on" : i % 3 == 1 ? "preview off" : "preview off, performance mode");
+			}
+			check(live(0) && live(1) && rec("state") == "recording" && studio.streamPlan()["skipped"].toInt() == 0, "nothing stopped or was skipped");
+			recordingEnds("RECORDING");
+			studio.stopStreaming();
+			check(idle(), "it ends");
+			return failed ? 1 : 0;
+		}
+		const struct { const char *name, *encoder, *quality; } cases[] = { // what the recording and the replay buffer cost on top of two streams
+			{"x264, only the streams", "obs_x264", ""},   {"x264, same as the stream", "obs_x264", "stream"},   {"x264, its own at 20000 kbps", "obs_x264", "own"},
+			{"nvenc, only the streams", "obs_nvenc_h264_tex", ""}, {"nvenc, same as the stream", "obs_nvenc_h264_tex", "stream"}, {"nvenc, its own at 20000 kbps", "obs_nvenc_h264_tex", "own"},
+		};
+		for (const auto &c : cases) {
+			studio.setStreamSetting("videoEncoder", c.encoder);
+			studio.setRecordingSetting("videoEncoder", c.encoder);
+			if (*c.quality)
+				studio.setRecordingSetting("quality", c.quality);
+			studio.startStreaming();
+			if (*c.quality) {
+				studio.startRecording();
+				studio.startReplay();
+			}
+			if (!bothLive() || (*c.quality && !waitFor([&] { return rec("state") == "recording" && studio.replay()["state"] == "buffering"; }, 8000))) {
+				check(false, c.name);
+				break;
+			}
+			measure(c.name);
+			studio.stopReplay();
+			if (*c.quality)
+				recordingEnds("RECORDING");
+			studio.stopStreaming();
+			check(idle() && waitFor([&] { return studio.replay()["state"] == "idle"; }, 10000), c.name);
+		}
+		return failed ? 1 : 0;
+	}
+
+	check(clickItem(win, "recordButton") && waitFor([&] { return rec("state") == "recording"; }, 8000), "the recording starts first");
+	studio.startReplay();
+	check(waitFor([&] { return studio.replay()["state"] == "buffering"; }, 8000), "the replay buffer joins it");
+	pause(1500);
+	studio.startStreaming();
+	check(bothLive(), "two streams join them");
+	studio.setRecordingPaused(true);
+	check(!shownItem(win->contentItem(), "pauseButton") && rec("state") == "recording" && studio.message().contains("cannot be paused"), "a pause is not offered, and refused with the reason");
+	check(clickItem(win, "previewToggle") && waitFor([&] { return shownItem(win->contentItem(), "previewOff") && !shownItem(win->contentItem(), "previewHost"); }, 2000), "the preview is turned off");
+	int updates = 0; // counted before the pictures: grabWindow() can hold this thread for a second
+	const auto counter = QObject::connect(&studio, &StudioController::audioLevelsChanged, [&] { ++updates; });
+	pause(1500);
+	const int usual = std::exchange(updates, 0);
+	studio.setAppearance("performance", true);
+	pause(1500);
+	studio.setAppearance("performance", false);
+	QObject::disconnect(counter);
+	std::printf("meters: %d updates in 1.5 s, %d in performance mode\n", usual, updates);
+	check(usual == 0 || (updates > 5 && updates < usual / 2), "performance mode slows the meters"); // none without a sound device
+	shot("preview-off", win);
+	const QSize wide = win->size();
+	win->resize(win->minimumSize());
+	studio.setAppearance("theme", "light");
+	pause(400);
+	shot("preview-off-min-light", win);
+	studio.setAppearance("theme", "dark");
+	win->resize(wide);
+	pause(500);
+	check(replaySaved("REPLAY1"), "a replay is saved while all of it runs");
+	check(clickItem(win, "previewToggle") && waitFor([&] { return shownItem(win->contentItem(), "previewHost") != nullptr; }, 2000) && live(0) && live(1) && rec("state") == "recording", "and on again, and nothing stopped");
+	studio.stopDestination(dest(0)["id"].toString());
+	check(waitFor([&] { return dest(0)["state"] == "idle"; }, 10000) && live(1) && rec("state") == "recording", "one stream ends");
+	pause(1500);
+	studio.stopStreaming();
+	check(idle() && rec("state") == "recording" && studio.replay()["state"] == "buffering", "the last one ends, and the recording and the replay buffer go on");
+	pause(2000);
+	studio.startStreaming();
+	check(bothLive() && waitFor([&] { return dest(0)["bytes"].toULongLong() > 500000; }, 15000), "both streams again"); // it joins with the next keyframe, up to 2 s later
+	pause(2500);
+	check(recordingEnds("RECORDING1") && live(0) && live(1) && studio.replay()["state"] == "buffering", "the recording ends, the rest goes on");
+	pause(1500);
+	check(replaySaved("REPLAY2"), "another replay without the recording");
+	studio.stopReplay();
+	check(waitFor([&] { return studio.replay()["state"] == "idle"; }, 10000) && live(0) && live(1), "the replay buffer ends, the streams go on");
+	pause(1500);
+	studio.stopStreaming();
+	check(idle() && dest(0)["dropped"].toInt() + dest(1)["dropped"].toInt() == 0, "the streams end without a dropped frame");
+
+	studio.setRecordingSetting("quality", "own");
+	studio.setRecordingSetting("videoBitrate", 9000);
+	studio.startStreaming();
+	studio.startRecording();
+	check(bothLive() && waitFor([&] { return rec("state") == "recording"; }, 8000) && shownItem(win->contentItem(), "pauseButton"), "with a quality of its own the recording can be paused");
+	pause(2500);
+	check(clickItem(win, "pauseButton") && waitFor([&] { return rec("state") == "paused"; }, 2000), "it is");
+	const double at = rec("seconds").toDouble();
+	const qulonglong bytes = dest(0)["bytes"].toULongLong();
+	pause(2500);
+	check(rec("seconds").toDouble() == at && live(0) && live(1) && dest(0)["bytes"].toULongLong() > bytes + 500000, "and the streams go on");
+	check(clickItem(win, "pauseButton"), "resumed");
+	pause(2000);
+	check(recordingEnds("RECORDING2"), "it ends");
+	studio.stopStreaming();
+	check(idle(), "and the streams too");
+	std::printf(failed ? "together: %d FAILED\n" : "together: all passed\n", failed);
+	return failed ? 1 : 0;
+}
+
 // --persist-phase write|verify|clean --data-dir <dir>: one phase of scripts/verify-persist.py (real restarts of the app).
 //   write:  edits scenes, settings, key and mixer, waits for the autosave, then dies without a clean exit (exit code 42).
 //   verify: everything is back after the crash and the crash is reported; exercises collections and profiles; exits normally.
@@ -2080,6 +2290,8 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.setRecordingSetting("directory", studio.dataFolder() + "/rec"); // never the user's Videos folder
 		studio.setRecordingSetting("container", "mp4");
 		studio.setRecordingSetting("videoBitrate", 4321);
+		studio.setRecordingSetting("quality", "stream");
+		studio.setAppearance("preview", false);
 		studio.startReplay();
 		waitFor([&] { return studio.replay()["buffered"].toDouble() > 2; }, 10000);
 		studio.saveReplay();
@@ -2118,7 +2330,9 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		check(studio.items().size() == 1 && studio.items().first().toMap()["name"].toString() == "Persisted gray" && studio.items().first().toMap()["locked"].toBool(), "source and its lock restored");
 		studio.selectItem(studio.items().first().toMap()["id"].toString());
 		check(qAbs(studio.selection()["x"].toDouble() - 123) < 0.01 && qAbs(studio.selection()["y"].toDouble() - 45) < 0.01, "position restored");
-		check(studio.recordingSettings()["container"].toString() == "mp4" && studio.recordingSettings()["videoBitrate"].toInt() == 4321, "recording settings restored");
+		check(studio.recordingSettings()["container"].toString() == "mp4" && studio.recordingSettings()["videoBitrate"].toInt() == 4321 && studio.recordingSettings()["quality"].toString() == "stream", "recording settings restored");
+		check(!studio.appearance()["preview"].toBool(), "the preview stays off");
+		studio.setAppearance("preview", true);
 		check(studio.clips().size() == 1 && !studio.clips()[0].toMap()["missing"].toBool() && studio.clips()[0].toMap()["seconds"].toDouble() > 1, "the list of saved replays is restored");
 		check(studio.videoSettings()["width"].toInt() == 1080 && studio.videoSettings()["height"].toInt() == 1920 && studio.videoSettings()["fps"].toString() == "30", "canvas size and frame rate restored");
 		const QVariantMap ss = studio.streamSettings();
@@ -2576,7 +2790,7 @@ int main(int argc, char *argv[])
 	if (selftest) {
 		int rc = 1;
 		QTimer::singleShot(0, &app, [&] {
-			rc = app.arguments().contains("--destinations") ? destinationsPhase(studio, win) : selfTest(studio, win);
+			rc = app.arguments().contains("--destinations") ? destinationsPhase(studio, win) : app.arguments().contains("--together") ? togetherPhase(studio, win) : selfTest(studio, win);
 			QCoreApplication::exit(rc);
 		});
 		app.exec();

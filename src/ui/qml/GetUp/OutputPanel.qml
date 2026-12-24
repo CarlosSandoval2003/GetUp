@@ -11,6 +11,8 @@ ColumnLayout {
     readonly property var stream: studio ? studio.streamSettings : ({})
     readonly property var s: studio ? studio.recordingSettings : ({})
     readonly property var rec: studio ? studio.recording : ({ state: "idle" })
+    readonly property var plan: studio ? studio.streamPlan : ({ recordName: "", recordKbps: 0, recordAudioKbps: 0 })
+    readonly property bool asStream: s.quality === "stream"
     function set(key, v) { studio.setRecordingSetting(key, v) }
     function encoderChoices(list) { return (list || []).map(e => ({ label: e.label, value: e.id })) }
     spacing: Theme.space4
@@ -112,6 +114,23 @@ ColumnLayout {
                 text: "If GetUp or the PC stops during the recording, this format can leave an unplayable file. MKV or Fragmented MP4 survive it."
             }
             SettingsPage.Entry {
+                label: "Quality"
+                GCombo {
+                    objectName: "recordingQuality"
+                    Layout.fillWidth: true
+                    current: root.s.quality !== undefined ? root.s.quality : "own"
+                    model: [{ label: "Same as the stream", value: "stream" }, { label: "Its own", value: "own" }]
+                    Accessible.name: "Quality of the recording and the replays"
+                    onPicked: (v) => root.set("quality", v)
+                }
+            }
+            SettingsPage.Note {
+                objectName: "recordingQualityNote"
+                text: root.asStream ? "Takes the picture and sound of " + root.plan.recordName + ", " + root.plan.recordKbps + " and " + root.plan.recordAudioKbps + " kbps. Your computer encodes them once for the stream, the recording and the replays, also when the stream starts later. A recording cannot be paused then, because the stream would freeze."
+                                    : "Can be better than the stream and can be paused. Your computer encodes the picture once more for the recording, and again for the replay buffer."
+            }
+            SettingsPage.Entry {
+                visible: !root.asStream
                 label: "Video encoder"
                 GCombo {
                     Layout.fillWidth: true
@@ -122,6 +141,7 @@ ColumnLayout {
                 }
             }
             SettingsPage.Entry {
+                visible: !root.asStream
                 label: "Audio encoder"
                 GCombo {
                     Layout.fillWidth: true
@@ -154,6 +174,7 @@ ColumnLayout {
             SettingsPage.Note { text: "Each audio input chooses which tracks it feeds in the mixer. FLV carries one track." }
         }
         SettingsPage.Group {
+            visible: !root.asStream
             title: "Encoder settings"
             enabled: recording.recordingLock === ""
             Bitrate {
@@ -191,11 +212,12 @@ ColumnLayout {
             title: "Recording"
             lock: audio.recordingLock
             AudioBitrate {
+                visible: !root.asStream
                 spokenName: "Recording audio bitrate (kbps)"
                 value: root.s.audioBitrate
                 onCommitted: (v) => root.set("audioBitrate", v)
             }
-            SettingsPage.Note { text: "For each recorded track. Replays use it too." }
+            SettingsPage.Note { text: root.asStream ? "The one of the stream, " + root.plan.recordAudioKbps + " kbps for each recorded track. To change it, give the recording its own quality in Recording." : "For each recorded track. Replays use it too." }
         }
     }
     SettingsPage {
@@ -215,7 +237,7 @@ ColumnLayout {
                 value: root.s.replaySeconds
                 onCommitted: (v) => root.set("replaySeconds", v)
             }
-            SettingsPage.Note { text: "While it runs, the replay buffer takes up to " + root.s.replayMemoryMb + " MB of memory and encodes the video once more, apart from the recording and the stream. A replay starts at a keyframe, so it can be about 2 s shorter than this. Replays use the folder, format and encoders of the recording." }
+            SettingsPage.Note { text: "While it runs, the replay buffer takes up to " + root.s.replayMemoryMb + " MB of memory and " + (root.asStream ? "uses the encoding of the stream. " : "encodes the video once more, apart from the recording and the stream. ") + "A replay starts at a keyframe, so it can be about 2 s shorter than this. Replays use the folder, format and encoders of the recording." }
         }
     }
     FolderDialog {

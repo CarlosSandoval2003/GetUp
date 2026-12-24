@@ -259,7 +259,7 @@ ObsRuntime::~ObsRuntime()
 
 ObsRuntime::Load ObsRuntime::load() const
 {
-	return {obs_get_average_frame_time_ns() / 1e6, obs_get_frame_interval_ns() / 1e6, obs_get_total_frames(), obs_get_lagged_frames(), video_output_get_skipped_frames(obs_get_video())};
+	return {obs_get_average_frame_time_ns() / 1e6, obs_get_frame_interval_ns() / 1e6, obs_get_total_frames(), obs_get_lagged_frames(), obs_video_active() ? video_output_get_skipped_frames(obs_get_video()) : 0};
 }
 
 std::string ObsRuntime::capabilitiesJson() const

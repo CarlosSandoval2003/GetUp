@@ -79,7 +79,7 @@ public:
 		double frameMs = 0, budgetMs = 0; // drawing one frame, and the time there is for it
 		uint32_t frames = 0;
 		uint32_t late = 0;    // not drawn in time: the graphics card
-		uint32_t skipped = 0; // the encoders were not ready for it. The picture before is sent again
+		uint32_t skipped = 0; // the encoders were not ready for it. The picture before is sent again. Counts from the first encoder that starts: 0 without any
 	};
 	Load load() const;
 

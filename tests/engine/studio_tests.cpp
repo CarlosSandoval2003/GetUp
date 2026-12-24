@@ -9,6 +9,8 @@
 #include "ObsRuntime.h"
 #include "Preview.h"
 #include "Recorder.h"
+#include "Remux.h"
+#include "ReplayBuffer.h"
 #include "SourceCatalog.h"
 #include "Streamer.h"
 #include "Studio.h"
@@ -17,6 +19,7 @@
 #include <obs.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -752,6 +755,64 @@ int main()
 			const RecorderInfo two = session(1200);
 			CHECK(two.lastError.empty() && two.path.filename() == "fixed (1).mkv" && fs::exists(one.path, ec) && fs::exists(two.path, ec),
 			      "second recording never overwrites the first: %s", two.path.filename().string().c_str());
+			{ // with the quality of the stream there is one encoder for the stream, the recording and the replays, whoever starts first
+				auto count = [](obs_encoder_type type) {
+					std::pair<obs_encoder_type, int> n{type, 0};
+					obs_enum_encoders([](void *p, obs_encoder_t *e) {
+						auto &c = *static_cast<std::pair<obs_encoder_type, int> *>(p);
+						c.second += obs_encoder_get_type(e) == c.first;
+						return true;
+					}, &n);
+					return n.second;
+				};
+				auto quality = std::make_shared<StreamConfig>();
+				quality->server = "rtmp://127.0.0.1:1/live";
+				quality->videoBitrateKbps = 4000;
+				RecorderConfig same = recCfg;
+				same.filenameFormat = "same";
+				same.tracks = 3;
+				same.sameAsStream = quality;
+				ReplayConfig past;
+				past.directory = dir;
+				past.seconds = 5;
+				past.sameAsStream = quality;
+				ReplayBuffer replay(rt);
+				CHECK_OK(rec.start(same));
+				CHECK(waitUntil([&] { return rec.info().state == RecorderState::Recording; }, 8000), "records with the quality of the stream");
+				pumpFor(800);
+				CHECK_OK(replay.start(past)); // joins an encoder that is already working
+				{
+					EncoderRef video, audio;
+					CHECK_OK(makeStreamEncoders(*quality, video, audio));
+					CHECK(count(OBS_ENCODER_VIDEO) == 1 && count(OBS_ENCODER_AUDIO) == 2, "one picture and the sound of two tracks: %d and %d", count(OBS_ENCODER_VIDEO), count(OBS_ENCODER_AUDIO));
+				}
+				CHECK(!rec.info().canPause && rec.pause(true).error.code == "shared_encoder" && rec.info().state == RecorderState::Recording, "a shared recording is not paused");
+				CHECK(waitUntil([&] { return replay.info().buffered > 2.5; }, 10000), "the replay fills");
+				CHECK_OK(rec.stop());
+				CHECK(waitUntil([&] { return rec.info().state == RecorderState::Idle; }, 25000) && rec.info().lastError.empty(), "the recording ends: %s", rec.info().lastError.c_str());
+				const auto whole = playableSeconds(rec.info().path);
+				CHECK(whole && *whole > 2.5, "and can be played (%.1f s)", whole.value_or(0));
+				pumpFor(1000);
+				CHECK_OK(replay.save());
+				CHECK(waitUntil([&] { return replay.info().saved == 1; }, 10000) && replay.info().lastSeconds > 2, "the replay goes on without it: %.1f s %s", replay.info().lastSeconds, replay.info().saveError.c_str());
+				same.sameAsStream = nullptr;
+				CHECK_OK(rec.start(same));
+				CHECK(waitUntil([&] { return rec.info().state == RecorderState::Recording; }, 8000) && rec.info().canPause && count(OBS_ENCODER_VIDEO) == 2, "a quality of its own is another encoder, and can be paused");
+				CHECK_OK(rec.stop());
+				CHECK(waitUntil([&] { return rec.info().state == RecorderState::Idle; }, 25000), "ends");
+				replay.close();
+				quality->audioEncoderId = "ffmpeg_opus";
+				same.sameAsStream = quality;
+				CHECK(rec.start(same).error.code == "encoder_incompatible" && replay.start(past).error.code == "encoder_incompatible", "what a stream cannot carry is refused");
+				CHECK(count(OBS_ENCODER_VIDEO) == 0 && count(OBS_ENCODER_AUDIO) == 0, "nothing is left behind");
+				static std::atomic<bool> busy{true};
+				const auto slow = [](void *, video_data *) { if (busy) Sleep(60); };
+				obs_add_raw_video_callback(nullptr, slow, nullptr);
+				CHECK(waitUntil([&] { return rt.load().skipped > 0; }, 8000), "frames that nobody takes in time are counted");
+				busy = false; // libobs calls it with a lock held, and removing a receiver that is always late can wait for that lock for ever
+				obs_remove_raw_video_callback(slow, nullptr);
+				CHECK(rt.load().skipped == 0 && video_output_get_skipped_frames(obs_get_video()) > 0, "libobs forgets them with the next encoder, so they are not the start of its count: %u", rt.load().skipped);
+			}
 			if (GetEnvironmentVariableA("GETUP_KEEP_TEST_MEDIA", nullptr, 0) == 0)
 				fs::remove_all(dir, ec);
 			else

@@ -188,6 +188,7 @@ Window {
         else if (st !== "stopping") studio.stopReplay()
     }
     Shortcut { objectName: "shortcutSaveReplay"; sequence: "Ctrl+Shift+S"; context: Qt.ApplicationShortcut; enabled: win.studio !== null && !closeDialog.visible && win.studio.replay.state === "buffering"; onActivated: win.studio.saveReplay() }
+    readonly property bool previewOn: studio === null || studio.appearance.preview !== false
     function togglePause() {
         if (!studio) return
         const st = studio.recording.state
@@ -470,7 +471,7 @@ Window {
                         id: preview
                         objectName: "previewHost"
                         // The native child window paints above QML, so it must be hidden for the texts below to show.
-                        visible: win.studio !== null && win.studio.engineReady && !previewFrame.empty
+                        visible: win.studio !== null && win.studio.engineReady && !previewFrame.empty && win.previewOn
                         anchors.fill: parent
                         anchors.margins: 1
                     }
@@ -519,6 +520,19 @@ Window {
                         }
                     }
                     Text {
+                        objectName: "previewOff"
+                        anchors.centerIn: parent
+                        visible: win.studio !== null && win.studio.engineReady && !previewFrame.empty && !win.previewOn
+                        width: Math.min(parent.width - Theme.space3 * 2, 420)
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontBody
+                        text: "The preview is off. Streams and recordings go on as before."
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+                    Text {
                         anchors.centerIn: parent
                         visible: win.studio === null || !win.studio.engineReady
                         width: parent.width - Theme.space6 * 2
@@ -558,7 +572,7 @@ Window {
                         clip: true
                         PreviewHost {
                             objectName: "programHost"
-                            visible: win.studio !== null && win.studio.engineReady && win.studio.studioMode
+                            visible: win.studio !== null && win.studio.engineReady && win.studio.studioMode && win.previewOn
                             anchors.fill: parent
                             anchors.margins: 1
                         }
@@ -579,6 +593,14 @@ Window {
                     Accessible.checkable: true
                     Accessible.checked: checked
                     onClicked: win.studio.setStudioMode(!win.studio.studioMode)
+                }
+                GButton {
+                    objectName: "previewToggle"
+                    glyph: win.previewOn ? "eye" : "eyeOff"
+                    enabled: win.studio !== null && win.studio.engineReady
+                    Accessible.name: win.previewOn ? "Turn the preview off" : "Turn the preview on"
+                    Accessible.description: "Saves work for the graphics card. Streams and recordings go on"
+                    onClicked: win.studio.setAppearance("preview", !win.previewOn)
                 }
                 GCombo {
                     width: 170
@@ -808,7 +830,7 @@ Window {
                 GButton {
                     objectName: "pauseButton"
                     readonly property string st: win.studio ? win.studio.recording.state : "idle"
-                    visible: st === "recording" || st === "paused"
+                    visible: (st === "recording" || st === "paused") && win.studio.recording.canPause
                     selected: st === "paused"
                     text: st === "paused" ? "Resume recording" : "Pause recording"
                     Accessible.description: "Shortcut Ctrl+Shift+P"
