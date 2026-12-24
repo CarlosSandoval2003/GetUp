@@ -208,6 +208,7 @@ int runStreamProbe(ObsRuntime &engine, const StreamProbeOptions &opt)
 	StreamConfig cfg;
 	cfg.server = opt.server;
 	cfg.key = opt.key;
+	cfg.service = opt.service;
 	cfg.delaySec = opt.delaySec;
 	const bool stopInRetry = opt.stopIn == "reconnecting", givesUp = expectError && opt.retries >= 0;
 	cfg.reconnectRetries = opt.retries >= 0 ? opt.retries : expectReconnect || expectError || stopInRetry ? 20 : 0; // 20 is GetUp's default: a refused stream must not retry

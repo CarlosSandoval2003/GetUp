@@ -35,6 +35,8 @@ int main()
 	getup::addKnownSecret("live_SENTINEL7");
 	getup::addKnownSecret("live_SENTINEL7_long");
 	getup::addKnownSecret("kbps"); // too short to be a key
+	getup::addKnownSecret("live%2BSENTINEL8%2f%zz%4");
+	expectEq("refused live%2BSENTINEL8%2f%zz%4 and live+SENTINEL8/%zz%4.", "refused <redacted> and <redacted>.");
 	expectEq("play live_SENTINEL7_long, live_SENTINEL7.", "play <redacted>, <redacted>.");
 	expectEq("rtmps://live.example.com:443/app/k", "rtmps://live.example.com:443/<redacted>");
 	expectEq("no secrets here, 6000 kbps", "no secrets here, 6000 kbps");

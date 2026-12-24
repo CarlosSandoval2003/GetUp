@@ -16,17 +16,18 @@ struct ServerOption {
 	std::string label, url;
 };
 
-// Service presets come from the staged rtmp-services data (the `common` ones, like OBS's default list).
+// Service presets come from the staged rtmp-services data (the `common` ones, like OBS's default list), and TikTok, which it does not have.
 std::vector<std::string> listStreamServices();
-// Ingest servers of one preset ("Twitch", "YouTube - RTMPS", ...). Empty when the name is not a preset.
-std::vector<ServerOption> listStreamServers(const std::string &service);
+// Ingest servers of one preset ("Twitch", "YouTube - RTMPS", ...). Empty when the name is not a preset, or its address is typed (TikTok).
+// keyPage: the page of the platform with the stream key, "" when it is not known.
+std::vector<ServerOption> listStreamServers(const std::string &service, std::string *keyPage = nullptr);
 // "" when the destination is fine; otherwise a user-facing warning (plaintext RTMP to a non-loopback host).
 std::string streamServerWarning(const std::string &server);
 // Host part of an RTMP(S) URL, without credentials, path or query: safe to show.
 std::string streamServerHost(const std::string &server);
 
 struct StreamConfig {
-	std::string service;  // "" = custom server (rtmp_custom); otherwise a preset name (rtmp_common)
+	std::string service;  // "" = custom server (rtmp_custom); otherwise one of listStreamServices()
 	std::string server;   // rtmp:// or rtmps:// URL
 	std::string key;      // never logged, never put in an error; the caller decides if and where it is stored
 	std::string videoEncoderId = "obs_x264";
@@ -36,13 +37,21 @@ struct StreamConfig {
 	int delaySec = 0;            // 0-900; libobs holds the encoded packets back for this long
 	int reconnectRetries = 20;   // 0 = give up at the first drop
 	int reconnectSec = 2;        // first wait; libobs grows it up to its own cap
+	bool bandwidthTest = false;  // Twitch only: it takes the stream and shows it to nobody
 };
+
+// The address and the key as the server gets them.
+struct StreamTarget {
+	std::string server, key;
+};
+StreamTarget streamTarget(const StreamConfig &cfg);
 
 // What the chosen service does with the settings. error: it does not take them and such a stream does not start. note: it starts with a lower bitrate.
 struct StreamProfileCheck {
 	std::string error, note;
 	int videoKbps = 0, audioKbps = 0; // what is really sent; 0 with an error
 	std::string encoding;             // the same text for streams that share one video encoder
+	bool h264 = true;
 };
 StreamProfileCheck checkStreamProfile(const StreamConfig &cfg);
 // Streams should not take more than this part of the upload: the rest is for bad moments (PLAN 5.2).
@@ -75,7 +84,6 @@ struct StreamInfo {
 // Sends the program channel to one RTMP(S) server through libobs' own rtmp_output. Same threading contract as
 // Recorder: start/stop never block, libobs signals only set atomics, the owner thread reaps in info().
 // One Streamer per destination. Streams with the same quality share their encoders (makeEncoders); the connections are independent.
-// shortcut: a recording at the same time encodes again; sharing with it waits for P05-05.
 class Streamer {
 public:
 	explicit Streamer(ObsRuntime &runtime);
@@ -117,6 +125,7 @@ private:
 	OutputRef keep_; // goes nowhere: holds the encoders on from start() to the end, see start()
 	std::thread stopper_; // libobs' stop joins the connect thread, so it must not run on the UI thread
 	StreamInfo last_;
+	std::string servicePreset_; // of the current or last session, for its errors
 	int64_t rateMs_ = 0;
 	uint64_t rateBytes_ = 0;
 	double kbps_ = 0;

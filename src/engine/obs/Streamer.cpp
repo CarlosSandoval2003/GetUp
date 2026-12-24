@@ -1,5 +1,6 @@
 #include "Streamer.h"
 
+#include "Platforms.h"
 #include "Recorder.h" // makeEncoders
 #include "Redact.h"
 
@@ -34,8 +35,15 @@ bool hasBadChars(const std::string &s)
 	return std::any_of(s.begin(), s.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f || c == ' '; });
 }
 
-std::string describeStop(int code)
+std::string describeStop(int code, const std::string &service)
 {
+	const std::string name = getup::serviceName(service);
+	if (code == OBS_OUTPUT_INVALID_STREAM && service == getup::kTikTok)
+		return "Needs a new key. TikTok did not accept this one, which may have expired. Copy the address and the key again from LIVE Center.";
+	if (code == OBS_OUTPUT_INVALID_STREAM && !service.empty())
+		return name + " did not accept the stream key. Copy it again from its page.";
+	if (code == OBS_OUTPUT_CONNECT_FAILED && !service.empty())
+		return "Could not connect to " + name + ". Check " + (getup::typedServer(service) ? "the address and " : "") + "your network, or try again later.";
 	switch (code) {
 	case OBS_OUTPUT_BAD_PATH: return "The server address is not valid.";
 	case OBS_OUTPUT_CONNECT_FAILED: return "Could not connect to the server. Check the address, whether it is RTMP or RTMPS, the port and your network.";
@@ -87,12 +95,17 @@ std::vector<std::string> listStreamServices()
 		if (v && *v && !obs_property_list_item_disabled(p, i))
 			out.emplace_back(v);
 	}
+	out.emplace_back(getup::kTikTok);
 	return out;
 }
 
-std::vector<ServerOption> listStreamServers(const std::string &service)
+std::vector<ServerOption> listStreamServers(const std::string &service, std::string *keyPage)
 {
 	std::vector<ServerOption> out;
+	if (keyPage)
+		*keyPage = service == getup::kTikTok ? "https://livecenter.tiktok.com/activity/obs_onboarding" : "";
+	if (getup::typedServer(service))
+		return out;
 	const auto known = listStreamServices();
 	if (std::find(known.begin(), known.end(), service) == known.end())
 		return out;
@@ -102,6 +115,8 @@ std::vector<ServerOption> listStreamServers(const std::string &service)
 	DataRef s(obs_data_create());
 	obs_data_set_string(s.get(), "service", service.c_str());
 	obs_properties_apply_settings(props.get(), s.get()); // runs the module's "service selected" callback, which fills the servers
+	if (const std::string page = obs_data_get_string(s.get(), "stream_key_link"); keyPage && page.rfind("https://", 0) == 0)
+		*keyPage = page;
 	obs_property_t *p = obs_properties_get(props.get(), "server");
 	for (size_t i = 0; p && i < obs_property_list_item_count(p); ++i) {
 		const char *name = obs_property_list_item_name(p, i), *url = obs_property_list_item_string(p, i);
@@ -111,10 +126,26 @@ std::vector<ServerOption> listStreamServers(const std::string &service)
 	return out;
 }
 
+StreamTarget streamTarget(const StreamConfig &cfg)
+{
+	StreamTarget t{cfg.server, cfg.key};
+	if (cfg.service == getup::kTwitch) {
+		// The module only has the plain addresses of Twitch. Twitch publishes the same ones with rtmps:// in its list of servers, and there
+		// is no way back to plain when that fails: the key would travel in the clear. "auto" is the first one of that list.
+		if (const size_t at = cfg.server.find("://"); at != std::string::npos)
+			t.server = "rtmps" + cfg.server.substr(at);
+		else if (cfg.server == "auto")
+			t.server = "rtmps://ingest.global-contribute.live-video.net/app";
+		if (cfg.bandwidthTest)
+			t.key += (t.key.find('?') == std::string::npos ? "?" : "&") + std::string("bandwidthtest=true");
+	}
+	return t;
+}
+
 // Enough to know what the service changes in the encoders.
 static ServiceRef serviceWithoutKey(const StreamConfig &cfg)
 {
-	const bool custom = cfg.service.empty();
+	const bool custom = getup::typedServer(cfg.service);
 	DataRef s(obs_data_create());
 	obs_data_set_string(s.get(), custom ? "server" : "service", (custom ? cfg.server : cfg.service).c_str());
 	return ServiceRef(obs_service_create_private(custom ? "rtmp_custom" : "rtmp_common", "getup check", s.get()));
@@ -124,9 +155,11 @@ StreamProfileCheck checkStreamProfile(const StreamConfig &cfg)
 {
 	StreamProfileCheck r;
 	ServiceRef service;
-	if (!cfg.service.empty())
+	if (!getup::typedServer(cfg.service))
 		service = serviceWithoutKey(cfg);
-	const std::string who = service ? cfg.service : "An RTMP server";
+	const std::string who = service ? getup::serviceName(cfg.service) : "An RTMP server";
+	if (const char *codec = obs_get_encoder_codec(cfg.videoEncoderId.c_str()))
+		r.h264 = std::strcmp(codec, "h264") == 0;
 	auto check = [&](const std::string &encoder, const char *output, const char **accepted, const char *what) {
 		const char *c = obs_get_encoder_codec(encoder.c_str());
 		if (!c || !r.error.empty())
@@ -207,15 +240,20 @@ void Streamer::onStop(void *p, calldata_t *cd)
 Status checkStreamConfig(const StreamConfig &cfg)
 {
 	auto err = [](const char *code, std::string msg) { return Status{Error{code, std::move(msg), {}}}; };
+	const bool typed = getup::typedServer(cfg.service), tiktok = cfg.service == getup::kTikTok;
+	if (cfg.server.empty() && tiktok) // whether the account has access is something that only TikTok can tell
+		return err("server_missing", "Needs RTMP access. TikTok gives a server address and a stream key to the accounts that may stream from other programs. Open LIVE Center to see if yours has them.");
 	if (cfg.server.empty())
 		return err("server_missing", "Enter the server address of your streaming service.");
-	if (cfg.service.empty() &&
+	if (typed &&
 	    (!(lowerStartsWith(cfg.server, "rtmp://") || lowerStartsWith(cfg.server, "rtmps://")) || streamServerHost(cfg.server).empty() ||
 	     cfg.server.size() > kMaxUrl || hasBadChars(cfg.server)))
 		return err("server_invalid", "The server address must be a rtmp:// or rtmps:// URL without spaces.");
 	if (cfg.key.size() > kMaxKey || std::any_of(cfg.key.begin(), cfg.key.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; }))
 		return err("key_invalid", "The stream key is too long or contains invalid characters.");
-	if (!cfg.service.empty()) {
+	if (tiktok && cfg.key.empty())
+		return err("key_missing", "Needs a stream key. Copy it from LIVE Center, next to the address.");
+	if (!typed) {
 		const auto known = listStreamServices();
 		if (std::find(known.begin(), known.end(), cfg.service) == known.end())
 			return err("service_unknown", "That streaming service is not in the list.");
@@ -312,6 +350,7 @@ Status Streamer::begin(const StreamConfig &cfg)
 	last_ = {};
 	kbps_ = 0;
 	cancelling_ = false;
+	servicePreset_ = cfg.service;
 	getup::addKnownSecret(cfg.key); // from here on no message and no log line shows it
 	if (const size_t q = cfg.server.find('?'); q != std::string::npos)
 		getup::addKnownSecret(cfg.server.substr(q + 1));
@@ -323,12 +362,14 @@ Status Streamer::begin(const StreamConfig &cfg)
 	else
 		return err("no_program", "There is no scene on air to stream.");
 
+	const bool custom = getup::typedServer(cfg.service);
+	const StreamTarget to = streamTarget(cfg);
 	DataRef ss(obs_data_create());
-	obs_data_set_string(ss.get(), "server", cfg.server.c_str());
-	obs_data_set_string(ss.get(), "key", cfg.key.c_str());
-	if (!cfg.service.empty())
+	obs_data_set_string(ss.get(), "server", to.server.c_str());
+	obs_data_set_string(ss.get(), "key", to.key.c_str());
+	if (!custom)
 		obs_data_set_string(ss.get(), "service", cfg.service.c_str());
-	service_.reset(obs_service_create(cfg.service.empty() ? "rtmp_custom" : "rtmp_common", "getup stream", ss.get(), nullptr));
+	service_.reset(obs_service_create(custom ? "rtmp_custom" : "rtmp_common", "getup stream", ss.get(), nullptr));
 	if (!service_)
 		return err("service_unavailable", "The rtmp-services module is not loaded.");
 	const char *proto = obs_service_get_protocol(service_.get());
@@ -405,7 +446,7 @@ StreamInfo Streamer::info()
 		last_.reconnects = shared_->reconnects.load();
 		if (last_.stopCode != OBS_OUTPUT_SUCCESS) {
 			const char *le = obs_output_get_last_error(output_.get());
-			std::string why = describeStop(last_.stopCode);
+			std::string why = describeStop(last_.stopCode, servicePreset_);
 			if (le && *le)
 				why += std::string(" Details: ") + le;
 			last_.lastError = getup::redactSecrets(why);

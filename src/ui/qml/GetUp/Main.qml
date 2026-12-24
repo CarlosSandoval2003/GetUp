@@ -807,11 +807,13 @@ Window {
                     readonly property string st: win.studio ? win.studio.streaming.state : "idle"
                     enabled: win.studio !== null && win.studio.engineReady && st !== "stopping"
                     // How many it puts on the air, before it does.
-                    readonly property var chosen: win.destinations.filter(d => d.enabled).map(d => d.name)
+                    readonly property var ticked: win.destinations.filter(d => d.enabled)
+                    readonly property var chosen: ticked.map(d => d.name)
                     readonly property bool several: win.destinations.length > 1
                     objectName: "goLive"
                     width: Math.min(implicitWidth, parent.width)
                     text: st !== "idle" ? (win.destinations.filter(d => d.state !== "idle").length > 1 ? "Stop all streams" : "Stop stream")
+                        : ticked.length === 1 && ticked[0].test ? "Send a test to Twitch"
                         : !several || chosen.length === 0 ? "Go live" : "Go live on " + (chosen.length === 1 ? chosen[0] : chosen.length)
                     danger: st !== "idle"
                     busy: st === "connecting" || st === "reconnecting" || st === "stopping"

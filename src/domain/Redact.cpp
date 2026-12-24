@@ -1,5 +1,6 @@
 #include "Redact.h"
 
+#include <charconv>
 #include <mutex>
 #include <regex>
 #include <set>
@@ -15,7 +16,18 @@ void addKnownSecret(std::string secret)
 {
 	if (secret.size() < 6)
 		return;
+	std::string sent; // the RTMP module decodes %XX before it sends a key, and a server may repeat that in its answer
+	for (size_t i = 0; i < secret.size(); ++i) {
+		unsigned value = 0;
+		const char *hex = secret.data() + i + 1;
+		if (secret[i] == '%' && i + 2 < secret.size() && std::from_chars(hex, hex + 2, value, 16).ptr == hex + 2)
+			sent += char(value), i += 2;
+		else
+			sent += secret[i];
+	}
 	std::lock_guard<std::mutex> lock(g_mutex);
+	if (sent.size() >= 6)
+		g_known.insert(std::move(sent));
 	g_known.insert(std::move(secret));
 }
 

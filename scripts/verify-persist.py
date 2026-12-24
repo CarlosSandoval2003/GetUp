@@ -16,7 +16,7 @@ from pathlib import Path
 exe = Path(sys.argv[1])
 ffbin = Path(sys.argv[2]) if len(sys.argv) > 2 else None  # optional: directory with ffprobe.exe/ffmpeg.exe
 data = Path(tempfile.mkdtemp(prefix="getup_persist_"))
-SECRET = b"PERSIST-SENTINEL-KEY-"  # of both destinations
+SECRET = b"PERSIST-SENTINEL-KEY-"  # of the three destinations
 results = []
 
 
@@ -97,7 +97,8 @@ else:
     print("SKIP real-media canvas check: no ffmpeg directory given")
 
 vault = list((data / "vault").glob("*.bin"))
-check("the vault holds one encrypted key for each destination", len(vault) == 2, [v.name for v in vault])
+kinds = sorted(v.name.split("-")[0] for v in vault)  # and the address of TikTok, which has a hidden part
+check("the vault holds one encrypted key for each destination", kinds == ["server", "stream", "stream", "stream"], [v.name for v in vault])
 leaks = [str(f) for f in data.rglob("*") if f.is_file() and SECRET in f.read_bytes()]
 check("no file in the data folder contains the stream key", not leaks, leaks)
 

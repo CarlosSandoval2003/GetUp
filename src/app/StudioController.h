@@ -397,6 +397,7 @@ private:
 		QString name, service, server, customServer, key;
 		int ownKbps = 0; // video bitrate of its own; 0: the one of all
 		bool enabled = true;
+		bool test = false; // only with Twitch
 		QString problem;
 		getup::obs::StreamProfileCheck profile;
 		QVariantMap status;
@@ -409,7 +410,8 @@ private:
 	QStringList starting_; // asked to start and not yet told about
 	QVariantList destinationList_;
 	QVariantMap streamPlan_{{"count", 0}, {"kbps", 0}, {"share", 0.0}, {"fit", "unknown"}, {"uploadText", ""}, {"encodings", 0}, {"crowded", false}, {"encodingText", ""}, {"unready", QVariantList{}},
-				{"oneKbps", 0}, {"fitKbps", 0}, {"recordName", ""}, {"recordKbps", 0}, {"recordAudioKbps", 0}, {"loadText", ""}, {"skipped", 0}, {"overloaded", false}};
+				{"oneKbps", 0}, {"fitKbps", 0}, {"recordName", ""}, {"recordKbps", 0}, {"recordAudioKbps", 0}, {"loadText", ""}, {"skipped", 0}, {"overloaded", false},
+				{"adviceText", ""}, {"adviceLow", false}, {"moreKbps", 0}, {"twitchText", ""}, {"twitchWorse", false}};
 	getup::obs::ObsRuntime::Load loadBefore_; // when the first stream of now started
 	Destination &destination() { return destinations_[selectedDestination_]; }
 	Destination *findDestination(const QString &id);

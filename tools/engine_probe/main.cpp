@@ -8,7 +8,7 @@
 //                                           to swipe while on air at 3.5 s, swipe back to red at 4 s (verify-fade.py)
 //   --capture-matrix <out.json> [--media f] [--include-camera] [--exe <game.exe>]   one real instance per source class, PASS/SKIP/FAIL
 //   --record-audio <file.mkv> --audio-mode tone|devices|app [--seconds N] [--mic <device id|default|program.exe>] [--report f.json]   E2: Recorder + AudioMixer
-//   --stream <rtmp(s) url> --key K [--seconds N] [--delay S] [--expect-reconnect | --expect-error TEXT [--retries N] | --stop-in connecting|reconnecting] [--sessions N] [--trust-ca f.der] [--report f.json]   E3: Streamer + AudioMixer to a (local) server
+//   --stream <rtmp(s) url> --key K [--seconds N] [--delay S] [--expect-reconnect | --expect-error TEXT [--retries N] | --stop-in connecting|reconnecting] [--sessions N] [--trust-ca f.der] [--service TikTok] [--report f.json]   E3: Streamer + AudioMixer to a (local) server
 //   --streams <url>,<url>[,<url>,<url>] --key K [--second-kbps N] [--video-encoder ID]   P05-02: several servers at once, shared encoders
 //   --remux <folder> [--cancel-at PERCENT] [--quit-at PERCENT] [--reserve-mb N]   P03-05: every .mkv of the folder to MP4, one JSON line per job (no engine)
 //   --stage <root>                          runtime root (default: two levels above this exe)
@@ -569,7 +569,7 @@ int main(int argc, char **argv)
 	int hold = 0;
 	std::string matrix, media, recCap, kind, exe, recAudio, audioMode, mic, reportFile, streamUrl, streamKey;
 	bool expectReconnect = false;
-	std::string expectError, stopIn, trustCa;
+	std::string expectError, stopIn, trustCa, service;
 	int retries = -1, sessions = 1;
 	std::vector<std::string> streamUrls;
 	std::string videoEncoder;
@@ -613,6 +613,7 @@ int main(int argc, char **argv)
 		else if (a == "--delay" && next()) delaySec = std::atoi(v.c_str());
 		else if (a == "--expect-reconnect") expectReconnect = true;
 		else if (a == "--expect-error" && next()) expectError = v;
+		else if (a == "--service" && next()) service = v;
 		else if (a == "--trust-ca" && next()) trustCa = v;
 		else if (a == "--retries" && next()) retries = std::atoi(v.c_str());
 		else if (a == "--stop-in" && next()) stopIn = v;
@@ -673,7 +674,7 @@ int main(int argc, char **argv)
 			return runVirtualCamProbe(engine, hold);
 		if (!streamUrl.empty() || !streamUrls.empty()) {
 			const int rc = !streamUrls.empty() ? runMultiStreamProbe(engine, streamUrls, streamKey, secondKbps, videoEncoder) :
-				runStreamProbe(engine, {streamUrl, streamKey, seconds, delaySec, expectReconnect, expectError, retries, stopIn, sessions, trustCa, reportFile});
+				runStreamProbe(engine, {streamUrl, streamKey, seconds, delaySec, expectReconnect, expectError, retries, stopIn, sessions, trustCa, reportFile, service});
 			rt.value->reset();
 			// A host with several addresses (localhost): the module frees the slower attempts on a thread of its own, up to seconds later.
 			for (int i = 0; i < 100 && bnum_allocs() > memBefore; ++i)

@@ -115,6 +115,13 @@ QString spokenName(QObject *o) // what a screen reader announces
 	return a ? a->text(QAccessible::Name) : QString();
 }
 
+QString arg(const char *name)
+{
+	const QStringList args = QCoreApplication::arguments();
+	const qsizetype i = args.indexOf(name);
+	return i >= 0 ? args.value(i + 1) : QString();
+}
+
 // Opens the Settings window the way its button does, on a page (and on a tab of the Output page).
 QQuickWindow *openSettings(QQuickWindow *win, const char *page, const char *outputTab = "")
 {
@@ -1282,6 +1289,95 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			settings->close();
 		}
 
+		{ // P06: what the window says about each platform. Nothing is sent to any of them
+			QQuickWindow *settings = openSettings(win, "stream");
+			auto shown = [&](const char *name) { return shownItem(settings->contentItem(), name) != nullptr; };
+			auto set = [&](const char *key, const QVariant &v) { studio.setStreamSetting(key, v); };
+			auto get = [&](const char *key) { return studio.streamSettings()[key]; };
+			auto advice = [&] { return shownText(settings, "adviceText"); };
+			auto keep = [&](const char *name) {
+				waitFor([] { return false; }, 200);
+				if (const QString base = arg("--screenshot"); !base.isEmpty())
+					check(settings->grabWindow().save(QString(base).replace(".png", QString("-platform-%1.png").arg(name))), name);
+			};
+			const QString typed = get("server").toString();
+			set("key", "");
+			check(!shown("platform") && !shown("twitchTest") && !shown("adviceText") && !shown("streamProblem"), "a custom server: nothing about platforms, and it may do without a key");
+
+			set("service", "TikTok");
+			check(shownText(settings, "streamProblem").contains("Needs RTMP access.") && get("typedServer").toBool() && get("server").toString().isEmpty(), "TikTok: it says that the account needs access, and does not reuse another address");
+			check(shownText(settings, "keyPage") == "Open LIVE Center" && get("keyPage").toString() == "https://livecenter.tiktok.com/activity/obs_onboarding" && shownText(settings, "platformText").contains("GetUp cannot get it for you"), "with the official page for it");
+			keep("tiktok");
+			studio.startStreaming();
+			check(studio.message().contains("Needs RTMP access.") && studio.streaming()["state"].toString() == "idle", "Go live says it too and starts nothing");
+			set("server", "rtmp://127.0.0.1:1/game");
+			check(shownText(settings, "streamProblem").contains("Needs a stream key."), "with the address, the key is missing");
+			set("key", "stream-1?expire=9&sign=SELFTEST-KEY+/=%20");
+			check(!shown("streamProblem") && studio.revealStreamKey(settings) == "stream-1?expire=9&sign=SELFTEST-KEY+/=%20", "ready with both, and the key is kept as it is");
+			studio.concealStreamKey(settings);
+			check(advice().contains("does not publish figures") && advice().contains("now 1920x1080, which is horizontal"), "no invented figures, and the shape of the picture");
+			studio.setVideoSetting("size", "1080x1920");
+			check(advice().endsWith("now 1080x1920."), "which follows the canvas");
+			studio.setVideoSetting("size", "1920x1080");
+			set("service", "");
+			check(get("server").toString() == typed, "back to custom: its address is still there");
+			set("test", true);
+			check(!get("test").toBool() && studio.message().contains("Only Twitch"), "a test only exists for Twitch");
+
+			set("service", "Twitch");
+			check(advice() == "Twitch recommends 6000 kbps for 1080p60. You send 6000." && shownText(settings, "keyPage") == "Open the Twitch dashboard" && !shown("twitchInspector"), "Twitch: its bitrate and its page");
+			studio.setVideoSetting("fps", "30");
+			check(advice().contains("4500 kbps for 1080p30"), "which depend on the frame rate");
+			studio.setVideoSetting("fps", "60");
+			set("audioBitrate", 320);
+			check(advice().contains("at most 160 kbps of sound and you send 320") && studio.streamPlan()["adviceLow"].toBool(), "and how much sound it takes");
+			set("audioBitrate", 160);
+			check(get("warning").toString().isEmpty(), "Twitch is always encrypted");
+			check(clickItem(settings, "twitchTest") && get("test").toBool() && shown("twitchInspector") && shownText(win, "goLive") == "Send a test to Twitch" && studio.destinations().first().toMap()["name"].toString() == "Twitch (test)", "a test is called a test everywhere");
+			keep("twitch-test");
+			if (!arg("--screenshot").isEmpty()) {
+				check(win->grabWindow().save(arg("--screenshot").replace(".png", "-platform-window.png")), "window with a test");
+				studio.setAppearance("theme", "light");
+			}
+			set("service", "YouTube - RTMPS");
+			check(!get("test").toBool() && shownText(win, "goLive") == "Go live" && !shown("twitchTest") && studio.destinations().first().toMap()["name"].toString() == "YouTube", "another service is never a test");
+			check(advice() == "YouTube asks for at least 6000 kbps for 1080p60 and recommends 17000. You send 6000." && !shown("useMore") && shownText(settings, "platformText").contains("starts as public"), "YouTube: its figures, and who can watch. Without the upload speed nothing higher is offered");
+			const QVariant secure = get("server");
+			for (const QVariant &s : studio.streamServers())
+				if (s.toMap()["value"].toString().startsWith("rtmp://"))
+					set("server", s.toMap()["value"]);
+			check(secure.toString().startsWith("rtmps://") && get("server") != secure && get("warning").toString().contains("not encrypted"), "an old server of a platform without encryption is told, and is not the first choice");
+			set("server", secure);
+			set("uploadMbps", 20);
+			check(shownText(settings, "useMore") == "Send 14800 kbps" && clickItem(settings, "useMore") && get("videoBitrate").toInt() == 14800 && !shown("useMore"), "with it, what fits");
+			set("videoBitrate", 5000);
+			check(advice().endsWith("You send 5000.") && studio.streamPlan()["adviceLow"].toBool(), "less than YouTube asks for is a warning");
+			keep("youtube");
+			set("videoBitrate", 14800);
+
+			studio.addDestination();
+			set("service", "Twitch");
+			set("key", "SELFTEST-KEY-TWO");
+			check(shownText(settings, "twitchText").startsWith("YouTube gets 14800 kbps and Twitch gets 6000.") && studio.streamPlan()["twitchWorse"].toBool() && shown("twitchRules"), "Twitch gets a worse picture than the other: its rules are told");
+			keep("both");
+			studio.setAppearance("theme", "dark");
+			set("uploadMbps", 100);
+			studio.selectDestination(studio.destinations().first().toMap()["id"].toString());
+			set("ownBitrate", 5000);
+			check(shownText(settings, "useMore") == "Send 6000 kbps", "and the other is never offered more than Twitch gets");
+			studio.limitStreams(5000);
+			check(shownText(settings, "twitchText").startsWith("Twitch lets you") && !studio.streamPlan()["twitchWorse"].toBool(), "with the same for both it only tells the rule");
+			studio.selectDestination(studio.destinations().last().toMap()["id"].toString());
+			set("test", true);
+			check(!shown("twitchText") && !shown("twitchRules"), "and nothing for a test");
+			studio.removeDestination(studio.destinations().last().toMap()["id"].toString());
+			set("service", "");
+			set("videoBitrate", 6000);
+			set("uploadMbps", 0);
+			set("key", "");
+			settings->close();
+		}
+
 		// Optional end to end run for scripts/verify-stream.py: GetUp.exe --selftest --stream-to rtmp://127.0.0.1:P/live --stream-key K
 		const QStringList args = QCoreApplication::arguments();
 		const int to = args.indexOf("--stream-to"), kk = args.indexOf("--stream-key");
@@ -1837,13 +1933,6 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 	return failed ? 1 : 0;
 }
 
-QString arg(const char *name)
-{
-	const QStringList args = QCoreApplication::arguments();
-	const qsizetype i = args.indexOf(name);
-	return i >= 0 ? args.value(i + 1) : QString();
-}
-
 double privateMb()
 {
 	PROCESS_MEMORY_COUNTERS_EX m{};
@@ -1896,9 +1985,12 @@ int destinationsPhase(StudioController &studio, QQuickWindow *win)
 	for (int i = 0; i < urls.size(); ++i) {
 		if (i > 0)
 			studio.addDestination();
+		if (names.value(i) == "TikTok") // the real one, with its typed address and its own name
+			studio.setStreamSetting("service", "TikTok");
+		else
+			studio.setStreamSetting("name", names.value(i));
 		studio.setStreamSetting("server", urls[i]);
 		studio.setStreamSetting("key", arg("--stream-key"));
-		studio.setStreamSetting("name", names.value(i));
 	}
 	studio.setStreamSetting("retries", 2);
 	auto shotOfPlan = [&](const char *name, QQuickWindow *settings) { // the end of the Stream page
@@ -2303,9 +2395,14 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.setStreamSetting("service", "Twitch");
 		studio.setStreamSetting("name", "Second channel");
 		studio.setStreamSetting("key", "PERSIST-SENTINEL-KEY-888");
+		studio.setStreamSetting("test", true);
 		studio.setStreamSetting("ownBitrate", 4500);
 		studio.setStreamSetting("uploadMbps", 40);
 		studio.enableDestination(studio.destinations().last().toMap()["id"].toString(), false);
+		studio.addDestination();
+		studio.setStreamSetting("service", "TikTok");
+		studio.setStreamSetting("server", "rtmp://127.0.0.1:1935/stage?token=PERSIST-SENTINEL-KEY-999");
+		studio.setStreamSetting("key", "PERSIST-SENTINEL-KEY-999");
 		studio.setAudioVolume("desktop", -12.5);
 		studio.addFilter("audio:mic", "gain_filter", "Boost");
 		studio.setFilterProperty(studio.filters("audio:mic").value(0).toMap()["id"].toString(), "db", "6");
@@ -2340,10 +2437,14 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		check(!QJsonDocument::fromVariant(ss).toJson().contains("PERSIST-SENTINEL"), "the key is still never read back into the UI");
 		const QString whole = getup::storage::Vault(studio.dataFolder() + "/vault").load("server-" + studio.profiles().first().toMap()["id"].toString()).value_or("");
 		const QVariantMap other = studio.destinations().value(1).toMap();
-		check(studio.destinations().size() == 2 && other["name"].toString() == "Second channel" && !other["enabled"].toBool() && studio.destinations().first().toMap()["enabled"].toBool(), "the second destination and its tick are restored");
+		check(studio.destinations().size() == 3 && other["name"].toString() == "Second channel (test)" && !other["enabled"].toBool() && studio.destinations().first().toMap()["enabled"].toBool(), "the second destination and its tick are restored");
 		studio.selectDestination(other["id"].toString());
 		check(studio.streamSettings()["service"].toString() == "Twitch" && studio.revealStreamKey(win) == "PERSIST-SENTINEL-KEY-888", "with its own key");
 		check(studio.streamSettings()["ownBitrate"].toInt() == 4500 && studio.streamSettings()["uploadMbps"].toInt() == 40, "and its own bitrate, and the speed of the connection");
+		studio.selectDestination(studio.destinations().last().toMap()["id"].toString());
+		const QVariantMap tk = studio.streamSettings();
+		check(tk["service"].toString() == "TikTok" && tk["server"].toString() == "rtmp://127.0.0.1:1935/stage" && tk["serverHidden"].toBool() && studio.revealStreamKey(win) == "PERSIST-SENTINEL-KEY-999" && !QJsonDocument::fromVariant(tk).toJson().contains("PERSIST-SENTINEL"),
+		      "TikTok keeps the address that was typed, and its hidden part");
 		studio.concealStreamKey(win);
 		studio.selectDestination(studio.destinations().first().toMap()["id"].toString());
 		check(ss["serverHidden"].toBool() && whole == "rtmp://127.0.0.1:1935/live?token=PERSIST-SENTINEL-KEY-777", "the token of the address is back from the vault");
@@ -2400,9 +2501,9 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		const QString vaultDir = studio.dataFolder() + "/vault";
 		const auto secrets = QDir(vaultDir).entryList(QDir::Files).size();
 		studio.libraryDuplicate("profile", defPro, "Twin");
-		check(secrets == 3 && QDir(vaultDir).entryList(QDir::Files).size() == 6, "a copy of a profile has the keys of all its destinations");
+		check(secrets == 5 && QDir(vaultDir).entryList(QDir::Files).size() == 10, "a copy of a profile has the keys of all its destinations");
 		studio.libraryDelete("profile", byName(studio.profiles(), "Twin"));
-		check(QDir(vaultDir).entryList(QDir::Files).size() == 3, "and deleting it deletes them");
+		check(QDir(vaultDir).entryList(QDir::Files).size() == 5, "and deleting it deletes them");
 		const QString exportProfile = studio.dataFolder() + "/exported-profile.json";
 		studio.libraryExport("profile", defPro, exportProfile);
 		QFile pf(exportProfile);

@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.parse import unquote
 import wave
 from pathlib import Path
 
@@ -218,6 +219,7 @@ def run_server(exe):
             "certificate of another host": go(f"rtmps://localhost:{servers['other'][2]}/live", 20, "--expect-error", "certificate", *ca),
             "expired certificate": go(f"rtmps://localhost:{servers['old'][2]}/live", 20, "--expect-error", "certificate", *ca),
             "wrong key": go(f"rtmp://127.0.0.1:{port}/live", 20, "--expect-error", "stream key", key="getupWRONG77aa"),
+            "wrong key of TikTok": go(f"rtmp://127.0.0.1:{port}/live", 20, "--expect-error", "Needs a new key.", "--service", "TikTok", key="getupWRONG77aa"),
         }
         for name, pr in refusals.items():
             text, _ = pr.communicate(timeout=60)
@@ -226,6 +228,18 @@ def run_server(exe):
             why = re.search(r"the error says why (.*)", text)
             check(f"server: {name} is refused", pr.returncode == 0, why.group(1) if why else text[-300:])
         check("server: nothing was published by the refused streams", all("is publishing" not in s[3].read_text(encoding="utf8") for s in servers.values()))
+
+        # Keys and addresses are not made of letters only: they have to arrive as they were pasted.
+        odd, app = "live_1-2+3/4=5%20%2F~!*'(),;:@$?expire=99&sign=aB%2Bc==&x=[y]{z}", "/a%20b/c+d?t=e%2Bf&g=h/i=="
+        station = Station("odd")
+        pr = go(station.url + app, 5, "--service", "TikTok", key=odd)
+        text, _ = pr.communicate(timeout=60)
+        check("odd key: probe passed, and it is not in its output", pr.returncode == 0 and odd not in text and unquote(odd) not in text, "" if pr.returncode == 0 else text[-600:])
+        arrived = [re.search(b"[\xc2-\xcf]?".join(re.escape(bytes([c])) for c in said.encode()), station.sent) is not None for said in (unquote(odd), station.url + app)]  # RTMP puts a mark every 128 bytes
+        check("odd key: it arrives as OBS sends it, whole and with its %XX decoded, and the address as it was typed", all(arrived), arrived)
+        for p in station.procs:
+            finish(p, 15)
+        check("odd key: with the picture", station.files and station.files[0].exists() and station.files[0].stat().st_size > 50000)
 
         for n, (tag, url, extra) in enumerate([("rtmp", f"rtmp://127.0.0.1:{port}/live", []), ("rtmps", f"rtmps://localhost:{tls}/live", ca)], 1):
             pr = go(url, 11, *extra)
@@ -252,6 +266,7 @@ class Link:
         self.rate = None      # bytes/s towards the server; 0: reads nothing
         self.refuse = False   # hangs up on every call
         self.hold = 0         # seconds until it answers a call
+        self.sent = b""       # the first of what GetUp says
         self.calls, self.socks = [], []
         self.listener = socket.socket()
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)  # so that a slow link is felt at once
@@ -280,6 +295,8 @@ class Link:
     def pump(self, a, b, upload):
         try:
             while data := a.recv(4096):
+                if upload and len(self.sent) < 20000:
+                    self.sent += data
                 b.sendall(data)
                 if upload and self.rate:
                     time.sleep(len(data) / self.rate)

@@ -5,3 +5,7 @@ add_test(NAME redact_sentinels COMMAND getup_redact_test)
 add_executable(getup_geometry_test geometry_test.cpp)
 target_link_libraries(getup_geometry_test PRIVATE getup_domain getup_warnings)
 add_test(NAME geometry_editing COMMAND getup_geometry_test)
+
+add_executable(getup_platforms_test platforms_test.cpp)
+target_link_libraries(getup_platforms_test PRIVATE getup_domain getup_warnings)
+add_test(NAME platform_guides COMMAND getup_platforms_test)

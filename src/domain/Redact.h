@@ -10,7 +10,7 @@ namespace getup {
 std::string redactSecrets(std::string_view text);
 
 // From now on this exact text is removed too: a stream key has no recognizable shape. Under 6 characters it is ignored,
-// because it would garble ordinary words; real keys are far longer.
+// because it would garble ordinary words; real keys are far longer. With %XX in it, the decoded text is removed as well.
 void addKnownSecret(std::string secret);
 
 } // namespace getup

@@ -1,6 +1,7 @@
 // Saved setup of StudioController: profile (settings) and scene collection documents, the stream-key vault, autosave and
 // the clean-exit marker. Documents never contain the key; see storage/Storage.h for the file guarantees.
 #include <QJsonArray>
+#include "Platforms.h"
 #include "StudioController.h"
 
 #include <QCoreApplication>
@@ -87,8 +88,8 @@ QJsonObject StudioController::profileDoc() const
 		stream[k] = QJsonValue::fromVariant(streamSettings_.value(k));
 	QJsonArray destinations;
 	for (const Destination &d : destinations_)
-		destinations.append(QJsonObject{{"id", d.id}, {"name", d.name}, {"enabled", d.enabled}, {"ownBitrate", d.ownKbps}, {"service", d.service},
-						{"server", d.service.isEmpty() ? d.server.section('?', 0, 0) : d.server},
+		destinations.append(QJsonObject{{"id", d.id}, {"name", d.name}, {"enabled", d.enabled}, {"ownBitrate", d.ownKbps}, {"service", d.service}, {"test", d.test},
+						{"server", getup::typedServer(d.service.toStdString()) ? d.server.section('?', 0, 0) : d.server},
 						{"customServer", (d.service.isEmpty() ? d.server : d.customServer).section('?', 0, 0)}});
 	stream["destinations"] = destinations;
 	const QJsonObject video{{"width", videoSettings_["width"].toInt()}, {"height", videoSettings_["height"].toInt()}, {"fps", videoSettings_["fps"].toString()}};
@@ -152,6 +153,15 @@ void StudioController::applyProfile(const QString &id, QStringList &notes)
 			if (!o.value("service").toString().isEmpty()) {
 				if (applyStreamSetting("service", o.value("service").toString()).ok()) { // picks the first server of the preset
 					const QString server = o.value("server").toString();
+					if (d.service == getup::kTikTok) { // its address is typed, and with a "?" it takes the place of the custom one in the vault
+						const auto whole = vault_->load(serverRef(id, own));
+						const bool its = whole && !server.isEmpty() && QString::fromUtf8(*whole).section('?', 0, 0) == server;
+						d.server = its ? QString::fromUtf8(*whole) : server;
+						if (its)
+							d.customServer = o.value("customServer").toString();
+					}
+					if (o.value("test").toBool())
+						(void)applyStreamSetting("test", true); // refused for a service without it
 					for (const QVariant &s : streamServers_)
 						if (s.toMap().value("value").toString() == server)
 							d.server = server;
@@ -459,7 +469,7 @@ void StudioController::storeStreamSecrets()
 	if (!persistReady_ || activeProfile_.isEmpty())
 		return;
 	const Destination &d = destination();
-	const QString server = d.service.isEmpty() ? d.server : d.customServer;
+	const QString server = d.service.isEmpty() || (d.service == getup::kTikTok && d.server.contains('?')) ? d.server : d.customServer;
 	QStringList problems;
 	auto store = [&](const QString &ref, const QString &secret, const QString &what) {
 		QString err;

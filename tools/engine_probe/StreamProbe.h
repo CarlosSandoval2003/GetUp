@@ -14,6 +14,7 @@ struct StreamProbeOptions {
 	int sessions = 1;             // this many streams one after another with the same Streamer; all but the last are short
 	std::string trustCa;          // DER file: RTMPS trusts only this certificate, in this process (the Windows store is not touched)
 	std::string reportPath;       // JSON: state timeline, counters, whether the key leaked into the engine log
+	std::string service;          // as in StreamConfig
 };
 
 // E3 evidence: streams the synthetic pattern + 440 Hz tone through the real AudioMixer and Streamer to an RTMP(S) server for

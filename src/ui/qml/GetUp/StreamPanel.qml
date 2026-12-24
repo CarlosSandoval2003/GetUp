@@ -10,7 +10,8 @@ SettingsPage {
     readonly property var list: studio ? studio.destinations : []
     readonly property bool several: list.length > 1
     readonly property var st: list.find(d => d.selected) || ({ id: "", name: "", state: "idle", outcome: "", error: "" })
-    readonly property var plan: studio ? studio.streamPlan : ({ count: 0, share: 0, fit: "unknown", uploadText: "", crowded: false, encodingText: "", loadText: "", overloaded: false, fitKbps: 0, oneKbps: 0 })
+    readonly property var plan: studio ? studio.streamPlan : ({ count: 0, share: 0, fit: "unknown", uploadText: "", crowded: false, encodingText: "", loadText: "", overloaded: false, fitKbps: 0, oneKbps: 0,
+                                                                adviceText: "", adviceLow: false, moreKbps: 0, twitchText: "", twitchWorse: false })
     function planColor(fine) { return plan.fit === "no" ? Theme.danger : plan.fit === "tight" ? Theme.warning : fine }
     signal encoderAsked()
     property bool confirmRemove: false
@@ -38,6 +39,14 @@ SettingsPage {
         color: Theme.danger
         font.pixelSize: Theme.fontControl
         text: "The last stream failed. " + root.st.error
+    }
+    SettingsPage.Note {
+        objectName: "streamProblem"
+        visible: !root.several && root.st.state === "idle" && root.st.outcome !== "failed" && !!root.st.problem
+        Layout.leftMargin: 0
+        color: Theme.warning
+        font.pixelSize: Theme.fontControl
+        text: "Not ready yet. " + (root.st.problem || "")
     }
     SettingsPage.Group {
         visible: root.several
@@ -112,6 +121,20 @@ SettingsPage {
             }
         }
         SettingsPage.Note { Layout.leftMargin: 0; text: "Go live starts the ticked ones together. Each has its own connection: if one drops, the others go on." }
+        SettingsPage.Note {
+            objectName: "twitchText"
+            visible: text !== ""
+            Layout.leftMargin: 0
+            color: root.plan.twitchWorse ? Theme.warning : Theme.textTertiary
+            text: root.plan.twitchText
+        }
+        GButton {
+            objectName: "twitchRules"
+            visible: root.plan.twitchText !== ""
+            text: "Read the rules of Twitch"
+            Accessible.description: "Opens in your browser"
+            onClicked: Qt.openUrlExternally("https://help.twitch.tv/s/article/simulcasting-guidelines")
+        }
     }
     SettingsPage.Group {
         title: root.several ? root.st.name : "Destination"
@@ -129,19 +152,20 @@ SettingsPage {
                 id: service
                 Layout.fillWidth: true
                 current: root.s.service !== undefined ? root.s.service : ""
-                model: [{ label: "Custom server", value: "" }].concat((root.studio ? root.studio.streamServices : []).map(n => ({ label: n, value: n })))
+                readonly property var first: [{ label: "Twitch", value: "Twitch" }, { label: "YouTube", value: "YouTube - RTMPS" }, { label: "TikTok", value: "TikTok" }, { label: "Custom server", value: "" }]
+                model: first.concat((root.studio ? root.studio.streamServices : []).filter(n => !first.some(f => f.value === n)).map(n => ({ label: n, value: n })))
                 Accessible.name: "Service"
                 onPicked: (v) => root.set("service", v)
             }
         }
         SettingsPage.Field {
-            visible: !root.s.service
+            visible: !!root.s.typedServer
             label: "Server address"
             value: root.s.server !== undefined ? root.s.server : ""
             onCommitted: (v) => root.set("server", v)
         }
         SettingsPage.Entry {
-            visible: !!root.s.service
+            visible: !root.s.typedServer
             label: "Server"
             GCombo {
                 Layout.fillWidth: true
@@ -160,10 +184,15 @@ SettingsPage {
             color: Theme.warning
             text: root.s.warning !== undefined ? root.s.warning : ""
         }
-        RowLayout {
+        GridLayout {
+            id: keyRow
             Layout.fillWidth: true
-            spacing: Theme.space2
+            columnSpacing: Theme.space2
+            rowSpacing: Theme.space2
+            readonly property bool narrow: !!root.s.hasKey && width < 500 // the buttons go under the field
+            columns: 3
             SettingsPage.Field {
+                Layout.columnSpan: keyRow.narrow ? 3 : 1
                 secret: true
                 label: root.s.hasKey ? "New stream key" : "Stream key"
                 value: ""
@@ -172,6 +201,7 @@ SettingsPage {
             GButton {
                 objectName: "showKey"
                 visible: !!root.s.hasKey
+                Layout.leftMargin: keyRow.narrow ? Theme.formLabel + Theme.space3 : 0
                 text: root.shownKey !== "" ? "Hide key" : "Show key"
                 onClicked: if (root.shownKey !== "") root.hideKey(); else root.shownKey = root.studio.revealStreamKey(root.Window.window)
             }
@@ -180,6 +210,7 @@ SettingsPage {
                 text: "Clear key"
                 onClicked: root.set("key", "")
             }
+            Item { visible: keyRow.narrow; Layout.fillWidth: true }
         }
         SettingsPage.Entry {
             visible: root.shownKey !== ""
@@ -206,6 +237,18 @@ SettingsPage {
                 : root.s.hasKey ? "A key is saved with this profile, encrypted for your Windows user. It is never exported. Type another one to replace it."
                                 : "Paste the key from your streaming service. It is saved encrypted for your Windows user."
         }
+        SettingsPage.Check {
+            objectName: "twitchTest"
+            visible: root.s.service === "Twitch"
+            text: "Send a test that Twitch does not show to viewers"
+            checked: !!root.s.test
+            onClicked: { root.set("test", checked); checked = Qt.binding(() => !!root.s.test) }
+        }
+        SettingsPage.Note {
+            visible: !!root.s.test
+            color: Theme.warning
+            text: "Your channel does not go live while this is ticked. Twitch Inspector tells how the test arrives."
+        }
         SettingsPage.Entry {
             visible: root.several || root.s.ownBitrate > 0
             label: "Video bitrate"
@@ -229,6 +272,20 @@ SettingsPage {
             value: root.s.ownBitrate !== undefined ? root.s.ownBitrate : 0
             onCommitted: (v) => root.set("ownBitrate", v)
         }
+        SettingsPage.Note {
+            objectName: "adviceText"
+            visible: text !== ""
+            color: root.plan.adviceLow ? Theme.warning : Theme.textTertiary
+            text: root.plan.adviceText
+        }
+        GButton {
+            objectName: "useMore"
+            visible: root.plan.moreKbps > 0
+            Layout.leftMargin: Theme.formLabel + Theme.space3
+            text: "Send " + root.plan.moreKbps + " kbps"
+            Accessible.description: "It fits in your upload"
+            onClicked: root.set(root.several || root.s.ownBitrate > 0 ? "ownBitrate" : "videoBitrate", root.plan.moreKbps)
+        }
         GButton {
             objectName: "removeDestination"
             visible: root.several
@@ -239,6 +296,37 @@ SettingsPage {
                 if (!root.confirmRemove) return root.confirmRemove = true
                 root.forceActiveFocus()
                 root.studio.removeDestination(root.selectedId)
+            }
+        }
+    }
+    SettingsPage.Group { // not locked while it streams: that is when its page is needed
+        objectName: "platform"
+        visible: !!root.s.service
+        title: "On " + (root.s.serviceName || "")
+        SettingsPage.Note {
+            objectName: "platformText"
+            Layout.leftMargin: 0
+            color: Theme.textSecondary
+            text: root.s.service === "Twitch" ? "Copy your stream key from the Twitch dashboard. Your channel is live as soon as Twitch gets the stream, unless you send a test. GetUp encrypts the connection."
+                : root.s.service === "YouTube - RTMPS" ? "Copy your stream key from the Live Control Room. Choose there who can watch: for adults a stream starts as public. Then start the stream in GetUp, wait for the preview there and press Go live. With Auto-start on, YouTube goes live as soon as it gets the stream. The first time, YouTube can take up to 24 hours to turn live streaming on."
+                : root.s.service === "TikTok" ? "Copy the server address and the stream key from LIVE Center, and set the title and who can watch there. TikTok decides which accounts can stream from other programs. If yours has no address and key there, it does not have that access yet, and GetUp cannot get it for you."
+                : "Copy your stream key from its page. Once GetUp is sending, check there that your channel is live."
+        }
+        RowLayout {
+            spacing: Theme.space2
+            GButton {
+                objectName: "keyPage"
+                visible: !!root.s.keyPage
+                text: root.s.service === "Twitch" ? "Open the Twitch dashboard" : root.s.service === "YouTube - RTMPS" ? "Open the Live Control Room" : root.s.service === "TikTok" ? "Open LIVE Center" : "Open its page"
+                Accessible.description: "Opens in your browser"
+                onClicked: Qt.openUrlExternally(root.s.keyPage)
+            }
+            GButton {
+                objectName: "twitchInspector"
+                visible: !!root.s.test
+                text: "Open Twitch Inspector"
+                Accessible.description: "Opens in your browser"
+                onClicked: Qt.openUrlExternally("https://inspector.twitch.tv/")
             }
         }
     }

@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <shlobj_core.h>
 
+#include "Platforms.h"
 #include "PreviewHost.h"
 #include "SourceCatalog.h"
 
@@ -788,7 +789,7 @@ void StudioController::pollStream()
 	const QStringList called = destinationNames();
 	const bool several = destinations_.size() > 1;
 	QStringList active, on, off, say;
-	bool connecting = false, failed = false;
+	bool connecting = false, failed = false, onlyTest = true;
 	int first = -1;
 	for (size_t n = 0; n < destinations_.size(); ++n) {
 		Destination &d = destinations_[n];
@@ -814,7 +815,7 @@ void StudioController::pollStream()
 		// "Sending", not "live": GetUp knows that the server takes the stream, not that the channel is public.
 		d.status["text"] = i.cancelling ? QString("Cancelling the connection, up to 30 s")
 				 : i.state == StreamState::Connecting ? QString("Connecting")
-				 : i.state == StreamState::Live ? "SENDING " + clock
+				 : i.state == StreamState::Live ? (d.test && !several ? "SENDING A TEST " : "SENDING ") + clock // with several, the name says it
 				 : i.state == StreamState::Reconnecting ? QString("Reconnecting, try %1 of %2").arg(i.attempt).arg(streamSettings_["retries"].toInt())
 				 : i.state == StreamState::Stopping ? "Ending " + clock
 				 : d.status["outcome"] == "failed" ? "Failed. " + error
@@ -827,7 +828,7 @@ void StudioController::pollStream()
 		if (starting_.contains(d.id)) {
 			connecting |= i.state == StreamState::Connecting;
 			if (sending)
-				on << name;
+				on << name, onlyTest &= d.test;
 			else if (idle && !error.isEmpty())
 				off << why;
 		} else if (idle && was != "idle") {
@@ -848,7 +849,9 @@ void StudioController::pollStream()
 		starting_.clear();
 		if (!on.isEmpty() && (streamPlan_["fit"] == "tight" || streamPlan_["fit"] == "no"))
 			say << streamPlan_["uploadText"].toString();
-		if (!on.isEmpty())
+		if (!on.isEmpty() && onlyTest)
+			say.prepend("GetUp is sending a test to Twitch, which does not show it to viewers. Twitch Inspector tells how it arrives.");
+		else if (!on.isEmpty())
 			say.prepend("GetUp is sending to " + english.createSeparatedList(on) + (on.size() == 1 ? ". Check on its page that your channel is live." : ". Check on their pages that your channels are live."));
 		say << off;
 	}
@@ -866,9 +869,11 @@ QStringList StudioController::destinationNames() const
 {
 	QStringList names;
 	for (const Destination &d : destinations_) {
-		QString base = !d.name.isEmpty() ? d.name : !d.service.isEmpty() ? d.service : QString::fromStdString(streamServerHost(d.server.toStdString()));
+		QString base = !d.name.isEmpty() ? d.name : !d.service.isEmpty() ? QString::fromStdString(getup::serviceName(d.service.toStdString())) : QString::fromStdString(streamServerHost(d.server.toStdString()));
 		if (base.isEmpty())
 			base = "New destination";
+		if (d.test)
+			base += " (test)";
 		QString name = base;
 		for (int n = 2; names.contains(name); ++n)
 			name = base + " " + QString::number(n);
@@ -884,7 +889,7 @@ void StudioController::publishDestinations()
 	for (size_t n = 0; n < destinations_.size(); ++n) {
 		const Destination &d = destinations_[n];
 		QVariantMap m = d.status;
-		m.insert({{"id", d.id}, {"name", names[int(n)]}, {"enabled", d.enabled}, {"selected", n == selectedDestination_}, {"problem", d.problem}});
+		m.insert({{"id", d.id}, {"name", names[int(n)]}, {"enabled", d.enabled}, {"selected", n == selectedDestination_}, {"problem", d.problem}, {"test", d.test}});
 		destinationList_.append(m);
 	}
 }
@@ -969,6 +974,53 @@ void StudioController::publishStreamPlan()
 		       {"recordName", recorded ? names[int(recorded - destinations_.data())] : QString()}, {"recordKbps", recorded ? recorded->profile.videoKbps : 0},
 		       {"recordAudioKbps", recorded ? recorded->profile.audioKbps : 0},
 		       {"loadText", ""}, {"skipped", 0}, {"overloaded", false}};
+
+	// What the platform of the selected one asks for, and what the rules of Twitch ask for when others get the stream too.
+	const Destination &me = destination(), *twitch = nullptr, *best = nullptr;
+	for (const Destination *d : going) {
+		if (d->service == getup::kTwitch && !d->test)
+			twitch = !twitch || d->profile.videoKbps < twitch->profile.videoKbps ? d : twitch;
+		else if (!d->test && (!best || d->profile.videoKbps > best->profile.videoKbps))
+			best = d;
+	}
+	const bool worse = twitch && best && best->profile.videoKbps > twitch->profile.videoKbps;
+	streamPlan_["twitchWorse"] = worse;
+	streamPlan_["twitchText"] = !twitch || !best ? QString()
+				  : worse ? QString("%1 gets %2 kbps and %3 gets %4. The rules of Twitch ask you not to give its viewers a worse picture than others.").arg(names[int(best - destinations_.data())]).arg(best->profile.videoKbps).arg(names[int(twitch - destinations_.data())]).arg(twitch->profile.videoKbps)
+					  : QString("Twitch lets you stream to other places too, if its viewers do not get a worse picture and you do not send them there. An exclusivity agreement with Twitch can forbid it.");
+	const int width = videoSettings_["width"].toInt(), height = videoSettings_["height"].toInt();
+	const getup::BitrateAdvice guide = getup::bitrateAdvice(me.service.toStdString(), me.profile.h264, width, height, videoSettings_["fps"].toDouble());
+	QString advice;
+	int more = 0;
+	if (guide.bestKbps) {
+		const QString name = QString::fromStdString(getup::serviceName(me.service.toStdString())), picture = QString::fromStdString(guide.picture);
+		advice = guide.tooBig ? QString("The guide of %1 ends at %2, with %3 kbps, and your picture is larger. Choose a smaller one in Settings, Video.").arg(name, picture).arg(guide.bestKbps)
+		       : guide.leastKbps ? QString("%1 asks for at least %2 kbps for %3 and recommends %4.").arg(name).arg(guide.leastKbps).arg(picture).arg(guide.bestKbps)
+					 : QString("%1 recommends %2 kbps for %3.").arg(name).arg(guide.bestKbps).arg(picture);
+		if (me.profile.videoKbps)
+			advice += QString(" You send %1.").arg(me.profile.videoKbps);
+		if (guide.mostAudioKbps && me.profile.audioKbps > guide.mostAudioKbps)
+			advice += QString(" It takes at most %1 kbps of sound and you send %2: lower it in Settings, Output, Audio.").arg(guide.mostAudioKbps).arg(me.profile.audioKbps);
+		// A better one is offered only where it fits next to the others, and never above what Twitch gets at the same time.
+		double room = upload * 1000 * kUploadShare - me.profile.audioKbps;
+		int most = guide.bestKbps;
+		for (const Destination &d : destinations_) {
+			if (&d == &me || !d.enabled)
+				continue;
+			room -= d.profile.videoKbps + d.profile.audioKbps;
+			if (d.service == getup::kTwitch && !d.test)
+				most = std::min(most, d.profile.videoKbps);
+		}
+		more = std::min(most, int(room) / 100 * 100);
+		if (!idle || !upload || !me.profile.videoKbps || more <= me.profile.videoKbps)
+			more = 0;
+	} else if (me.service == getup::kTikTok) {
+		advice = QString("TikTok does not publish figures: use the ones that LIVE Center shows you. Every destination gets the picture of your scenes, now %1x%2%3.").arg(width).arg(height)
+				 .arg(width > height ? ", which is horizontal. A vertical one, like 1080x1920, is chosen in Settings, Video, and is for all of them" : "");
+	}
+	streamPlan_["adviceText"] = advice;
+	streamPlan_["adviceLow"] = guide.tooBig || (guide.mostAudioKbps && me.profile.audioKbps > guide.mostAudioKbps) || (me.profile.videoKbps && me.profile.videoKbps < guide.leastKbps);
+	streamPlan_["moreKbps"] = more;
 	if (idle)
 		return;
 	const ObsRuntime::Load l = runtime_->load();
@@ -978,33 +1030,38 @@ void StudioController::publishStreamPlan()
 	streamPlan_["loadText"] = QString("Sending %1 Mbps now. Drawing a frame takes %2 of the %3 ms there are. ").arg(mbps(now / 1000), mbps(l.frameMs), mbps(l.budgetMs)) +
 				  (late + skipped == 0 ? QString("No frame was skipped.")
 							: QString("Of %1 frames, %2 were skipped because the encoder did not keep up and %3 because the graphics card did not.").arg(frames).arg(skipped).arg(late));
-	QString advice;
+	QString cure;
 	if (skipped > frames / 100) {
 		const bool ownFile = recSettings_["quality"] == "own" && (recording_.value("state", "idle") != "idle" || replay_.value("state", "idle") != "idle");
-		advice = QString(" The picture stutters. After the stream, choose the encoder of a graphics card, one bitrate for all%1 or a smaller picture.").arg(ownFile ? ", the quality of the stream for the recording" : "");
+		cure = QString(" The picture stutters. After the stream, choose the encoder of a graphics card, one bitrate for all%1 or a smaller picture.").arg(ownFile ? ", the quality of the stream for the recording" : "");
 	} else if (late > frames / 100) {
-		advice = QString(" The picture stutters.%1 A smaller picture or fewer frames per second help too.").arg(appearance_["preview"].toBool() ? " Turn the preview off to give the graphics card less to draw." : "");
+		cure = QString(" The picture stutters.%1 A smaller picture or fewer frames per second help too.").arg(appearance_["preview"].toBool() ? " Turn the preview off to give the graphics card less to draw." : "");
 	}
-	streamPlan_["loadText"] = streamPlan_["loadText"].toString() + advice;
+	streamPlan_["loadText"] = streamPlan_["loadText"].toString() + cure;
 }
 
 // A key is never copied into streamSettings_: QML only learns whether one is set.
 void StudioController::publishStreamSettings()
 {
 	const Destination &d = destination();
+	std::string keyPage;
 	streamServers_.clear();
 	if (!d.service.isEmpty())
-		for (const ServerOption &o : listStreamServers(d.service.toStdString()))
+		for (const ServerOption &o : listStreamServers(d.service.toStdString(), &keyPage))
 			streamServers_.append(QVariantMap{{"label", QString::fromStdString(o.label)}, {"value", QString::fromStdString(o.url)}});
-	const bool custom = d.service.isEmpty();
+	const bool custom = getup::typedServer(d.service.toStdString());
 	streamSettings_["name"] = d.name;
 	streamSettings_["service"] = d.service;
+	streamSettings_["serviceName"] = QString::fromStdString(getup::serviceName(d.service.toStdString()));
+	streamSettings_["typedServer"] = custom;
+	streamSettings_["keyPage"] = QString::fromStdString(keyPage);
+	streamSettings_["test"] = d.test;
 	streamSettings_["server"] = custom ? d.server.section('?', 0, 0) : d.server;
 	streamSettings_["serverHidden"] = custom && d.server.contains('?');
-	streamSettings_["destination"] = custom ? QString::fromStdString(streamServerHost(d.server.toStdString())) : d.service;
+	streamSettings_["destination"] = d.service.isEmpty() ? QString::fromStdString(streamServerHost(d.server.toStdString())) : d.service;
 	streamSettings_["hasKey"] = !d.key.isEmpty();
 	streamSettings_["ownBitrate"] = d.ownKbps;
-	streamSettings_["warning"] = custom ? QString::fromStdString(streamServerWarning(d.server.toStdString())) : QString();
+	streamSettings_["warning"] = QString::fromStdString(streamServerWarning(streamTarget(streamConfig(d)).server));
 	if (destinations_.size() == 1)
 		destinations_.front().enabled = true; // its tick is not on the screen
 	QStringList notes;
@@ -1056,6 +1113,7 @@ StreamConfig StudioController::streamConfig(const Destination &d, int mostKbps) 
 	c.audioBitrateKbps = streamSettings_["audioBitrate"].toInt();
 	c.delaySec = streamSettings_["delay"].toInt();
 	c.reconnectRetries = streamSettings_["retries"].toInt();
+	c.bandwidthTest = d.test;
 	return c;
 }
 
@@ -1278,6 +1336,10 @@ void StudioController::setVideoSetting(const QString &key, const QVariant &value
 		return report(s);
 	report({});
 	refresh(); // preview, item sizes and the saved collection follow the new canvas
+	if (!destinations_.empty())
+		publishStreamSettings(); // the bitrate that a platform recommends depends on it
+	emit streamSettingsChanged();
+	emit streamChanged();
 	emit videoChanged();
 	markDirty();
 }
@@ -1315,9 +1377,14 @@ Status StudioController::applyStreamSetting(const QString &key, const QVariant &
 		if (d.service.isEmpty())
 			d.customServer = d.server; // the custom address is kept while a preset is chosen
 		d.service = v;
+		d.test = false;
 		d.server.clear();
 		publishStreamSettings(); // fills streamServers_ for the new preset
 		d.server = v.isEmpty() ? d.customServer : (streamServers_.isEmpty() ? QString() : streamServers_.first().toMap().value("value").toString());
+	} else if (key == "test") {
+		if (value.toBool() && d.service != getup::kTwitch)
+			return bad("config_invalid", "Only Twitch has a test that nobody sees.");
+		d.test = value.toBool();
 	} else if (key == "server") {
 		const QString v = value.toString().trimmed();
 		static const QRegularExpression signIn("^[^/]*//[^/?#]*@");
@@ -1376,7 +1443,7 @@ void StudioController::setStreamSetting(const QString &key, const QVariant &valu
 {
 	if (destinations_.empty())
 		return;
-	static const QStringList own{"name", "service", "server", "key", "ownBitrate"};
+	static const QStringList own{"name", "service", "server", "key", "ownBitrate", "test"};
 	if (key != "uploadMbps" && (own.contains(key) ? destination().streamer->active() : streaming_["state"] != "idle"))
 		return report(Status{Error{"streaming_active", "Stop the stream before changing its settings.", {}}});
 	const Status s = applyStreamSetting(key, value);

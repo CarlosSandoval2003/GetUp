@@ -898,7 +898,39 @@ int main()
 			if (o.url.rfind("rtmp://", 0) != 0 && o.url.rfind("rtmps://", 0) != 0 && o.url != "auto") // "auto" = the module picks the ingest
 				urlsOk = false, odd = o.url;
 		CHECK(urlsOk, "Twitch has %zu ingest servers, all rtmp(s); odd: %s", twitch.size(), odd.c_str());
-		CHECK(listStreamServers("No such service").empty(), "unknown preset has no servers");
+		std::string page = "x";
+		CHECK(listStreamServers("No such service", &page).empty() && page.empty(), "unknown preset has no servers");
+		(void)listStreamServers("Twitch", &page);
+		CHECK(page == "https://dashboard.twitch.tv/settings/stream", "the page with the key of Twitch: %s", page.c_str());
+		(void)listStreamServers("YouTube - RTMPS", &page);
+		CHECK(page.rfind("https://www.youtube.com/", 0) == 0, "and of YouTube: %s", page.c_str());
+		CHECK(std::count(services.begin(), services.end(), "TikTok") == 1 && listStreamServers("TikTok", &page).empty() && page.rfind("https://livecenter.tiktok.com/", 0) == 0, "TikTok is offered once, without servers: %s", page.c_str());
+
+		{ // P06-01: Twitch always gets the stream encrypted, and the test mark goes after the key. libobs is asked what it will really use
+			StreamConfig sent;
+			sent.service = "Twitch";
+			sent.key = "live_1_abc";
+			int secure = 0;
+			for (const ServerOption &o : twitch) {
+				sent.server = o.url;
+				const StreamTarget to = streamTarget(sent);
+				DataRef s(obs_data_create());
+				obs_data_set_string(s.get(), "service", "Twitch");
+				obs_data_set_string(s.get(), "server", to.server.c_str());
+				obs_data_set_string(s.get(), "key", to.key.c_str());
+				ServiceRef service(obs_service_create_private("rtmp_common", "target test", s.get()));
+				const std::string url = obs_service_get_connect_info(service.get(), OBS_SERVICE_CONNECT_INFO_SERVER_URL), key = obs_service_get_connect_info(service.get(), OBS_SERVICE_CONNECT_INFO_STREAM_ID);
+				secure += url.rfind("rtmps://", 0) == 0 && url.find(".live-video.net/app") != std::string::npos && key == "live_1_abc" && (o.url == "auto" || url.substr(8) == o.url.substr(o.url.find("://") + 3));
+			}
+			CHECK(secure == int(twitch.size()), "%d of %zu servers of Twitch are used encrypted, at the same address", secure, twitch.size());
+			sent.bandwidthTest = true;
+			CHECK(streamTarget(sent).key == "live_1_abc?bandwidthtest=true", "a test is marked after the key");
+			sent.key = "live_1_abc?x=1";
+			CHECK(streamTarget(sent).key == "live_1_abc?x=1&bandwidthtest=true", "also when the key has a part of its own");
+			sent.service = "TikTok";
+			sent.server = "rtmp://127.0.0.1/live?a=b";
+			CHECK(streamTarget(sent).server == sent.server && streamTarget(sent).key == sent.key, "nobody else gets the mark, nor another address than the typed one");
+		}
 		CHECK(streamServerHost("rtmps://user:pw@live.example.com:443/app/xyz?token=1") == "live.example.com:443", "host drops credentials, path and query");
 		CHECK(streamServerWarning("rtmp://live.example.com/app").size() > 20, "plaintext RTMP to a remote host is flagged");
 		CHECK(streamServerWarning("rtmp://127.0.0.1:1935/live").empty() && streamServerWarning("rtmp://localhost/live").empty() &&
@@ -923,6 +955,12 @@ int main()
 		CHECK(st.start(bad).error.code == "server_invalid", "preset with a server it does not offer refused");
 		bad.server = "auto"; bad.key.clear();
 		CHECK(st.start(bad).error.code == "key_missing", "preset without key refused");
+		bad = c; bad.service = "TikTok"; bad.server.clear();
+		CHECK(st.start(bad).error.message.rfind("Needs RTMP access.", 0) == 0, "TikTok without an address says that the account needs access");
+		bad.server = c.server; bad.key.clear();
+		CHECK(st.start(bad).error.code == "key_missing", "TikTok without a key refused");
+		bad.server = "http://example.com/live"; bad.key = c.key;
+		CHECK(st.start(bad).error.code == "server_invalid", "the address that is typed for TikTok is checked too");
 		bad = c; bad.key = "a\nb";
 		CHECK(st.start(bad).error.code == "key_invalid", "control character in the key refused");
 		bad = c; bad.videoBitrateKbps = 5;
@@ -1012,6 +1050,10 @@ int main()
 		StreamInfo gone = st.info();
 		CHECK(!gone.lastError.empty() && gone.stopCode == OBS_OUTPUT_CONNECT_FAILED && gone.lastError.find("SECRETKEY") == std::string::npos,
 		      "failure is reported without the key: code %d '%s'", gone.stopCode, gone.lastError.c_str());
+		StreamConfig tk = c;
+		tk.service = "TikTok";
+		CHECK_OK(st.start(tk));
+		CHECK(waitUntil([&] { return st.info().state == StreamState::Idle; }, 15000) && st.info().lastError.rfind("Could not connect to TikTok. Check the address", 0) == 0, "a platform that cannot be reached is called by its name: '%s'", st.info().lastError.c_str());
 
 		// A listener that accepts the TCP connection and never answers the RTMP handshake: Stop must cancel the attempt.
 		WSADATA wsa;
