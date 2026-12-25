@@ -78,6 +78,8 @@ Item {
         height: root.labelWidth > 0 ? Theme.controlHeight : implicitHeight
         horizontalAlignment: root.labelWidth > 0 ? Text.AlignRight : Text.AlignLeft
         verticalAlignment: Text.AlignVCenter
+        Accessible.ignored: !root.secret // the field says it
+        Accessible.name: text
     }
     TextField {
         id: field
@@ -101,26 +103,26 @@ Item {
         onTextEdited: root.error = ""
         // A long entry (a folder path) shows its start when idle, not wherever the caret was left.
         onTextChanged: if (!activeFocus) cursorPosition = 0
-        onActiveFocusChanged: if (!activeFocus) cursorPosition = 0
+        onActiveFocusChanged: {
+            if (!activeFocus) cursorPosition = 0
+            else if (root.secret) Accessible.announce(root.spokenName) // see Component.onCompleted
+        }
         Keys.onUpPressed: (e) => { if (root.numeric) root.step(1, e.modifiers & Qt.ShiftModifier); else e.accepted = false }
         Keys.onDownPressed: (e) => { if (root.numeric) root.step(-1, e.modifiers & Qt.ShiftModifier); else e.accepted = false }
         Keys.onEscapePressed: { root.revert(); field.focus = false; root.finished() }
         Accessible.role: Accessible.EditableText
         Accessible.name: root.spokenName
+        Component.onCompleted: if (root.secret) Accessible.labelledBy = caption // Qt gives Windows no name for a password field, only who labels it; null would crash
         Accessible.description: root.error
     }
-    Text {
+    GAlert {
         id: problem
         visible: root.error !== ""
         anchors.top: field.bottom
         anchors.topMargin: Theme.space1
         x: field.x
         width: field.width
-        wrapMode: Text.WordWrap
         text: root.error
         color: Theme.danger
-        font.pixelSize: Theme.fontCaption
-        Accessible.role: Accessible.AlertMessage
-        Accessible.name: text
     }
 }

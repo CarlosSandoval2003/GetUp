@@ -128,6 +128,7 @@ bool StudioController::start()
 	for (auto it = look.begin(); it != look.end(); ++it)
 		applyAppearance(it.key(), it.value().toVariant());
 	readSystemAppearance();
+	emit appearanceChanged(); // the interface is already there, and the line above only tells what is different in Windows
 	QObject::connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this] {
 		readSystemAppearance();
 		if (hotkeysBlocked_ && qGuiApp->applicationState() == Qt::ApplicationActive)

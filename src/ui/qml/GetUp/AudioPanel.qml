@@ -11,7 +11,7 @@ Flickable {
     contentWidth: width
     contentHeight: col.implicitHeight
     boundsBehavior: Flickable.StopAtBounds
-    ScrollBar.vertical: ScrollBar {}
+    ScrollBar.vertical: ScrollBar { Accessible.ignored: true }
 
     ColumnLayout {
         id: col
@@ -23,18 +23,14 @@ Flickable {
             GButton { text: "One mix"; Accessible.description: "Every input on track 1; record track 1"; onClicked: root.studio.applyTrackPreset("mix") }
             GButton { text: "Mix + separate"; Accessible.description: "Track 1 has the mix; desktop, microphone and program also get tracks 2, 3 and 4"; onClicked: root.studio.applyTrackPreset("isolated") }
         }
-        Text { // duplicate guidance: the chosen program is also part of the desktop loopback
+        GAlert { // duplicate guidance: the chosen program is also part of the desktop loopback
             readonly property var d: root.studio ? root.studio.audio.desktop : undefined
             readonly property var a: root.studio ? root.studio.audio.app : undefined
             function heard(s) { return s !== undefined && s.state !== "off" && !s.muted && s.volumeDb > -60 && s.monitor !== "only" }
             visible: heard(d) && heard(a) && (d.tracks & a.tracks) !== 0
             Layout.fillWidth: true
-            wrapMode: Text.WordWrap
             color: Theme.warning
-            font.pixelSize: Theme.fontCaption
             text: "App Audio and Desktop Audio share a track, so that program is recorded twice. Mute one, or give them different tracks."
-            Accessible.role: Accessible.AlertMessage
-            Accessible.name: text
         }
         Repeater {
             model: root.studio ? root.studio.audioKeys : []
@@ -50,6 +46,7 @@ Flickable {
                     GField {
                         Layout.fillWidth: true
                         label: "Balance (-100 left, 100 right)"
+                        spokenName: block.info.label + ": " + label
                         numeric: true; from: -100; to: 100; stepSize: 5
                         value: block.info.balance || 0
                         onCommitted: (v) => root.studio.setAudioBalance(block.modelData, v)
@@ -57,6 +54,7 @@ Flickable {
                     GField {
                         Layout.preferredWidth: 90 * Theme.textScale
                         label: "Delay"; unit: "ms"
+                        spokenName: block.info.label + ": Delay (ms)"
                         numeric: true; from: -950; to: 20000; stepSize: 10
                         value: block.info.syncMs || 0
                         onCommitted: (v) => root.studio.setAudioSync(block.modelData, v)
@@ -65,7 +63,7 @@ Flickable {
                 Text { text: "Monitoring"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption }
                 GCombo {
                     Layout.fillWidth: true
-                    Accessible.name: block.info.label + " monitoring"
+                    spokenName: block.info.label + " monitoring"
                     model: [{ label: "Off", value: "off" }, { label: "Monitor only (not recorded)", value: "only" }, { label: "Monitor and record", value: "both" }]
                     current: block.info.monitor || "off"
                     onPicked: (v) => root.studio.setAudioMonitor(block.modelData, v)

@@ -66,7 +66,7 @@ ColumnLayout {
                 enabled: row.modelData.enabled
                 current: row.modelData.value
                 model: row.modelData.choices.filter(c => !c.placeholder || c.value === row.modelData.value)
-                Accessible.name: row.modelData.label
+                spokenName: row.modelData.label
                 onPicked: (v) => root.edited(row.modelData.name, v)
             }
             Text {
@@ -163,7 +163,7 @@ ColumnLayout {
                     enabled: row.modelData.enabled
                     current: fontRow.face
                     model: fontRow.families
-                    Accessible.name: row.modelData.label + " family"
+                    spokenName: row.modelData.label + " family"
                     onPicked: (v) => fontRow.send(v, fontRow.size, fontRow.flags)
                 }
                 RowLayout {

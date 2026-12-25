@@ -154,7 +154,7 @@ SettingsPage {
                 current: root.s.service !== undefined ? root.s.service : ""
                 readonly property var first: [{ label: "Twitch", value: "Twitch" }, { label: "YouTube", value: "YouTube - RTMPS" }, { label: "TikTok", value: "TikTok" }, { label: "Custom server", value: "" }]
                 model: first.concat((root.studio ? root.studio.streamServices : []).filter(n => !first.some(f => f.value === n)).map(n => ({ label: n, value: n })))
-                Accessible.name: "Service"
+                spokenName: "Service"
                 onPicked: (v) => root.set("service", v)
             }
         }
@@ -171,7 +171,7 @@ SettingsPage {
                 Layout.fillWidth: true
                 current: root.s.server !== undefined ? root.s.server : ""
                 model: root.studio ? root.studio.streamServers : []
-                Accessible.name: "Server"
+                spokenName: "Server"
                 onPicked: (v) => root.set("server", v)
             }
         }
@@ -257,7 +257,7 @@ SettingsPage {
                 Layout.fillWidth: true
                 current: root.s.ownBitrate > 0 ? "own" : "all"
                 model: [{ label: "The one of all, " + root.s.videoBitrate + " kbps", value: "all" }, { label: "Its own", value: "own" }]
-                Accessible.name: "Video bitrate of " + root.st.name
+                spokenName: "Video bitrate of " + root.st.name
                 onPicked: (v) => root.set("ownBitrate", v === "own" ? root.s.videoBitrate : 0)
             }
         }

@@ -154,7 +154,7 @@ Window {
                     GCombo {
                         objectName: "setupDisplay"
                         Layout.fillWidth: true
-                        Accessible.name: "Screen"
+                        spokenName: "Screen"
                         model: [{ label: "None", value: "" }].concat(root.displays)
                         current: root.display
                         onPicked: (v) => root.display = v
@@ -165,7 +165,7 @@ Window {
                     label: "Camera"
                     GCombo {
                         Layout.fillWidth: true
-                        Accessible.name: "Camera"
+                        spokenName: "Camera"
                         model: [{ label: "None", value: "" }].concat(root.webcams)
                         current: root.webcam
                         onPicked: (v) => root.webcam = v
@@ -201,7 +201,7 @@ Window {
                             label: input.name
                             GCombo {
                                 Layout.fillWidth: true
-                                Accessible.name: input.name
+                                spokenName: input.name
                                 model: [{ label: "Off", value: "" }].concat(root.studio && root.step === 2 ? root.studio.audioDevices(input.modelData) : [])
                                 current: input.info.deviceId
                                 onPicked: (v) => root.studio.setAudioDevice(input.modelData, v)
@@ -232,7 +232,7 @@ Window {
                     GCombo {
                         objectName: "setupQuality"
                         Layout.fillWidth: true
-                        Accessible.name: "Quality"
+                        spokenName: "Quality"
                         model: root.qualities
                         current: root.quality
                         onPicked: (v) => { root.studio.setVideoSetting("size", v.split("@")[0]); root.studio.setVideoSetting("fps", v.split("@")[1]) }
@@ -244,7 +244,7 @@ Window {
                     GCombo {
                         objectName: "setupEncoder"
                         Layout.fillWidth: true
-                        Accessible.name: "Video encoder"
+                        spokenName: "Video encoder"
                         // H.264 only: every platform takes it. Settings has the rest.
                         model: (root.studio ? root.studio.videoEncoders : []).filter(e => e.codec === "h264" || e.id === root.rec.videoEncoder).map(e => ({ label: e.label, value: e.id }))
                         current: root.rec.videoEncoder || ""
@@ -257,7 +257,7 @@ Window {
                     GCombo {
                         objectName: "setupAdapter"
                         Layout.fillWidth: true
-                        Accessible.name: "Graphics adapter"
+                        spokenName: "Graphics adapter"
                         model: root.gpu.choices
                         current: root.gpu.saved
                         onPicked: (v) => root.studio.setGpuAdapter(v)

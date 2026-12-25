@@ -29,7 +29,7 @@ ColumnLayout {
         clip: true
         spacing: Theme.space1
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: ScrollBar { Accessible.ignored: true }
         model: root.clips.length
         delegate: Rectangle {
             id: row

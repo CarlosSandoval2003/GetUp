@@ -126,6 +126,11 @@ Window {
 
     component Status: Text { // one entry of the status line. mark: a dot or a glyph, so that colour is not the only sign
         property string mark: ""
+        property string said: "" // for a screen reader, when it changes: by itself, or by a global shortcut
+        property bool started: false // what is so when GetUp opens is not news
+        Component.onCompleted: Qt.callLater(() => started = true)
+        onSaidChanged: say(said)
+        function say(what) { if (started && what !== "") Accessible.announce(what) }
         height: win.actionHeight
         leftPadding: mark === "" ? 0 : mark === "dot" ? 14 : 20
         verticalAlignment: Text.AlignVCenter
@@ -156,15 +161,7 @@ Window {
             anchors.fill: parent
             anchors.margins: Theme.space2
             spacing: Theme.space2
-            Text {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                color: Theme.textPrimary
-                font.pixelSize: Theme.fontCaption
-                text: banner.text
-                Accessible.role: Accessible.AlertMessage
-                Accessible.name: text
-            }
+            GAlert { Layout.fillWidth: true; color: Theme.textPrimary; text: banner.text }
             GButton { text: banner.action; onClicked: banner.acted() }
         }
     }
@@ -330,7 +327,7 @@ Window {
                     GCombo {
                         Layout.fillWidth: true
                         enabled: win.studio && win.studio.collections.length > 0
-                        Accessible.name: "Scene collection"
+                        spokenName: "Scene collection"
                         model: win.studio ? win.studio.collections.map(c => ({ label: c.name, value: c.id })) : []
                         current: { if (win.studio) for (const c of win.studio.collections) if (c.active) return c.id; return "" }
                         onPicked: (v) => win.studio.librarySwitch("collection", v)
@@ -569,6 +566,7 @@ Window {
                     PreviewHost {
                         id: preview
                         objectName: "previewHost"
+                        title: "Picture of the preview"
                         bars: Theme.previewBars
                         // The native child window paints above QML, so it must be hidden for the texts below to show.
                         visible: win.studio !== null && win.studio.engineReady && !previewFrame.empty && win.previewOn
@@ -677,6 +675,7 @@ Window {
                         clip: true
                         PreviewHost {
                             objectName: "programHost"
+                            title: "Picture of the program"
                             bars: Theme.previewBars
                             visible: win.studio !== null && win.studio.engineReady && win.studio.studioMode && win.previewOn
                             anchors.fill: parent
@@ -712,7 +711,7 @@ Window {
                 }
                 GCombo {
                     width: 170 * Theme.textScale
-                    Accessible.name: "Transition"
+                    spokenName: "Transition"
                     enabled: win.studio !== null && win.studio.engineReady
                     model: win.studio ? win.studio.transitionTypes.map(t => ({ label: t.name, value: t.id })) : []
                     current: win.studio ? win.studio.transition.type : ""
@@ -797,7 +796,7 @@ Window {
                 contentHeight: mixer.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ScrollBar { Accessible.ignored: true }
                 AudioMixer {
                     id: mixer
                     width: mixerScroll.width
@@ -830,16 +829,15 @@ Window {
                         onClicked: win.studio.redo()
                     }
                 }
-                Text {
+                GAlert {
+                    visible: text !== ""
                     width: Math.min(implicitWidth, parent.width)
                     height: win.actionHeight
                     verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.NoWrap
                     elide: Text.ElideRight
                     color: Theme.warning
-                    font.pixelSize: Theme.fontCaption
                     text: win.studio ? win.studio.message : ""
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: text
                 }
                 Status {
                     // Whether GetUp hears the microphone: always here, because the mixer can be scrolled away.
@@ -853,6 +851,7 @@ Window {
                     color: !visible || mic.state === "off" ? Theme.textSecondary : on && !deaf && !leftOut ? Theme.textPrimary : Theme.warning
                     text: !visible ? "" : mic.state === "off" ? "Mic off" : mic.state === "missing" ? "Mic not found" : mic.muted ? "Mic muted"
                         : deaf ? "Mic on, no sound arrives" : leftOut ? "Mic on, not in the recording" : "Mic on"
+                    said: text
                 }
                 Status {
                     // Status of the output: always visible, because a recording must never run unnoticed.
@@ -861,6 +860,7 @@ Window {
                     visible: rec.state !== "idle"
                     mark: rec.state === "recording" ? "dot" : ""
                     color: rec.state === "recording" ? Theme.danger : rec.state === "paused" ? Theme.warning : Theme.textSecondary
+                    said: ({ recording: "Recording", paused: "Recording paused", idle: "Recording stopped" })[rec.state] || ""
                     text: (rec.state === "recording" ? "REC " : rec.state === "paused" ? "PAUSED " : rec.state === "starting" ? "Starting " : "Finishing ") +
                           win.clock(rec.seconds) + "  " + (rec.bytes / 1048576).toFixed(1) + " MB" +
                           (rec.dropped > 0 ? "  dropped " + rec.dropped : "") +
@@ -870,6 +870,7 @@ Window {
                     readonly property var rb: win.studio ? win.studio.replay : ({ state: "idle" })
                     readonly property int full: win.studio ? win.studio.recordingSettings.replaySeconds : 0
                     visible: rb.state !== "idle"
+                    said: rb.state === "idle" ? "Replay off" : rb.state !== "buffering" ? "" : rb.saved > 0 ? "Replay saved, " + rb.saved + " in all" : "Replay on"
                     text: (rb.state === "buffering" ? (rb.buffered < full ? "REPLAY " + Math.floor(rb.buffered) + " of " : "REPLAY ready, ") + full + " s"
                                                     : rb.state === "starting" ? "Replay starting" : "Replay ending") +
                           (rb.saving ? "  saving\u2026" : rb.saved > 0 ? "  saved " + rb.saved + ", last " + Math.round(rb.lastSeconds) + " s" : "")
@@ -896,6 +897,9 @@ Window {
                         readonly property var str: win.destinations[index] || ({ state: "idle", name: "", text: "" })
                         objectName: "streamStatus"
                         visible: str.state !== "idle" && str.state !== "live"
+                        readonly property string step: str.state + str.outcome // not `said`: another name for one that failed is not news
+                        onStepChanged: say(({ connecting: "Connecting to " + str.name, live: "Sending to " + str.name, reconnecting: "The connection to " + str.name + " dropped. Trying again",
+                                              idle: str.outcome === "failed" ? "The stream to " + str.name + " failed" : str.outcome === "ended" ? "The stream to " + str.name + " ended" : "" })[str.state] || "")
                         color: Theme.warning
                         width: Math.min(implicitWidth, parent ? parent.width : implicitWidth)
                         elide: Text.ElideRight

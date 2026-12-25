@@ -35,7 +35,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     current: root.stream.audioEncoder !== undefined ? root.stream.audioEncoder : ""
                     model: root.encoderChoices(root.studio ? root.studio.audioEncoders : [])
-                    Accessible.name: "Stream audio encoder"
+                    spokenName: "Stream audio encoder"
                     onPicked: (v) => root.studio.setStreamSetting("audioEncoder", v)
                 }
             }
@@ -45,7 +45,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     current: root.stream.videoEncoder !== undefined ? root.stream.videoEncoder : ""
                     model: root.encoderChoices(root.studio ? root.studio.videoEncoders : [])
-                    Accessible.name: "Stream video encoder"
+                    spokenName: "Stream video encoder"
                     onPicked: (v) => root.studio.setStreamSetting("videoEncoder", v)
                 }
             }
@@ -93,7 +93,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     current: root.s.container !== undefined ? root.s.container : "mkv"
                     model: root.studio ? root.studio.containers.map(c => ({ label: c.label, value: c.key })) : []
-                    Accessible.name: "Recording format"
+                    spokenName: "Recording format"
                     onPicked: (v) => root.set("container", v)
                 }
             }
@@ -109,7 +109,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     current: root.s.quality !== undefined ? root.s.quality : "own"
                     model: [{ label: "Same as the stream", value: "stream" }, { label: "Its own", value: "own" }]
-                    Accessible.name: "Quality of the recording and the replays"
+                    spokenName: "Quality of the recording and the replays"
                     onPicked: (v) => root.set("quality", v)
                 }
             }
@@ -125,7 +125,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     current: root.s.videoEncoder !== undefined ? root.s.videoEncoder : ""
                     model: root.encoderChoices(root.studio ? root.studio.videoEncoders : [])
-                    Accessible.name: "Video encoder"
+                    spokenName: "Video encoder"
                     onPicked: (v) => root.set("videoEncoder", v)
                 }
             }
@@ -136,7 +136,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     current: root.s.audioEncoder !== undefined ? root.s.audioEncoder : ""
                     model: root.encoderChoices(root.studio ? root.studio.audioEncoders : [])
-                    Accessible.name: "Audio encoder"
+                    spokenName: "Audio encoder"
                     onPicked: (v) => root.set("audioEncoder", v)
                 }
             }

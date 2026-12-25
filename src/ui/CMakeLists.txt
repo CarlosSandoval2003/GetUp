@@ -50,7 +50,7 @@ qt_add_qml_module(
   QML_FILES qml/GetUp/Main.qml qml/GetUp/Theme.qml qml/GetUp/GButton.qml qml/GetUp/GField.qml qml/GetUp/GCombo.qml
             qml/GetUp/Inspector.qml qml/GetUp/PropertyEditor.qml qml/GetUp/OutputPanel.qml qml/GetUp/ClipsPanel.qml qml/GetUp/ConvertPanel.qml
             qml/GetUp/AudioMeter.qml qml/GetUp/AudioStrip.qml qml/GetUp/AudioMixer.qml qml/GetUp/AudioPanel.qml qml/GetUp/StreamPanel.qml qml/GetUp/LibraryPanel.qml qml/GetUp/VideoPanel.qml
-            qml/GetUp/GIcon.qml qml/GetUp/GCheck.qml qml/GetUp/GGlass.qml qml/GetUp/GSheet.qml qml/GetUp/GPanel.qml qml/GetUp/GFace.qml qml/GetUp/GGroup.qml qml/GetUp/GSegments.qml qml/GetUp/AppearancePanel.qml qml/GetUp/ShortcutsPanel.qml qml/GetUp/FilterList.qml
+            qml/GetUp/GIcon.qml qml/GetUp/GCheck.qml qml/GetUp/GGlass.qml qml/GetUp/GSheet.qml qml/GetUp/GPanel.qml qml/GetUp/GFace.qml qml/GetUp/GGroup.qml qml/GetUp/GSegments.qml qml/GetUp/GAlert.qml qml/GetUp/AppearancePanel.qml qml/GetUp/ShortcutsPanel.qml qml/GetUp/FilterList.qml
             qml/GetUp/PaneHandle.qml qml/GetUp/GDialog.qml qml/GetUp/CloseDialog.qml qml/GetUp/GoLiveDialog.qml qml/GetUp/SettingsWindow.qml qml/GetUp/SettingsPage.qml qml/GetUp/DevicesPanel.qml
             qml/GetUp/AccessibilityPanel.qml qml/GetUp/AdvancedPanel.qml qml/GetUp/GMenu.qml qml/GetUp/GMenuItem.qml qml/GetUp/StatsStrip.qml
             qml/GetUp/BrandLogo.qml qml/GetUp/SetupWindow.qml

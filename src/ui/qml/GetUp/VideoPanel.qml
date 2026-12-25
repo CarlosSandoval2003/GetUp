@@ -15,7 +15,7 @@ SettingsPage {
             also: "canvas size 720p 1080p 1440p 4k"
             GCombo {
                 Layout.fillWidth: true
-                Accessible.name: "Resolution"
+                spokenName: "Resolution"
                 model: [
                     { label: "1920x1080", value: "1920x1080" }, { label: "1280x720", value: "1280x720" },
                     { label: "2560x1440", value: "2560x1440" }, { label: "3840x2160", value: "3840x2160" },
@@ -39,7 +39,7 @@ SettingsPage {
             also: "fps frame rate"
             GCombo {
                 Layout.fillWidth: true
-                Accessible.name: "Frames per second"
+                spokenName: "Frames per second"
                 model: root.studio ? root.studio.videoFpsChoices : []
                 current: root.v.fps
                 onPicked: (val) => root.studio.setVideoSetting("fps", val)

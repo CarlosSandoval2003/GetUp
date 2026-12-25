@@ -13,6 +13,7 @@ class PreviewHost : public QQuickItem {
 	Q_OBJECT
 	QML_ELEMENT
 	Q_PROPERTY(bool surfaceVisible READ surfaceVisible NOTIFY surfaceVisibleChanged)
+	Q_PROPERTY(QString title MEMBER title_) // for a screen reader: the window has no title bar
 	Q_PROPERTY(QColor bars MEMBER bars_ NOTIFY barsChanged) // beside the picture, where its shape is not that of the surface
 public:
 	explicit PreviewHost(QQuickItem *parent = nullptr);
@@ -56,6 +57,7 @@ private:
 
 	QWindow *child_ = nullptr;
 	QPointer<QQuickWindow> host_;
+	QString title_;
 	QColor bars_{0x20, 0x20, 0x20};
 	QRect lastRect_;
 	bool surfaceVisible_ = false;

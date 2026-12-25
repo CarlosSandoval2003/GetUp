@@ -22,8 +22,8 @@ Item {
 
     implicitHeight: 18
     opacity: muted ? 0.45 : 1.0
-    Accessible.role: Accessible.ProgressBar
-    Accessible.name: label + " level"
+    Accessible.role: Accessible.StaticText
+    Accessible.name: label + " level" + (!active ? "" : heldPeak <= minDb ? ", silent" : ", about " + Math.round(heldPeak / 6) * 6 + " dB") // in steps, so that it does not change all the time
 
     function norm(db) { return Math.max(0, Math.min(1, (db - minDb) / -minDb)) }
     // Instant rise; hold 1 s; then fall 12 dB/s but never below the live peak.

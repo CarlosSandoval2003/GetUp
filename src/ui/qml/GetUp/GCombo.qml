@@ -6,6 +6,7 @@ import QtQuick.Controls.Basic
 ComboBox {
     id: root
     property string current: ""
+    property string spokenName: "" // what the list is for; what is chosen in it follows
     signal picked(string value)
 
     implicitHeight: Theme.controlHeight
@@ -26,6 +27,8 @@ ComboBox {
     onCountChanged: sync() // a model that fills in later resets the index to 0; put it back on the saved value
     Component.onCompleted: sync()
     displayText: currentIndex < 0 ? current : currentText
+    Accessible.name: spokenName + (displayText === "" ? "" : ": " + displayText)
+    onHighlightedIndexChanged: if (popup.visible && highlightedIndex >= 0) Accessible.announce(model[highlightedIndex].label) // the focus stays on the list
     onActivated: (i) => picked(String(model[i].value))
 
     contentItem: Text {
@@ -58,10 +61,11 @@ ComboBox {
         width: ListView.view ? ListView.view.width : 0
         height: Theme.controlHeight
         enabled: !modelData.disabled
+        text: modelData.label
         highlighted: root.highlightedIndex === index
         contentItem: Text {
             rightPadding: mark.visible ? Theme.space6 : 0
-            text: modelData.label
+            text: parent.text
             font.pixelSize: Theme.fontControl
             font.weight: root.currentIndex === index ? Font.DemiBold : Font.Normal
             elide: Text.ElideRight
@@ -83,7 +87,7 @@ ComboBox {
             implicitHeight: contentHeight
             model: root.popup.visible ? root.delegateModel : null
             currentIndex: root.highlightedIndex
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ScrollBar { Accessible.ignored: true }
         }
         background: GGlass {}
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.motionPopup; easing.type: Easing.OutCubic } }

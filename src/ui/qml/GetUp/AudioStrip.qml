@@ -60,7 +60,7 @@ Item {
                 visible: root.off
                 text: root.info.label === "App Audio" ? "Choose program" : "Choose device"
                 implicitHeight: Theme.stripHeight
-                Accessible.name: "Choose a device for " + root.info.label
+                Accessible.name: text + " for " + root.info.label
                 onClicked: root.chooseDevice()
             }
             GButton {

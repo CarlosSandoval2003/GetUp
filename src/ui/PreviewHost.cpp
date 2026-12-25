@@ -118,6 +118,7 @@ void PreviewHost::sync()
 	if (rect != lastRect_) {
 		lastRect_ = rect;
 		child_->setGeometry(rect);
+		child_->setTitle(title_);
 	}
 	if (child_->isVisible() != visible)
 		child_->setVisible(visible);

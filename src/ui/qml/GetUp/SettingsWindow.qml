@@ -251,7 +251,7 @@ Window {
                             activeFocusOnTab: true
                             model: root.matches
                             onModelChanged: currentIndex = 0
-                            ScrollBar.vertical: ScrollBar {}
+                            ScrollBar.vertical: ScrollBar { Accessible.ignored: true }
                             Keys.onUpPressed: (e) => { if (currentIndex > 0) e.accepted = false; else query.forceActiveFocus(Qt.TabFocusReason) }
                             Keys.onReturnPressed: root.go(root.matches[currentIndex])
                             Keys.onEnterPressed: root.go(root.matches[currentIndex])

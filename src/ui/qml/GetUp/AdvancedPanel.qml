@@ -24,7 +24,7 @@ SettingsPage {
             GCombo {
                 Layout.fillWidth: true
                 objectName: "adapter"
-                Accessible.name: "Graphics adapter"
+                spokenName: "Graphics adapter"
                 model: root.gpu.choices
                 current: root.gpu.saved
                 onPicked: (v) => root.studio.setGpuAdapter(v)

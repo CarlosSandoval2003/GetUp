@@ -113,7 +113,7 @@ ColumnLayout {
         Text { text: "Add filter"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption; Layout.topMargin: Theme.space1 }
         GCombo {
             Layout.fillWidth: true
-            Accessible.name: "Add filter"
+            spokenName: "Add filter"
             current: ""
             model: root.studio && root.ownerId !== "" ? [{ label: "Choose a filter\u2026", value: "", disabled: true }].concat(root.studio.filterTypes(root.ownerId).map(t => ({ label: t.name + (t.audio ? " (audio)" : ""), value: t.id }))) : []
             onPicked: (v) => {

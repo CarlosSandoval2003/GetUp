@@ -35,7 +35,7 @@ SettingsPage {
                         Layout.fillWidth: true
                         current: block.info.deviceId
                         model: block.choices()
-                        Accessible.name: block.info.label + (block.modelData === "app" ? " program" : " device")
+                        spokenName: block.info.label + (block.modelData === "app" ? " program" : " device")
                         onPicked: (v) => root.studio.setAudioDevice(block.modelData, v)
                     }
                 }
@@ -68,7 +68,7 @@ SettingsPage {
             label: "Monitoring device"
             GCombo {
                 Layout.fillWidth: true
-                Accessible.name: "Monitoring device"
+                spokenName: "Monitoring device"
                 model: root.studio && root.visible ? root.studio.monitorDevices() : []
                 current: root.studio ? root.studio.monitorDevice : "default"
                 onPicked: (v) => root.studio.setMonitorDevice(v)

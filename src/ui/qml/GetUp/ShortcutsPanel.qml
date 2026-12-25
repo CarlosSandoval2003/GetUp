@@ -41,7 +41,7 @@ ColumnLayout {
         spacing: Theme.space2
         boundsBehavior: Flickable.StopAtBounds
         cacheBuffer: 10000 // Tab only reaches rows that exist
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: ScrollBar { Accessible.ignored: true }
         model: root.actions.length
         delegate: ColumnLayout {
             id: row
@@ -54,6 +54,7 @@ ColumnLayout {
             function reveal() { if (keysButton.activeFocus) list.positionViewAtIndex(index, ListView.Contain) }
             onHeightChanged: reveal() // a hint or a refusal appeared under the keys
             width: list.width - Theme.space3 // room for the scroll bar
+            Accessible.ignored: true
             spacing: Theme.space1
 
             Text {
@@ -99,17 +100,13 @@ ColumnLayout {
                     onClicked: { keysButton.forceActiveFocus(Qt.TabFocusReason); root.studio.clearHotkey(row.action.id) } // this button is about to go
                 }
             }
-            Text {
+            GAlert {
                 id: hint
                 visible: text !== ""
                 Layout.fillWidth: true
                 Layout.leftMargin: list.labelWidth + Theme.space3
-                wrapMode: Text.WordWrap
                 color: row.capturing ? Theme.textSecondary : Theme.warning
-                font.pixelSize: Theme.fontCaption
                 text: row.capturing ? "Esc cancels. If nothing happens, another program already uses those keys." : row.problem
-                Accessible.role: Accessible.AlertMessage
-                Accessible.name: text
             }
         }
     }

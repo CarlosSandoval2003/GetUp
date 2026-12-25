@@ -134,7 +134,11 @@ void sendKey(QWindow *win, Qt::Key k, const QString &text = {}, Qt::KeyboardModi
 QString spokenName(QObject *o) // what a screen reader announces
 {
 	QAccessibleInterface *a = o ? QAccessible::queryAccessibleInterface(o) : nullptr;
-	return a ? a->text(QAccessible::Name) : QString();
+	QString name = a ? a->text(QAccessible::Name) : QString();
+	if (a && name.isEmpty()) // a password field: only who labels it
+		for (const auto &[label, how] : a->relations(QAccessible::Label | QAccessible::Labelled))
+			name = label->text(QAccessible::Name);
+	return a && a->role() == QAccessible::ComboBox ? name.section(": ", 0, 0) : name; // the rest is what is chosen
 }
 
 QString arg(const char *name)
@@ -190,6 +194,12 @@ QString assignKeys(StudioController &studio, QWindow *win, const QString &action
 int selfTest(StudioController &studio, QQuickWindow *win)
 {
 	int failed = 0;
+	static QStringList said; // what a screen reader would say by itself
+	QAccessible::setActive(true);
+	QAccessible::installUpdateHandler([](QAccessibleEvent *e) {
+		if (e->type() == QAccessible::Announcement)
+			said << static_cast<QAccessibleAnnouncementEvent *>(e)->message();
+	});
 	auto check = [&](bool ok, const char *what) {
 		std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
 		std::fflush(stdout); // a crash later must not eat the lines that explain where it happened
@@ -606,13 +616,15 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			const QVariantList now = search("e");
 			const QVariantMap m = now.value(i).toMap();
 			QMetaObject::invokeMethod(settings, "go", Q_ARG(QVariant, now.value(i)));
-			waitFor([] { return false; }, 120);
-			QQuickItem *at = settings->activeFocusItem();
+			QQuickItem *at = nullptr;
 			auto *item = qobject_cast<QQuickItem *>(m["item"].value<QObject *>());
-			const bool there = settings->property("page").toString() == m["page"].toString() && at && at->isVisible() &&
-					   (m.contains("hotkey") ? at->objectName() == "hotkeyKeys" && spokenName(at).contains(m["label"].toString()) : item && item->isVisible() && (at == item || item->isAncestorOf(at)));
-			const QRectF box = there ? at->mapRectToScene(QRectF(0, 0, at->width(), at->height())) : QRectF();
-			if (there && box.top() >= 0 && box.bottom() <= settings->height())
+			if (waitFor([&] {
+				    at = settings->activeFocusItem();
+				    const bool there = settings->property("page").toString() == m["page"].toString() && at && at->isVisible() &&
+						       (m.contains("hotkey") ? at->objectName() == "hotkeyKeys" && spokenName(at).contains(m["label"].toString()) : item && item->isVisible() && (at == item || item->isAncestorOf(at)));
+				    const QRectF box = there ? at->mapRectToScene(QRectF(0, 0, at->width(), at->height())) : QRectF();
+				    return there && box.top() >= 0 && box.bottom() <= settings->height();
+			    }, 1000))
 				++reached;
 			else
 				std::printf("not reached: %s in %s, focus on %s\n", qPrintable(m["label"].toString()), qPrintable(m["place"].toString()), at ? qPrintable(spokenName(at)) : "nothing");
@@ -953,6 +965,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		studio.setRecordingSetting("directory", "C:\\getup-selftest-missing-folder");
 		studio.startRecording();
 		check(studio.recording()["state"].toString() == "idle" && studio.message().startsWith("The recording folder does not exist"), "missing folder refused with a reason");
+		check(waitFor([&] { return said.contains(studio.message()); }, 1000), "and a screen reader says it");
 		studio.setRecordingSetting("nonsense", 1);
 		check(!studio.message().isEmpty(), "unknown recording setting refused");
 		studio.setRecordingSetting("container", "avi");
@@ -965,6 +978,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		studio.startRecording();
 		check(studio.recording()["state"].toString() != "idle" && studio.message().isEmpty(), "recording starts");
 		check(waitFor([&] { return studio.recording()["state"].toString() == "recording"; }, 8000), "reaches the recording state");
+		check(waitFor([&] { return said.contains("Recording"); }, 1000) && !said.contains("Recording stopped"), "which is said too, and nothing that is not news");
 		studio.setRecordingSetting("container", "mp4");
 		check(studio.recordingSettings()["container"].toString() == "mkv" && studio.message().startsWith("Stop the recording"), "settings locked while recording");
 		check(shownText(settings, "lockNote").startsWith("Recording") && shownText(settings, "settingsStatus").startsWith("Stop the recording"), "Settings says why, and why a change was refused");
@@ -1095,6 +1109,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		waitFor([] { return false; }, 2500);
 		studio.stopRecording();
 		check(waitFor([&] { return studio.recording()["state"].toString() == "idle"; }, 25000), "FLV recording finalizes");
+		check(waitFor([&] { return said.contains("Recording paused") && said.contains("Recording stopped"); }, 1000), "a pause and the end are said");
 		const QString flv = studio.recording()["path"].toString();
 		check(flv.endsWith("fmt.flv") && QFileInfo(flv).size() > 10000 && studio.recording()["error"].toString().isEmpty(), "FLV file written and clean");
 		studio.setRecordingSetting("container", "mkv");
@@ -1601,12 +1616,16 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			check(shownText(win, "goLive") == "Go live on Second one", "with one ticked, Go live names it");
 			studio.enableDestination(id(0), true);
 			studio.setStreamSetting("server", "rtmp://127.0.0.1:1/live");
+			waitFor([] { return false; }, 150); // the entries of the status line are new
 			studio.startStreaming();
 			check(waitFor([&] { return dest(0)["outcome"].toString() == "failed"; }, 15000) && dest(1)["state"].toString() == "connecting", "one fails and the other goes on");
 			check(shownText(win, "streamFailed") == "127.0.0.1:1 failed: see why" && shownText(win, "streamStatus") == "Second one: Connecting" && shownText(win, "goLive") == "Stop stream", "the window says which one is which");
+			check(waitFor([&] { return said.contains("The stream to 127.0.0.1:1 failed") && said.contains("Connecting to Second one"); }, 1000), "and so does a screen reader");
 			check(shownText(settings, "destinationStatus0").startsWith("Failed. ") && shownText(settings, "destinationSwitch0") == "Start" && shownText(settings, "destinationSwitch1") == "Stop", "and the list says why, with a button for each");
 			studio.setStreamSetting("name", "First one");
 			check(dest(0)["name"].toString() == "First one", "the one that failed can be corrected meanwhile");
+			waitFor([] { return false; }, 150);
+			check(!said.contains("The stream to First one failed"), "and its new name is not taken for another failure");
 			studio.setStreamSetting("videoBitrate", 1000);
 			check(studio.message().contains("Stop the stream") && studio.streamSettings()["videoBitrate"].toInt() == 6000, "what they share cannot change meanwhile");
 			studio.selectDestination(id(1));
@@ -1955,6 +1974,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		auto walk = [&](QQuickWindow *w, const QString &label, int least) {
 			QSet<QQuickItem *> seen;
 			QStringList unnamed, names, hidden;
+			int silent = 0;
 			bool cycled = false;
 			for (int i = 0; i < 250 && !cycled; ++i) {
 				sendKey(w, Qt::Key_Tab);
@@ -1964,6 +1984,8 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 				if (seen.contains(f)) { cycled = true; break; }
 				seen.insert(f);
 				names << spokenName(f);
+				if (const QString chosen = f->property("displayText").toString(); f->inherits("QQuickComboBox") && !chosen.isEmpty())
+					silent += !QAccessible::queryAccessibleInterface(f)->text(QAccessible::Name).endsWith(": " + chosen);
 				if (names.last().trimmed().isEmpty())
 					unnamed << QString("%1#%2").arg(f->metaObject()->className(), f->objectName());
 				for (QQuickItem *p = f->parentItem(); p; p = p->parentItem())
@@ -1974,6 +1996,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			if (!unnamed.isEmpty())
 				std::printf("INFO unnamed focus stops on %s: %s\n", qPrintable(label), qPrintable(unnamed.join(", ")));
 			check(unnamed.isEmpty(), qPrintable(QString("keyboard walk %1: every stop has an accessible name").arg(label)));
+			check(silent == 0, qPrintable(QString("keyboard walk %1: every list says what is chosen in it").arg(label)));
 			if (w != win) {
 				if (!hidden.isEmpty())
 					std::printf("INFO out of view on %s: %s\n", qPrintable(label), qPrintable(hidden.join(", ")));
@@ -2144,6 +2167,15 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			look(w->contentItem());
 			return out;
 		};
+		auto stays = [&](QQuickWindow *w, const QString &where) { // a frame can come late, and only what stays cut counts
+			const QStringList buttons = cutButtons;
+			const QStringList found = cut(w, where);
+			if (found.isEmpty() && cutButtons == buttons)
+				return found;
+			cutButtons = buttons;
+			waitFor([] { return false; }, 500);
+			return cut(w, where);
+		};
 		auto cutAnywhere = [&](const QString &shots) { // every page of both windows, each as small as it gets
 			QStringList out;
 			win->resize(win->minimumSize());
@@ -2151,20 +2183,20 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			for (const char *tab : {"inspector", "audio", "files", "sources"}) {
 				win->setProperty("rightTab", tab);
 				waitFor([] { return false; }, 120);
-				out << cut(win, tab);
+				out << stays(win, tab);
 			}
 			for (const auto &[page, tab] : {std::pair{"stream", ""}, {"output", "recording"}, {"output", "audio"}, {"output", "replay"}, {"output", "streaming"}, {"audio", ""}, {"video", ""}, {"hotkeys", ""}, {"accessibility", ""}, {"advanced", ""}, {"appearance", ""}}) {
 				settings->setProperty("page", page);
 				if (*tab)
 					settings->setProperty("outputTab", tab);
 				waitFor([] { return false; }, 80);
-				out << cut(settings, QString(page) + tab);
+				out << stays(settings, QString(page) + tab);
 			}
 			QMetaObject::invokeMethod(setup, "open");
 			for (int step = 0; step < 5; ++step) {
 				setup->setProperty("step", step);
 				waitFor([] { return false; }, 80);
-				out << cut(setup, QString("setup %1").arg(step));
+				out << stays(setup, QString("setup %1").arg(step));
 				if (!base.isEmpty() && step == 3)
 					check(setup->grabWindow().save(QString(base).replace(".png", "-" + shots + "-setup.png")), "size screenshots saved");
 			}
@@ -2273,6 +2305,15 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			check(!flat(win), "and glass again without it");
 		}
 		check(clickItem(settings, "resetAppearance") && studio.appearance()["style"] == "solid", "Reset appearance puts the style back");
+		said.clear();
+		settings->requestActivate(); // the main window had the keyboard
+		waitFor([&] { return QGuiApplication::focusWindow() == settings; }, 2000);
+		shownItem(settings->contentItem(), "style")->forceActiveFocus(Qt::TabFocusReason);
+		sendKey(settings, Qt::Key_Space);
+		waitFor([] { return false; }, 300);
+		sendKey(settings, Qt::Key_Down);
+		check(waitFor([&] { return said.contains("Glass"); }, 1000) && studio.appearance()["style"] == "solid", "the arrows say each choice of an open list");
+		sendKey(settings, Qt::Key_Escape);
 		studio.setAppearance("theme", "system");
 		settings->close();
 		studio.setAppearance("textScale", "150");
@@ -2289,7 +2330,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			QQuickItem *cell = shownItem(thumb->parentItem(), tab);
 			check(clickItem(win, tab) && win->property("rightTab") == tab, "a click on a tab shows its page");
 			const auto middle = [](QQuickItem *i) { return i->mapToScene(QPointF(i->width() / 2, 0)).x(); };
-			check(waitFor([&] { return qAbs(middle(thumb) - middle(cell)) < 1.5; }, 1500) && QAccessible::queryAccessibleInterface(cell)->text(QAccessible::Description) == "Selected", "and its thumb and its spoken text follow");
+			check(waitFor([&] { return qAbs(middle(thumb) - middle(cell)) < 1.5; }, 1500) && QAccessible::queryAccessibleInterface(cell)->state().selected, "and its thumb and its spoken text follow");
 		}
 	}
 	// P03-08: panel dividers by keyboard and by mouse; the choice survives a small window, is saved and can be reset.
@@ -3076,6 +3117,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		check(qAbs(studio.selection()["x"].toDouble() - 123) < 0.01 && qAbs(studio.selection()["y"].toDouble() - 45) < 0.01, "position restored");
 		check(studio.recordingSettings()["container"].toString() == "mp4" && studio.recordingSettings()["videoBitrate"].toInt() == 4321 && studio.recordingSettings()["quality"].toString() == "stream", "recording settings restored");
 		check(!studio.appearance()["preview"].toBool(), "the preview stays off");
+		check(!win->property("previewOn").toBool() && win->findChild<PreviewHost *>("previewHost")->bars() != QColor("#202020"), "and the interface shows it, with the saved style, from the start");
 		check(studio.appearance()["textScale"] == "100" && studio.appearance()["density"] == "compact" && studio.appearance()["glass"] == "tinted" && studio.appearance()["style"] == "glass", "the text size, the spacing, the glass and the style stay");
 		studio.setAppearance("preview", true);
 		check(studio.clips().size() == 1 && !studio.clips()[0].toMap()["missing"].toBool() && studio.clips()[0].toMap()["seconds"].toDouble() > 1, "the list of saved replays is restored");

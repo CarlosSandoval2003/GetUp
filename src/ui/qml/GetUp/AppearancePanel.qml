@@ -14,7 +14,7 @@ SettingsPage {
             label: "Theme"
             GCombo {
                 Layout.fillWidth: true
-                Accessible.name: "Theme"
+                spokenName: "Theme"
                 model: [{ label: "Same as Windows", value: "system" }, { label: "Dark", value: "dark" }, { label: "Light", value: "light" }]
                 current: root.a.theme || "system"
                 onPicked: (v) => root.studio.setAppearance("theme", v)
@@ -27,7 +27,7 @@ SettingsPage {
             GCombo {
                 objectName: "style"
                 Layout.fillWidth: true
-                Accessible.name: "Style"
+                spokenName: "Style"
                 model: [{ label: "Standard", value: "solid" }, { label: "Glass", value: "glass" }]
                 current: root.a.style || "solid"
                 onPicked: (v) => root.studio.setAppearance("style", v)
@@ -39,7 +39,7 @@ SettingsPage {
             GCombo {
                 objectName: "textScale"
                 Layout.fillWidth: true
-                Accessible.name: "Text size"
+                spokenName: "Text size"
                 model: [{ label: "Same as Windows (" + (root.a.systemTextScale || 100) + " %)", value: "0" }].concat(["100", "110", "125", "150"].map(v => ({ label: v + " %", value: v })))
                 current: root.a.textScale || "0"
                 onPicked: (v) => root.studio.setAppearance("textScale", v)
@@ -56,7 +56,7 @@ SettingsPage {
             GCombo {
                 objectName: "density"
                 Layout.fillWidth: true
-                Accessible.name: "Spacing"
+                spokenName: "Spacing"
                 model: [{ label: "Compact", value: "compact" }, { label: "Standard", value: "normal" }, { label: "Roomy, with taller buttons", value: "roomy" }]
                 current: root.a.density || "normal"
                 onPicked: (v) => root.studio.setAppearance("density", v)
@@ -73,7 +73,7 @@ SettingsPage {
             GCombo {
                 objectName: "glass"
                 Layout.fillWidth: true
-                Accessible.name: "Transparency"
+                spokenName: "Transparency"
                 model: [{ label: "Clearer", value: "clear" }, { label: "Standard", value: "normal" }, { label: "More solid", value: "tinted" }]
                 current: root.a.glass || "normal"
                 onPicked: (v) => root.studio.setAppearance("glass", v)

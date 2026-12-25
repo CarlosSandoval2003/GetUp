@@ -59,7 +59,8 @@ Item {
                 foreground: current || hovered ? Theme.textPrimary : Theme.textSecondary
                 font.weight: current ? Font.DemiBold : Font.Medium
                 Accessible.name: modelData.name || modelData.label
-                Accessible.description: current ? "Selected" : ""
+                Accessible.role: Accessible.PageTab
+                Accessible.selected: current
                 onClicked: root.picked(modelData.key)
             }
         }
