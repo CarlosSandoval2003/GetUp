@@ -14,6 +14,8 @@ struct MatrixOptions {
 };
 std::string runCaptureMatrix(getup::obs::ObsRuntime &engine, const MatrixOptions &options, int &failures);
 
+void pump(int ms); // waits, and lets Windows deliver messages meanwhile
+
 // Helper mode (`--matrix-window-target`): shows one window titled "GetUp capture target" for up to 40 s and
 // exits. The matrix starts it as a separate process because libobs never lists windows of its own process.
 int runWindowTarget();

@@ -1,4 +1,4 @@
-add_executable(getup_engine_probe main.cpp CaptureMatrix.cpp AudioProbe.cpp StreamProbe.cpp)
+add_executable(getup_engine_probe main.cpp CaptureMatrix.cpp AudioProbe.cpp StreamProbe.cpp DualCanvas.cpp)
 target_link_libraries(getup_engine_probe PRIVATE getup_obs getup_warnings psapi dbghelp crypt32)
 
 # obs.dll must sit next to the exe, so the probe lives in the staged runtime root.
@@ -71,6 +71,16 @@ if(GETUP_FFMPEG_DIR AND Python3_FOUND)
     set_tests_properties(tracks_record_${_c} PROPERTIES FIXTURES_REQUIRED tracks_file_${_c} FIXTURES_SETUP tracks_recorded_${_c} SKIP_RETURN_CODE 77 TIMEOUT 60)
     set_tests_properties(tracks_verify_${_c} PROPERTIES FIXTURES_REQUIRED tracks_recorded_${_c} TIMEOUT 120)
   endforeach()
+  # P08-02: a horizontal and a vertical canvas recorded at once from the same sources.
+  set(_dual "${CMAKE_BINARY_DIR}/dual-ctest")
+  add_test(NAME dual_clean COMMAND ${CMAKE_COMMAND} -E remove_directory "${_dual}")
+  add_test(NAME dual_folder COMMAND ${CMAKE_COMMAND} -E make_directory "${_dual}")
+  add_test(NAME dual_record COMMAND "${_probe}" --dual-canvas "${_dual}")
+  add_test(NAME dual_verify COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-dual.py" "${GETUP_FFMPEG_DIR}" "${_dual}")
+  set_tests_properties(dual_clean PROPERTIES FIXTURES_SETUP dual_empty)
+  set_tests_properties(dual_folder PROPERTIES FIXTURES_REQUIRED dual_empty FIXTURES_SETUP dual_dir)
+  set_tests_properties(dual_record PROPERTIES FIXTURES_REQUIRED dual_dir FIXTURES_SETUP dual_recorded SKIP_RETURN_CODE 77 TIMEOUT 90 RUN_SERIAL TRUE) # two encodings
+  set_tests_properties(dual_verify PROPERTIES FIXTURES_REQUIRED dual_recorded TIMEOUT 120)
   # P03-05: the two-track MKV above copied to MP4 by the app's remux queue; tracks, damaged input, cancel, kill and rerun.
   add_test(NAME remux_mp4 COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-remux.py" "${GETUP_FFMPEG_DIR}" "${_probe}" "${CMAKE_BINARY_DIR}/tracks-ctest-mkv.mkv")
   set_tests_properties(remux_mp4 PROPERTIES FIXTURES_REQUIRED tracks_recorded_mkv TIMEOUT 120)

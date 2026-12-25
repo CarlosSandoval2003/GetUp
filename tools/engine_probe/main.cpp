@@ -10,6 +10,7 @@
 //   --record-audio <file.mkv> --audio-mode tone|devices|app [--seconds N] [--mic <device id|default|program.exe>] [--report f.json]   E2: Recorder + AudioMixer
 //   --stream <rtmp(s) url> --key K [--seconds N] [--delay S] [--expect-reconnect | --expect-error TEXT [--retries N] | --stop-in connecting|reconnecting] [--sessions N] [--trust-ca f.der] [--service TikTok] [--report f.json]   E3: Streamer + AudioMixer to a (local) server
 //   --streams <url>,<url>[,<url>,<url>] --key K [--second-kbps N] [--video-encoder ID]   P05-02: several servers at once, shared encoders
+//   --dual-canvas <folder> [--video-encoder ID] [--window title:class:exe | --media f] [--cost-seconds N]   P08: a horizontal and a vertical canvas at once (verify-dual.py)
 //   --remux <folder> [--cancel-at PERCENT] [--quit-at PERCENT] [--reserve-mb N]   P03-05: every .mkv of the folder to MP4, one JSON line per job (no engine)
 //   --stage <root>                          runtime root (default: two levels above this exe)
 // Exit codes: 0 ok, 1 usage, 2 engine/recording failure, 77 graphics unsupported (ctest SKIP).
@@ -19,6 +20,7 @@
 #include <psapi.h>
 
 #include "AudioProbe.h"
+#include "DualCanvas.h"
 #include "CaptureMatrix.h"
 #include "ObsRuntime.h"
 #include "Recording.h"
@@ -573,6 +575,7 @@ int main(int argc, char **argv)
 	int retries = -1, sessions = 1;
 	std::vector<std::string> streamUrls;
 	std::string videoEncoder;
+	DualOptions dual;
 	int secondKbps = 6000;
 	int delaySec = 0;
 	int seconds = 5;
@@ -589,6 +592,9 @@ int main(int argc, char **argv)
 		else if (a == "--replay") replay = true;
 		else if (a == "--vcam") vcam = true;
 		else if (a == "--remux" && next()) remux = v;
+		else if (a == "--dual-canvas" && next()) dual.folder = v;
+		else if (a == "--window" && next()) dual.window = v;
+		else if (a == "--cost-seconds" && next()) dual.costSeconds = std::atoi(v.c_str());
 		else if (a == "--cancel-at" && next()) cancelAt = std::atoi(v.c_str());
 		else if (a == "--quit-at" && next()) quitAt = std::atoi(v.c_str());
 		else if (a == "--reserve-mb" && next()) reserveMb = std::atoi(v.c_str());
@@ -631,11 +637,14 @@ int main(int argc, char **argv)
 		return runRemuxProbe(remux, cancelAt, quitAt, reserveMb);
 	if (vcam && (caps || !record.empty() || sw || !matrix.empty() || !recCap.empty() || !recAudio.empty() || !streamUrl.empty()))
 		return usage();
+	const bool doDual = !dual.folder.empty();
 	const bool doMatrix = !matrix.empty(), doRecCap = !recCap.empty(), doRecAudio = !recAudio.empty();
 	if (!streamUrls.empty()) {
 		if (!streamUrl.empty() || !record.empty() || caps || streamKey.empty() || (streamUrls.size() != 2 && streamUrls.size() != 4)) return usage();
 	} else if (!streamUrl.empty()) {
 		if (doMatrix || doRecCap || doRecAudio || caps || !record.empty() || sw || streamKey.empty() || seconds < 1 || seconds > 600 || delaySec < 0 || delaySec > 900) return usage();
+	} else if (doDual) {
+		if (caps || !record.empty() || doMatrix || doRecCap || doRecAudio || dual.costSeconds < 0 || dual.costSeconds > 600) return usage();
 	} else if (vcam) {
 		// validated above
 	} else if (doRecAudio) {
@@ -654,6 +663,11 @@ int main(int argc, char **argv)
 	if (!trustCa.empty()) trustCa = fs::absolute(trustCa).string();
 	if (!media.empty()) media = fs::absolute(media).string();
 	if (!record.empty()) record = fs::absolute(record).string();
+	if (doDual) {
+		dual.folder = fs::absolute(dual.folder);
+		dual.media = media;
+		if (!videoEncoder.empty()) dual.videoEncoder = videoEncoder;
+	}
 	stage = fs::absolute(stage);
 
 	RuntimeConfig cfg;
@@ -682,6 +696,16 @@ int main(int argc, char **argv)
 			const int leaks = static_cast<int>(bnum_allocs() - memBefore);
 			std::printf("%s nothing left in memory after shutdown (%d blocks)\n", leaks ? "FAIL" : "PASS", leaks);
 			return rc ? rc : leaks ? 2 : 0;
+		}
+		if (doDual) {
+			const int rc = runDualCanvasProbe(engine, dual);
+			if (GetEnvironmentVariableA("GETUP_PROBE_LOG", nullptr, 0) > 0)
+				for (const auto &l : engine.logLines())
+					std::fprintf(stderr, "  | %s\n", l.c_str());
+			rt.value->reset();
+			const int leaks = ObsRuntime::lastShutdownLeakCount();
+			std::printf("%s nothing left after shutdown (%d blocks, %d test sources)\n", leaks || liveTestSources() ? "FAIL" : "PASS", leaks, liveTestSources());
+			return rc ? rc : leaks || liveTestSources() ? 2 : 0;
 		}
 		if (doRecAudio)
 			return runAudioProbe(engine, audioMode, recAudio, seconds, mic, reportFile);

@@ -38,6 +38,8 @@ std::string esc(const std::string &s)
 	return o;
 }
 
+} // namespace
+
 void pump(int ms)
 {
 	const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
@@ -50,6 +52,8 @@ void pump(int ms)
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	}
 }
+
+namespace {
 
 // Picks one real target of a source type's list by its stable value (never the translated label).
 // exeFilter (window-like lists): keep only entries whose executable matches, case-insensitively.

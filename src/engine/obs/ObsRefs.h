@@ -14,6 +14,7 @@ struct SceneDeleter { void operator()(obs_scene_t *p) const noexcept { obs_scene
 struct EncoderDeleter { void operator()(obs_encoder_t *p) const noexcept { obs_encoder_release(p); } };
 struct OutputDeleter { void operator()(obs_output_t *p) const noexcept { obs_output_release(p); } };
 struct ServiceDeleter { void operator()(obs_service_t *p) const noexcept { obs_service_release(p); } };
+struct CanvasDeleter { void operator()(obs_canvas_t *p) const noexcept { obs_canvas_release(p); } };
 struct PropertiesDeleter { void operator()(obs_properties_t *p) const noexcept { obs_properties_destroy(p); } };
 
 using DataRef = std::unique_ptr<obs_data_t, DataDeleter>;
@@ -23,6 +24,7 @@ using SceneRef = std::unique_ptr<obs_scene_t, SceneDeleter>;
 using EncoderRef = std::unique_ptr<obs_encoder_t, EncoderDeleter>;
 using OutputRef = std::unique_ptr<obs_output_t, OutputDeleter>;
 using ServiceRef = std::unique_ptr<obs_service_t, ServiceDeleter>;
+using CanvasRef = std::unique_ptr<obs_canvas_t, CanvasDeleter>;
 using PropertiesRef = std::unique_ptr<obs_properties_t, PropertiesDeleter>;
 
 } // namespace getup::obs

@@ -3,7 +3,7 @@
 Current branch / commit: `main`; remote `origin` (GitHub) exists, pushing is the owner's decision
 Plan version: PLAN.md 1.0 / DESIGN.md 1.0
 Dependency pins: OBS Studio tag `33.0.3` = `f2aa9ce69caa7239ef26660b5889de4f53d9880e` (submodule `third_party/obs-studio`, recursive submodules checked out). Qt / obs-deps / MSVC / SDK: see "Toolchain findings"; `dependencies/lock.json` NOT written yet (no fabricated hashes).
-Current phase / gate: (2026-12-24: P07 in progress: P07-01 to P07-05 done on this machine except the accent colour; P07-06 next) (2026-12-24: P06 done except P06-05, which needs the owner; G06 evaluated, see "P06 and G06") (2026-12-23: P05 started: P05-01 and P05-02 done, see "P05-01 and P05-02"; P05-03, P05-04 and P05-05 done and G05 met on this machine with loopback servers, see "P05-03", "P05-04" and "P05-05 and G05") (2026-12-23: P04-01 to P04-05 done, G04 met on this machine with loopback servers, see "P04 review and G04"; G03 waits for the owner's own session) (2026-12-22: P02 leftovers closed except the owner-attended game tests; OBS parity program: E1 recording, E2 audio, E3 streaming, E4 persistence and E5 scene/preview editing and E6 filters/transitions/Studio Mode and E7 replay buffer/projectors and E8 source UIs/output formats/multitrack/virtual camera done, partial; next Tier 3) P01 done (G01 passed). P02 IN PROGRESS, G02 NOT passed (report `docs/test-reports/2026-12-21-P02.md`)
+Current phase / gate: (2026-12-24: P07 in progress: P07-01 to P07-06 done on this machine except the accent colour; G07 evaluated, see "P07-06 and G07"; P08 started: the engine can do horizontal and vertical at once, see "P08-01 and P08-02"; next P08-03) (2026-12-24: P06 done except P06-05, which needs the owner; G06 evaluated, see "P06 and G06") (2026-12-23: P05 started: P05-01 and P05-02 done, see "P05-01 and P05-02"; P05-03, P05-04 and P05-05 done and G05 met on this machine with loopback servers, see "P05-03", "P05-04" and "P05-05 and G05") (2026-12-23: P04-01 to P04-05 done, G04 met on this machine with loopback servers, see "P04 review and G04"; G03 waits for the owner's own session) (2026-12-22: P02 leftovers closed except the owner-attended game tests; OBS parity program: E1 recording, E2 audio, E3 streaming, E4 persistence and E5 scene/preview editing and E6 filters/transitions/Studio Mode and E7 replay buffer/projectors and E8 source UIs/output formats/multitrack/virtual camera done, partial; next Tier 3) P01 done (G01 passed). P02 IN PROGRESS, G02 NOT passed (report `docs/test-reports/2026-12-21-P02.md`)
 Environment (2026-12-21): Windows 11 Home 10.0.26300 x64 · i7-11800H, 31.8 GB RAM · Intel UHD + NVIDIA RTX 3050 Ti Laptop (driver 32.0.16.1062, hybrid GPU) · C: 25 GB free
 
 | Task | Status | Evidence | Next action |
@@ -52,11 +52,15 @@ Environment (2026-12-21): Windows 11 Home 10.0.26300 x64 · i7-11800H, 31.8 GB R
 | P06-04 | PASS (dev machine, loopback) | See "P06 and G06" below | - |
 | P06-05 | BLOCKED (needs the owner: account, key typed in GetUp, permission for each session) | Nothing sent to a public platform | Twitch test mode first: it is not shown to viewers |
 | P06-06 | PASS (policies and figures read 2026-12-24) | `docs/platform-support.md` | Read them again before changing a figure |
-| P07-02 | PARTIAL (dev machine) | See "P07-02" below: status line, context menus, lists by keyboard | Screen reader; G07 not evaluated |
+| P07-02 | PARTIAL (dev machine) | See "P07-02" below: status line, context menus, lists by keyboard | Narrator or NVDA by ear |
+| P07-06 | PASS (dev machine) | See "P07-06 and G07" below | Narrator or NVDA by ear; NVIDIA or AMD; two screens with another scale |
+| G07 | MET on this machine, the owner's word on the look is left | See "P07-06 and G07" below | The owner looks at the last buttons and says yes or no |
 | P07-03 | PASS (dev machine) | See "P07-03" below: setup of the first start, brand, app icon | Screen reader; a real camera placed by the setup (needs the owner) |
 | P07-04 | PASS (dev machine) | See "P07-04", "P07-02" and "P07-04, search and report" below | Owner tries the new Settings; screen reader |
 | P07-05 | PASS (dev machine) | See "P07-05" below: replays with their picture, play, convert. The rest was already built: Studio Mode with cut and fade, filters, collections, the Inspector, which names the properties GetUp cannot edit | A real player opened by the owner; screen reader |
 | P07-01 | PARTIAL (dev machine) | See "P07-01" below. Tokens (dark, light, two high-contrast columns), appearance preferences, own glyphs, control states, glass on popups with opaque fallback; ctest `theme_contrast` + selftest block | Accent colour; DPI and screen-reader pass (P07-06). G07 not evaluated |
+| P08-01 | PASS (dev machine) | See "P08-01 and P08-02" below; ADR-0003 | - |
+| P08-02 | PASS (dev machine; x264, NVENC, QSV) | See "P08-01 and P08-02" below; ctest `dual_record`, `dual_verify` | A real game and a real camera in both formats |
 | G02 | NOT PASSED (adapter-switch game test left) | Capture matrix `docs/test-reports/2026-12-21-P02-capture-matrix*.json`: PASS color/image/text/media/display/window; video_device PASS after the owner authorized it; real-content check PASS for full screen, Opera window and camera (`verify-capture.py`); game PASS on adapter 0 (PES 2013, real content) but FAIL on adapter 1 (mixed GPU). 2026-12-22: the GPU guidance and adapter setting now exist (see P02-06) | 2026-12-22 PES 2013 (adapter 0): alt-tab, borderless, minimize/restore and close/reopen PASS (see P02-06). Adapter switch + restart in the app: adapter 0 picture, adapter 1 none (see P02-06). Left: the matching case (game on the NVIDIA GPU via Windows graphics settings + GetUp on adapter 1), exclusive fullscreen if a game offers it. Then decide G02 |
 
 Statuses: TODO, IN_PROGRESS, PASS, FAIL, BLOCKED, UNVERIFIED, NOT_APPLICABLE.
@@ -422,6 +426,51 @@ Twitch, YouTube and TikTok by hand: address, key, what each one asks for and whe
 - Skipped on purpose: crash dumps, sending the report, choosing what goes in it, synonyms in other languages. Limit: the file of one session stops at 2 MB (`shortcut` in `StudioReport.cpp`).
 - Evidence (2026-12-24, final code): the full run 50 of 50 in 774 s, three at a time where allowed; build without compiler warnings; no crash of GetUp in the Windows log during it. New checks in the self-test (words that must find their setting, every result of a wide search opened and in view with the focus on it, the keyboard, nothing found; the report without a made-up key and without the names of the user and the computer, and a folder that cannot be written), in `studio_tests` (a long log keeps its start and its end) and in the restart test (the log of the crash is in the report and is kept). Logs `out/logs/p0704-*.log`; screenshots `docs/test-reports/screenshots/2026-12-24-P07-04-*.png`; dark, light and both high-contrast themes looked at.
 - UNVERIFIED: the search with a screen reader, the Windows dialog to save the file (the test passes what it returns), a report after an engine that did not start.
+
+## P08-01 and P08-02 (2026-12-24; asked for by the owner; `ponytail` active)
+- **What the owner wants:** the same capture, camera and microphone, horizontal for Twitch and vertical for TikTok, only when it is turned on; to see both; and to record only one of them or both. What is streamed and what is recorded are chosen apart: streaming only one format while only the other is recorded has to work too.
+- **Proven, in the engine only (the app has no vertical format yet):** `getup_engine_probe --dual-canvas <folder>` draws 1920x1080 and 1080x1920 at once from the same sources and records each to its file. `scripts/verify-dual.py` looks at the files:
+  - Sizes, 60 fps without gaps, and the same instant of the source in both, 0 px apart in more than 200 frames.
+  - The vertical one is a composition of its own, not a stretched copy: a square of 120x120 is one in both. Hiding the camera in the vertical one leaves it in the horizontal one; its colour, which is of the source, changes in both.
+  - The sound is in both files, once. A source in two canvases is not twice as loud.
+  - Stopping the vertical one does not touch the horizontal one, and the vertical one can be recorded alone. The size of the picture is refused while either is running.
+  - A new frame rate (30) with a new vertical canvas. Nothing is left in memory at the end.
+- The same with a real window captured by Windows Graphics Capture, and with NVENC and QuickSync.
+- **Fault found, not ours:** with QuickSync, opening the second encoder froze the horizontal picture for 1.2 s (81 repeated frames), what the log says that it takes to open. The two have to be opened before going live.
+- **Cost** (a 1080p60 video in both, 6000 kbps each, 8 s per figure, one run, window closed; no late and no skipped frame in any):
+
+| Encoder | Processor cores, horizontal | + vertical canvas, idle | both encoded | Memory | Time to draw a frame (16.7 ms there are) |
+|---|---|---|---|---|---|
+| x264 | 2.36 | 2.23 | 4.54 | 1.16 to 2.11 GB | 0.9 to 2.5 ms |
+| NVENC | 0.91 | 0.96 | 1.10 | 0.70 to 1.15 GB | 0.9 to 2.1 ms |
+| QuickSync | 0.87 | 0.86 | 1.25 | 0.41 to 0.58 GB | 0.6 to 1.1 ms |
+
+- The 3D engine of the Intel UHD, where GetUp draws, goes from about 23 to 50 % (QuickSync, 33 to 53 %). The figures of the NVIDIA card are not given: its clock went up and down during the test.
+- Evidence: (2026-12-24) the full run 54 of 54 in 836 s, with the four new `dual_*`; build without compiler warnings.
+- UNVERIFIED: a game, a real camera and the display in both formats, sending them, and sending one while the other is recorded (P08-05), and the cost with a game open.
+
+## P07-06 and G07 (2026-12-24; `ponytail`, `ui-ux-pro-max` and `frontend-design` active)
+- **How it was read:** through UI Automation from another process, which is where Narrator and NVDA get what they say: every page of the main window, the setup and Settings, with names, values and states, and the announcements as they arrive. No reader was turned on.
+- **What a screen reader gets now, and did not before:**
+  - Every list says what is chosen in it ("Transition: Cut"); while it is open, each choice is said as the arrows go through it.
+  - The tabs are tabs, and the chosen one is marked as chosen.
+  - What happens by itself is said: errors, warnings, a recording that starts, pauses or stops, each stream that connects, goes out, drops or fails, the replay buffer and the microphone (`GAlert`, and `said` in the status line). A stream speaks when its state changes, so correcting the name or the address of one that failed does not say again that it failed.
+  - The stream key says what it is. Qt gives Windows no name for a password field, so it is labelled by its text. What is typed is only read as dots.
+  - The meters say their level in steps of 6 dB, the balance and delay fields say of which input they are, and the preview has a name. Scroll bars and empty texts are out of the way.
+- **Fault found with the measurements, there since 2026-12-22:** the saved appearance (theme, style, text size, preview off and the rest) was read when GetUp opened, but the interface only heard of it when something in Windows was also different from the usual, such as its animations being off. That was so on this computer until today, which hid it. The restart test now looks at the interface and not only at the data.
+- **Scales:** the self-test with `QT_SCALE_FACTOR` so that Qt draws as in Windows at 100, 150 and 200 % (this computer is at 125 %). Everything fits and nothing is cut. At 200 % this 1080p screen has room for 960 x 540: seven checks that ask for a window of 1280 x 720 cannot pass there; the pictures were looked at.
+- **At rest** (window 1800 x 1000, one scene, Intel UHD, percent of its 3D engine, 8 s each): Standard 6.7, Glass 6.8, performance mode 6.7, preview off 5.2, minimized 5.1 (4.5 in a second run); processor 0.3 to 1.0 %, 360 to 400 MB. The interface draws one picture per second then, for the status line, so Glass costs nothing at rest; what is left is libobs drawing the scene and the preview. No effect had to go.
+- **Error and empty states** looked at again: failed stream, cancelling, nothing found, nothing to convert, rules of a platform. Each says what happened and what to do.
+- UNVERIFIED: Narrator or NVDA by ear, a real change of scale in Windows or between two screens, an NVIDIA or AMD card, the cost with a game and a stream running (P08).
+- Not applicable yet: long texts of other languages. GetUp is only in English; text at 150 % is the nearest that was tried.
+- Skipped on purpose: a test of the scales in every run (it would add six minutes); reading by a screen reader of the picture of the preview.
+- Evidence (2026-12-24): the full run 50 of 50 in 824 s, three at a time where allowed; build without compiler warnings; no crash of GetUp in the Windows log during it (`obs-ffmpeg-mux.exe` once, provoked by `replay_record`, see "P07-01, the controls"). The self-test at 100 and 150 %: all passed. New checks in it: what a reader is told (errors, recording, streams, an open list), every list says its choice, the tabs are marked. Two waits of the self-test were shorter than a busy computer needs: a label measured before its first frame (a probe of 40 changes of size found it cut only in the instant of the change, never 20 ms later) and the jump to a search result. The second was changed after the full run, and only in the test; the self-test then passed whole at 125 % (715 checks), and at 200 % all but the seven above.
+- **G07, point by point:**
+  - Real engine data: the self-test compares what the window shows with the engine (scenes, meters, streams, recording, frame rate).
+  - No button for show: the 83 buttons, 21 fields, 31 lists, 5 checks and 15 menu entries of the QML were gone through, and each has an action behind it, itself or where its component is used.
+  - Keyboard: the self-test walks every tab, every page of Settings and the setup with Tab, and fails if something has no name or cannot be reached.
+  - Performance: the figures above and those of "P07-01, the Glass style".
+  - Look: the owner liked the Glass style and asked for other buttons, which were then made. Their opinion of those is not recorded yet.
 
 ## P07-01, the controls (2026-12-24; asked for by the owner; `ponytail`, `ui-ux-pro-max` and `frontend-design` active)
 - The buttons and what goes with them have a new shape, in both styles: no outline at rest, a soft light from above, continuous corners, a small shadow, and they give a little when pressed. Record and the other main actions have the blue and lilac of the logo; stopping and deleting are red.
