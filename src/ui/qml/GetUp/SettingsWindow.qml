@@ -13,6 +13,7 @@ Window {
     property string page: "appearance"
     property alias outputTab: output.tab
     signal resetLayout()
+    signal runSetup()
     function openDestination(id) { open("stream"); stream.choose(id) }
     readonly property var pages: [
         { key: "appearance", label: "Appearance" }, { key: "stream", label: "Stream" }, { key: "output", label: "Output" }, { key: "audio", label: "Audio" },
@@ -116,7 +117,7 @@ Window {
                             Accessible.role: Accessible.Heading
                             Accessible.name: text
                         }
-                        AppearancePanel { visible: root.page === "appearance"; studio: root.studio; onResetLayout: root.resetLayout() }
+                        AppearancePanel { visible: root.page === "appearance"; studio: root.studio; onResetLayout: root.resetLayout(); onRunSetup: root.runSetup() }
                         StreamPanel { id: stream; visible: root.page === "stream"; studio: root.studio; onEncoderAsked: { root.outputTab = "streaming"; root.page = "output" } }
                         OutputPanel { id: output; visible: root.page === "output"; studio: root.studio }
                         DevicesPanel { visible: root.page === "audio"; studio: root.studio }

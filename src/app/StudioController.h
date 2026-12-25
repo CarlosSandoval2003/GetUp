@@ -324,6 +324,10 @@ public:
 	// processor, all programs and GetUp, since the last call; -1 the first time), memoryMb (GetUp), freeGb (disk of the recordings, -1 not known), lost and frames
 	// (since the first output that runs started; lost is -1 without any)}.
 	Q_INVOKABLE QVariantMap stats();
+	// The setup of the first start (SetupWindow.qml). Pending until it is finished or skipped, also over restarts. finishSetup adds the captures
+	// [{kind, value, label, corner}] to an empty scene, and puts each in its place when its size is known: filling the canvas, or small in the lower right corner.
+	bool setupPending() const { return setupPending_; }
+	Q_INVOKABLE void finishSetup(const QVariantList &captures);
 	void setDataDir(const QString &dir) { dataDir_ = dir; } // before start(); default is the user's local app data
 	QVariantMap savedLayout(); // before start(): Main.qml properties that open the window as it was left
 	Q_INVOKABLE QVariantMap centredPlace(QSize size = {}) const; // {x, y, width, height} in the middle of the main screen; no size: the standard one
@@ -418,6 +422,11 @@ private:
 				{"adviceText", ""}, {"adviceLow", false}, {"moreKbps", 0}, {"twitchText", ""}, {"twitchWorse", false}};
 	getup::obs::ObsRuntime::Load loadBefore_; // when the first stream of now started
 	getup::obs::ObsRuntime::Load statsBefore_; // when the first output of now started
+	void placeCaptures();
+	bool setupPending_ = false;
+	QTimer placeTimer_;
+	QDeadlineTimer placeUntil_;
+	QList<std::pair<QString, bool>> toPlace_; // {item, corner}
 	quint64 cpuBefore_[3] = {};                // all, idle, GetUp: at the last stats()
 	Destination &destination() { return destinations_[selectedDestination_]; }
 	Destination *findDestination(const QString &id);

@@ -1,0 +1,2 @@
+// Qt gives the icon with this name to every window; Windows shows it for the program.
+IDI_ICON1 ICON "../../assets/brand/04-Windows/GetUp.ico"

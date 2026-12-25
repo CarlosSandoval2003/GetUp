@@ -5,6 +5,7 @@ import GetUp
 SettingsPage {
     id: root
     signal resetLayout()
+    signal runSetup()
     readonly property var a: studio ? studio.appearance : ({})
     SettingsPage.Group {
         title: "General"
@@ -23,6 +24,16 @@ SettingsPage {
             enabled: root.studio !== null
             checked: root.a.performance === true
             onToggled: root.studio.setAppearance("performance", checked)
+        }
+        SettingsPage.Entry {
+            label: "First steps"
+            GButton {
+                objectName: "runSetup"
+                text: "Run the setup again"
+                Accessible.description: "Asks again for the screen, the camera, the microphone and the quality"
+                onClicked: root.runSetup()
+            }
+            Item { Layout.fillWidth: true }
         }
     }
     SettingsPage.Group {

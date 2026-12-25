@@ -78,6 +78,7 @@ QtObject {
     readonly property int fontGroupTitle: 15
     readonly property int fontSectionTitle: 18
     readonly property int fontPageTitle: 24
+    readonly property int fontDisplay: 30 // the welcome page only
 
     // Motion (DESIGN 4): zero when the user or the performance profile asks for none.
     readonly property bool still: reducedMotion || performance

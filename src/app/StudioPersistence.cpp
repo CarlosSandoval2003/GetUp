@@ -252,6 +252,7 @@ void StudioController::loadActive(QStringList &notes)
 	const LoadResult app = getup::storage::loadJson(QDir(dataDir_).filePath("config/app.json"));
 	if (!app.note.isEmpty())
 		notes << app.note;
+	setupPending_ = app.missing || app.doc.value("setupPending").toBool(); // a file from before there was a setup does not have it
 	auto resolve = [](getup::storage::Library &L, const QString &wanted) {
 		const auto all = L.list();
 		for (const auto &e : all)

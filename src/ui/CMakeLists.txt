@@ -33,6 +33,8 @@ set_source_files_properties(qml/GetUp/AdvancedPanel.qml PROPERTIES QT_RESOURCE_A
 set_source_files_properties(qml/GetUp/GMenu.qml PROPERTIES QT_RESOURCE_ALIAS GMenu.qml)
 set_source_files_properties(qml/GetUp/GMenuItem.qml PROPERTIES QT_RESOURCE_ALIAS GMenuItem.qml)
 set_source_files_properties(qml/GetUp/StatsStrip.qml PROPERTIES QT_RESOURCE_ALIAS StatsStrip.qml)
+set_source_files_properties(qml/GetUp/BrandLogo.qml PROPERTIES QT_RESOURCE_ALIAS BrandLogo.qml)
+set_source_files_properties(qml/GetUp/SetupWindow.qml PROPERTIES QT_RESOURCE_ALIAS SetupWindow.qml)
 
 qt_add_library(getup_ui STATIC)
 qt_add_qml_module(
@@ -46,6 +48,8 @@ qt_add_qml_module(
             qml/GetUp/GIcon.qml qml/GetUp/GCheck.qml qml/GetUp/GGlass.qml qml/GetUp/AppearancePanel.qml qml/GetUp/ShortcutsPanel.qml qml/GetUp/FilterList.qml
             qml/GetUp/PaneHandle.qml qml/GetUp/GDialog.qml qml/GetUp/CloseDialog.qml qml/GetUp/GoLiveDialog.qml qml/GetUp/SettingsWindow.qml qml/GetUp/SettingsPage.qml qml/GetUp/DevicesPanel.qml
             qml/GetUp/AccessibilityPanel.qml qml/GetUp/AdvancedPanel.qml qml/GetUp/GMenu.qml qml/GetUp/GMenuItem.qml qml/GetUp/StatsStrip.qml
+            qml/GetUp/BrandLogo.qml qml/GetUp/SetupWindow.qml
+  RESOURCES images/logo-word.png images/logo-star.png images/logo-glint.png # made by scripts/brand-images.py
 )
 target_link_libraries(getup_ui PUBLIC Qt6::Quick PRIVATE Qt6::QuickControls2)
 target_include_directories(getup_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

@@ -13,6 +13,7 @@ SettingsPage {
             label: "Graphics adapter"
             GCombo {
                 Layout.fillWidth: true
+                objectName: "adapter"
                 Accessible.name: "Graphics adapter"
                 model: root.gpu.choices
                 current: root.gpu.saved

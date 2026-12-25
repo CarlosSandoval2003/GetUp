@@ -159,6 +159,7 @@ bool StudioController::start()
 			activeName = QString::fromStdString(a.name);
 	}
 	gpu_ = {{"active", int(cfg.adapter)}, {"saved", int(cfg.adapter)}, {"activeName", activeName}, {"choices", gpuChoices}, {"restartNeeded", false}};
+	emit gpuChanged();
 	studio_ = std::make_unique<Studio>(*runtime_);
 	recorder_ = std::make_unique<Recorder>(*runtime_);
 	remux_ = std::make_unique<RemuxQueue>();
@@ -191,7 +192,7 @@ bool StudioController::start()
 	publishAudio();
 	emit audioChanged(); // also carries audioError
 	for (const EncoderOption &e : listEncoders(true))
-		videoEncoders_.append(QVariantMap{{"id", QString::fromStdString(e.id)}, {"label", QString::fromStdString(e.label)}});
+		videoEncoders_.append(QVariantMap{{"id", QString::fromStdString(e.id)}, {"label", QString::fromStdString(e.label)}, {"codec", obs_get_encoder_codec(e.id.c_str())}});
 	for (const EncoderOption &e : listEncoders(false))
 		audioEncoders_.append(QVariantMap{{"id", QString::fromStdString(e.id)}, {"label", QString::fromStdString(e.label)}});
 	hotkeys_ = std::make_unique<GlobalHotkeys>();
@@ -651,7 +652,7 @@ QString StudioController::appDocPath() const { return QDir(dataDir_).filePath("c
 bool StudioController::saveAppDoc()
 {
 	QString why;
-	appDirty_ = !getup::storage::saveJson(appDocPath(), {{"activeCollection", activeCollection_}, {"activeProfile", activeProfile_}, {"gpuAdapter", gpu_["saved"].toInt()},
+	appDirty_ = !getup::storage::saveJson(appDocPath(), {{"activeCollection", activeCollection_}, {"activeProfile", activeProfile_}, {"gpuAdapter", gpu_["saved"].toInt()}, {"setupPending", setupPending_},
 		{"monitorDevice", monitorId_}, {"monitorDeviceName", monitorName_},
 		{"appearance", QJsonObject{{"theme", appearance_["theme"].toString()}, {"highContrast", appearance_["highContrast"].toBool()},
 			{"reducedMotion", appearance_["reducedMotion"].toBool()}, {"reducedTransparency", appearance_["reducedTransparency"].toBool()},
@@ -2232,10 +2233,62 @@ QVariantList StudioController::targets(const QString &kindKey)
 	if (!probe)
 		return out;
 	if (auto list = listChoices(*studio_, *probe.value, prop))
-		for (const Choice &c : realChoices(*list.value))
-			out.append(QVariantMap{{"label", QString::fromStdString(c.label)}, {"value", QString::fromStdString(c.value)}});
+		for (const Choice &c : realChoices(*list.value)) {
+			const QString label = QString::fromStdString(c.label);
+			out.append(QVariantMap{{"label", label.startsWith(": ") ? "Screen" + label.mid(1) : label}, {"value", QString::fromStdString(c.value)}}); // the panel of a laptop has no name
+		}
 	studio_->deleteSource(*probe.value);
 	return out;
+}
+
+void StudioController::finishSetup(const QVariantList &captures)
+{
+	if (setupPending_) {
+		setupPending_ = false;
+		appDirty_ = true;
+		markDirty();
+		message_ = "You can run the setup again from Settings > Appearance.";
+		emit stateChanged();
+	}
+	if (!items_.isEmpty()) // never over what is on air
+		return;
+	QStringList problems;
+	for (const QVariant &v : captures) {
+		const QVariantMap c = v.toMap();
+		const qsizetype before = items_.size();
+		addCapture(c["kind"].toString(), c["value"].toString(), c["label"].toString());
+		if (items_.size() > before)
+			toPlace_.append({items_.last().toMap()["id"].toString(), c["corner"].toBool()});
+		else
+			problems << message_; // the next one would take its place
+	}
+	if (!problems.isEmpty()) {
+		message_ = problems.join(" ");
+		emit stateChanged();
+	}
+	placeTimer_.callOnTimeout(this, &StudioController::placeCaptures, Qt::UniqueConnection);
+	placeUntil_.setRemainingTime(20000); // a camera can take seconds; one that never answers stays where it is
+	placeTimer_.start(100);
+}
+
+void StudioController::placeCaptures()
+{
+	const double w = videoSettings_["width"].toInt(), h = videoSettings_["height"].toInt();
+	toPlace_.removeIf([&](const std::pair<QString, bool> &p) {
+		ItemInfo item;
+		SourceInfo src;
+		if (!findItem(p.first.toStdString(), item, src))
+			return true; // removed meanwhile, or another scene is being edited
+		if (src.width == 0 || src.height == 0)
+			return false;
+		const double wide = w / 4, tall = wide * src.height / src.width, margin = h / 36;
+		p.second ? setGeometry(p.first, {{"x", w - wide - margin}, {"y", h - tall - margin}, {"width", wide}, {"height", tall}}) : arrange(p.first, "fit");
+		return true;
+	});
+	if (toPlace_.isEmpty() || placeUntil_.hasExpired()) {
+		toPlace_.clear();
+		placeTimer_.stop();
+	}
 }
 
 void StudioController::addCapture(const QString &kindKey, const QString &value, const QString &label)

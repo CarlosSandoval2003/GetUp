@@ -91,6 +91,14 @@ Window {
         studio: win.studio
         saveText: win.saveText
         onResetLayout: win.resetLayout()
+        onRunSetup: { close(); setup.open() }
+    }
+    SetupWindow {
+        id: setup
+        objectName: "setup"
+        palette: win.palette
+        studio: win.studio
+        onStreamWanted: settings.open("stream")
     }
     GoLiveDialog {
         id: goLiveDialog

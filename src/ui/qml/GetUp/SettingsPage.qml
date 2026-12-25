@@ -71,7 +71,7 @@ Flickable {
     contentWidth: width
     contentHeight: col.implicitHeight
     boundsBehavior: Flickable.StopAtBounds
-    ScrollBar.vertical: ScrollBar { policy: root.contentHeight > root.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded } // says that there is more below
+    ScrollBar.vertical: ScrollBar { policy: root.height > 0 && root.contentHeight > root.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded } // says that there is more below
     onVisibleChanged: if (visible) contentY = 0
     readonly property Item focused: Window.activeFocusItem
     onFocusedChanged: { // the keyboard can reach a control that is scrolled away

@@ -456,6 +456,81 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		win->resize(was);
 	}
 
+	{ // P07-03: the setup of the first start. No camera is switched on here, only its name is read
+		const QString home = studio.scenes().first().toMap()["id"].toString();
+		studio.addScene("Setup");
+		const QString scene = studio.scenes().last().toMap()["id"].toString();
+		waitFor([&] { return studio.scenes().last().toMap()["program"].toBool(); }, 3000);
+		auto *setup = win->findChild<QQuickWindow *>("setup");
+		auto step = [&] { return setup->property("step").toInt(); };
+		auto pick = [&](const char *combo, const QString &value) {
+			QQuickItem *c = shownItem(setup->contentItem(), combo);
+			return c && c->isEnabled() && QMetaObject::invokeMethod(c, "picked", Q_ARG(QString, value));
+		};
+		auto keep = [&](const char *name) {
+			waitFor([] { return false; }, 200);
+			if (const QString base = arg("--screenshot"); !base.isEmpty())
+				check(setup->grabWindow().save(QString(base).replace(".png", QString("-setup-%1.png").arg(name))), "setup screenshot saved");
+		};
+		check(studio.setupPending() && !setup->isVisible(), "a new data folder has the setup pending, and a test does not get it by itself");
+		QQuickWindow *settings = openSettings(win, "appearance");
+		check(clickItem(settings, "runSetup") && setup->isVisible() && !settings->isVisible() && step() == 0, "Settings opens the setup");
+		QQuickItem *logo = shownItem(setup->contentItem(), "logo");
+		auto star = [&] { return logo && !logo->childItems().isEmpty() ? logo->childItems().last()->opacity() : -1; };
+		check(star() == 1 || !studio.appearance()["systemReducedMotion"].toBool(), "without motion the logo is there at once");
+		if (logo) { // also where Windows has its animations off
+			logo->setProperty("still", false);
+			QMetaObject::invokeMethod(logo, "play");
+		}
+		waitFor([] { return false; }, 600);
+		check(star() == 0, "the logo moves: the star comes last");
+		keep("logo-moving");
+		check(waitFor([&] { return star() == 1; }, 2000), "and it lands");
+		waitFor([] { return false; }, 400);
+		keep("welcome");
+		check(shownItem(setup->contentItem(), "logo") && setup->activeFocusItem() && setup->activeFocusItem()->objectName() == "setupNext", "it starts with the logo, and Enter goes on");
+		sendKey(setup, Qt::Key_Return);
+		const QVariantList screens = setup->property("displays").toList();
+		check(step() == 1 && !screens.isEmpty(), "then it asks what to show, with the screens there are");
+		const QString shown = screens.value(0).toMap()["value"].toString();
+		check(pick("setupDisplay", shown) && studio.items().isEmpty(), "a choice adds nothing yet");
+		keep("picture");
+		check(clickItem(setup, "setupNext") && step() == 2 && studio.audio()["mic"].toMap()["state"].toString() == "off", "the microphone stays off");
+		keep("sound");
+		check(clickItem(setup, "setupNext") && step() == 3, "the last question");
+		check(pick("setupQuality", "1280x720@30") && studio.videoSettings()["height"].toInt() == 720 && studio.videoSettings()["fps"].toString() == "30", "the quality is size and frame rate at once");
+		check(pick("setupQuality", "1920x1080@60") && studio.videoSettings()["height"].toInt() == 1080 && studio.videoSettings()["fps"].toString() == "60", "and back");
+		const auto adapters = studio.gpu()["choices"].toList().size();
+		QQuickItem *adapter = shownItem(setup->contentItem(), "setupAdapter");
+		check(adapters > 1 ? adapter && adapter->property("count").toInt() == adapters : !adapter, "the graphics adapter is asked only where there are several");
+		check(pick("setupEncoder", "obs_x264") && studio.recordingSettings()["videoEncoder"].toString() == "obs_x264" && studio.streamSettings()["videoEncoder"].toString() == "obs_x264", "one encoder for recordings and streams");
+		keep("quality");
+		check(clickItem(setup, "setupBack") && step() == 2 && clickItem(setup, "setupNext") && clickItem(setup, "setupNext") && step() == 4 && studio.items().size() == 1 && !studio.setupPending(), "Finish adds the screen, and the setup is done");
+		auto place = [&](int i) { studio.selectItem(studio.items().value(i).toMap()["id"].toString()); return studio.selection(); };
+		check(waitFor([&] { const QVariantMap g = place(0); return qAbs(g["width"].toDouble() - 1920) < 2 || qAbs(g["height"].toDouble() - 1080) < 2; }, 5000), "the screen fills the picture");
+		keep("ready");
+		check(!shownItem(setup->contentItem(), "setupBack") && !shownItem(setup->contentItem(), "setupSkip") && clickItem(setup, "setupStream") && !setup->isVisible() && settings->isVisible() && settings->property("page").toString() == "stream",
+		      "from there to where to stream");
+		settings->close();
+		const QVariantMap screen{{"kind", "display"}, {"value", shown}, {"label", "Screen"}}, corner{{"kind", "display"}, {"value", shown}, {"label", "Corner"}, {"corner", true}};
+		studio.finishSetup({screen});
+		check(studio.items().size() == 1, "a scene with sources stays as it is");
+		QMetaObject::invokeMethod(setup, "open");
+		waitFor([] { return false; }, 200);
+		sendKey(setup, Qt::Key_Return);
+		check(!pick("setupDisplay", shown) && shownText(setup, "setupPictureNote").contains("already has sources"), "and the setup says so");
+		sendKey(setup, Qt::Key_Escape);
+		check(waitFor([&] { return !setup->isVisible(); }, 1000) && studio.items().size() == 1, "Escape leaves everything as it is");
+		studio.removeItem(studio.items().first().toMap()["id"].toString());
+		studio.finishSetup({screen, corner}); // like a screen and a camera
+		check(studio.items().size() == 2 && waitFor([&] { return qAbs(place(1)["width"].toDouble() - 480) < 2; }, 5000), "the second one is small");
+		const QVariantMap g = place(1);
+		check(qAbs(g["x"].toDouble() + g["width"].toDouble() - 1890) < 2 && qAbs(g["y"].toDouble() + g["height"].toDouble() - 1050) < 2, "in the lower right corner");
+		studio.selectScene(home);
+		waitFor([&] { return studio.scenes().first().toMap()["program"].toBool(); }, 3000);
+		studio.deleteScene(scene);
+	}
+
 	// E5: direct editing on the preview with REAL mouse events sent to the native child window (PreviewHost's event filter ->
 	// controller). Pixel units: device pixels of the surface; canvas = (device - fit offset) / fit scale.
 	{
@@ -891,6 +966,10 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 	{
 		const QVariantMap g = studio.gpu();
 		check(!g["choices"].toList().isEmpty() && !g["activeName"].toString().isEmpty() && !g["restartNeeded"].toBool(), "graphics adapters are listed and the active one is named");
+		QQuickWindow *settings = openSettings(win, "advanced");
+		QQuickItem *list = shownItem(settings->contentItem(), "adapter");
+		check(list && list->property("count").toInt() == g["choices"].toList().size() && list->property("currentIndex").toInt() >= 0, "Settings shows them");
+		settings->close();
 		studio.setGpuAdapter(99);
 		check(!studio.message().isEmpty() && studio.gpu()["saved"].toInt() == g["active"].toInt(), "an unknown adapter is refused");
 		check(studio.captureStatus(studio.items().isEmpty() ? QString() : studio.items().first().toMap()["id"].toString()).isEmpty(), "a colour source has no capture status");
@@ -1790,6 +1869,9 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		auto *settings = openSettings(win, "appearance");
 		const struct { const char *name, *theme; bool contrast; const char *canvas; } looks[] = {
 			{"dark", "dark", false, "#101116"}, {"light", "light", false, "#f4f4f7"}, {"hc-dark", "dark", true, "#000000"}, {"hc-light", "light", true, "#ffffff"}};
+		auto *setup = win->findChild<QQuickWindow *>("setup");
+		if (!base.isEmpty())
+			QMetaObject::invokeMethod(setup, "open");
 		for (const auto &l : looks) {
 			studio.setAppearance("theme", l.theme);
 			studio.setAppearance("highContrast", l.contrast);
@@ -1800,6 +1882,15 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			if (!base.isEmpty())
 				check(win->grabWindow().save(QString(base).replace(".png", QString("-look-%1.png").arg(l.name))) && settings->grabWindow().save(QString(base).replace(".png", QString("-settings-%1.png").arg(l.name))), l.name);
 		}
+		for (int i = 0; i < 6 && !base.isEmpty(); ++i) { // the setup: its first and its fullest page
+			studio.setAppearance("highContrast", i > 1);
+			studio.setAppearance("theme", i > 3 ? "dark" : "light");
+			setup->setProperty("step", i % 2 * 3);
+			waitFor([] { return false; }, i == 0 ? 1600 : 200);
+			check(setup->grabWindow().save(QString(base).replace(".png", QString("-setup-look-%1.png").arg(i))), "setup screenshot saved");
+		}
+		setup->close();
+		studio.setAppearance("theme", "light");
 		studio.setAppearance("theme", "neon");
 		check(!studio.message().isEmpty() && studio.appearance()["theme"].toString() == "light", "unknown theme refused");
 		studio.setAppearance("reducedMotion", "yes");
@@ -2568,6 +2659,8 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 	}
 	if (phase == "verify") {
 		check(studio.notice().contains("did not close normally"), "the crash is reported");
+		check(studio.setupPending(), "a setup that was not finished waits for the next start");
+		studio.finishSetup({});
 		const int pi = QCoreApplication::arguments().indexOf("--screenshot");
 		if (pi >= 0 && pi + 1 < QCoreApplication::arguments().size()) {
 			waitFor([] { return false; }, 400);
@@ -2959,6 +3052,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 	}
 	if (phase.startsWith("clean")) {
 		check(studio.notice().isEmpty(), "after a normal exit there is no crash notice");
+		check(!studio.setupPending(), "a setup that was skipped does not come back");
 		check(studio.clips().size() == 2 && !studio.clips()[0].toMap()["missing"].toBool(), "the replay that was being saved when the app closed is in the list");
 		check(studio.scenes().size() == 2 && studio.streamSettings()["hasKey"].toBool() && studio.recordingSettings()["container"].toString() == "mp4" && studio.videoSettings()["width"].toInt() == 1920 && studio.videoSettings()["fps"].toString() == "60", "everything is still there (canvas as the video phase left it)");
 	}
@@ -3023,6 +3117,8 @@ int main(int argc, char *argv[])
 			studio.addSource("color", "Gray");
 			win->raise();
 			win->requestActivate();
+		} else if (studio.setupPending() && !selftest && !app.arguments().contains("--persist-phase")) { // false too when the engine did not start
+			QMetaObject::invokeMethod(win->findChild<QQuickWindow *>("setup"), "open");
 		}
 	}
 

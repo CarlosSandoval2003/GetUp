@@ -51,7 +51,7 @@ Button {
              : root.down || root.selected ? Theme.surfaceSelected : root.hovered ? Theme.surfaceRaised : Theme.surface
         opacity: root.enabled ? 1.0 : 0.6
         border.width: root.visualFocus ? 2 : 1
-        border.color: root.visualFocus || root.selected ? Theme.accent : root.danger && root.enabled ? Theme.danger : Theme.borderControl
+        border.color: root.visualFocus && root.primary ? Theme.textPrimary : root.visualFocus || root.selected ? Theme.accent : root.danger && root.enabled ? Theme.danger : Theme.borderControl
         Behavior on color { ColorAnimation { duration: root.down ? Theme.motionPress : Theme.motionHover } }
     }
     ToolTip.visible: glyph !== "" && text === "" && (hovered || visualFocus)
