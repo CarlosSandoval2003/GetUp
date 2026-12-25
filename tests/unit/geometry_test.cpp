@@ -43,6 +43,7 @@ int main()
 		// a tiny box: the nearest handle wins, not the first
 		const Rect tiny{0, 0, 6, 6};
 		CHECK(hitHandle(tiny, {5, 5}, 8) == Handle::BottomRight, "nearest handle on a tiny box");
+		CHECK(hitHandle(tiny, {3, 3}, 8) == Handle::None && hitHandle(tiny, {9, 9}, 8) == Handle::BottomRight, "its middle moves it, and around it the handles are as big as ever");
 	}
 
 	// resize: the opposite side stays, corners keep the aspect, nothing flips
@@ -99,6 +100,17 @@ int main()
 		CHECK(v0 && g.size() == 1, "guide at x=0 only (got %zu)", g.size());
 		CHECK(alignedGuides(Rect{3, 200, 100, 100}, t, 0.5f).empty(), "not aligned, no guide");
 		CHECK(alignedGuides(Rect{910, 490, 100, 100}, t, 0.5f).size() == 2, "centered both ways: two guides");
+	}
+
+	{ // a picture in a box: whole, or filling it
+		Placement p = placeIn(1920, 1080, Rect{0, 640, 1080, 640}, false);
+		CHECK(eq(p.scale, 0.5625f) && eq(p.x, 0) && eq(p.y, 656.25f) && p.cutX == 0 && p.cutY == 0, "whole: %g at %g,%g", p.scale, p.x, p.y);
+		p = placeIn(1920, 1080, Rect{0, 0, 1080, 1920}, true); // 607.5 of the 1920 columns fit: 656 cut on each side leave 608
+		CHECK(p.cutX == 656 && p.cutY == 0 && p.x <= 0 && p.x > -2 && eq(p.y, 0), "filled: cut %d,%d at %g,%g", p.cutX, p.cutY, p.x, p.y);
+		p = placeIn(1080, 1920, Rect{0, 0, 1080, 640}, true);
+		CHECK(p.cutX == 0 && p.cutY == 640 && eq(p.scale, 1) && eq(p.y, 0), "a tall one loses its top and bottom: cut %d,%d", p.cutX, p.cutY);
+		p = placeIn(1080, 640, Rect{0, 0, 1080, 640}, true);
+		CHECK(p.cutX == 0 && p.cutY == 0 && eq(p.scale, 1), "the same shape is not cut");
 	}
 
 	if (failures) {

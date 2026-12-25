@@ -22,7 +22,7 @@ bool quadContains(const Point (&corners)[4], Point p); // works for rotated and 
 
 enum class Handle { None, TopLeft, Top, TopRight, Right, BottomRight, Bottom, BottomLeft, Left };
 Point handlePoint(const Rect &box, Handle h);
-// The handle of `box` nearest to p within `radius`, or None.
+// The handle of `box` nearest to p within `radius`, or None. Inside a small box they reach less, so its middle can still be dragged.
 Handle hitHandle(const Rect &box, Point p, float radius);
 // `box` after dragging handle `h` to `pointer`: the opposite edge or corner stays put, an edge handle moves one axis, a corner
 // keeps the start aspect ratio when keepAspect. A side never gets smaller than minSize (no accidental mirroring).
@@ -42,6 +42,13 @@ struct Snap {
 Snap snapMove(const Rect &box, const SnapTargets &t, float threshold);
 // Resize: snaps the pointer coordinate of the axes `h` moves.
 Point snapPointer(Point pointer, Handle h, const SnapTargets &t, float threshold);
+
+// A picture of w x h in the middle of `box`: whole, or filling all of it with what does not fit cut off on both sides.
+struct Placement {
+	float scale = 1, x = 0, y = 0; // where its top-left corner goes
+	int cutX = 0, cutY = 0;        // picture pixels cut from EACH side
+};
+Placement placeIn(int w, int h, const Rect &box, bool fill);
 
 struct Guide {
 	bool vertical = true; // a vertical line at x = at, else a horizontal line at y = at

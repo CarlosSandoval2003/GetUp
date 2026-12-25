@@ -105,6 +105,21 @@ const SceneInfo *findScene(const std::vector<SceneInfo> &v, const Id &id)
 	return nullptr;
 }
 
+// A picture that a media source can open. The path uses "/", as it goes into JSON.
+std::string writeBmp(int w, int h)
+{
+	const uint32_t bytes = uint32_t(w * h * 4), all = 54 + bytes;
+	uint8_t head[54] = {'B', 'M'};
+	auto put = [&](int at, uint32_t v) { std::memcpy(head + at, &v, 4); };
+	put(2, all), put(10, 54), put(14, 40), put(18, uint32_t(w)), put(22, uint32_t(h)), put(26, 1 | 32 << 16), put(34, bytes);
+	const auto path = std::filesystem::temp_directory_path() / ("getup-vertical-" + std::to_string(GetCurrentProcessId()) + ".bmp");
+	std::ofstream f(path, std::ios::binary);
+	f.write(reinterpret_cast<const char *>(head), sizeof head);
+	const std::string pixels(bytes, '\x60');
+	f.write(pixels.data(), std::streamsize(pixels.size()));
+	return path.generic_string();
+}
+
 bool sourceActive(const Studio &st, const Id &id)
 {
 	for (const auto &s : st.sources())
@@ -117,6 +132,7 @@ bool sourceActive(const Studio &st, const Id &id)
 
 int main()
 {
+	std::setvbuf(stdout, nullptr, _IONBF, 0); // what it printed is still there after a crash
 	// ---- pure geometry (no engine) ----
 	{
 		const PreviewFit f = fitCanvas(1920, 1080, 1000, 1000); // pillar/letterbox: width limited
@@ -1272,6 +1288,171 @@ int main()
 		CHECK_OK(b.importJson(R"({"scenes":[]})", warn));
 		CHECK(b.scenes().empty() && b.sources().empty() && b.programScene().empty(), "an empty collection empties the studio");
 	} // both studios destroyed before the runtime
+
+	const std::string bmp = writeBmp(1280, 720);
+	{ // ---- the vertical format (P08-03) ----
+		Studio s(rt);
+		std::vector<std::string> warn;
+		auto media = [](const std::string &file) { return R"({"is_local_file":true,"looping":true,"local_file":")" + file + "\"}"; };
+		const auto sc = s.createScene("Game");
+		const auto back = s.createSource("color_source_v3", "Background", R"({"color":4278190335,"width":1920,"height":1080})");
+		const auto game = s.createSource("ffmpeg_source", "Game", media(bmp));
+		const auto cam = s.createSource("dshow_input", "Camera", "{}"); // no device chosen: nothing opens, and it never has a size
+		const auto logo = s.createSource("color_source_v3", "Logo", R"({"color":4294967295,"width":400,"height":200})");
+		CHECK(sc && back && game && cam && logo, "fixtures");
+		const Id scene = *sc.value;
+		const Id iBack = *s.addItem(scene, *back.value).value, iCam = *s.addItem(scene, *cam.value).value, iGame = *s.addItem(scene, *game.value).value, iLogo = *s.addItem(scene, *logo.value).value;
+		CHECK_OK(s.setProgramScene(scene));
+		CHECK(waitUntil([&] { return s.itemInfo(iGame).sourceWidth == 1280; }), "the game has a picture");
+		CHECK_OK(s.setTransform(iLogo, ItemTransform{100, 800, 1, 1, 0, 0, 0, 0, 0}));
+		auto box = [&](const Id &id) { return boundsOf(s.itemInfo(id).corners); };
+		auto is = [](const Rect &r, float x, float y, float w, float h, float eps = 1) {
+			return std::fabs(r.x - x) <= eps && std::fabs(r.y - y) <= eps && std::fabs(r.w - w) <= eps && std::fabs(r.h - h) <= eps;
+		};
+		auto say = [](const Rect &r) { return std::to_string(r.x) + "," + std::to_string(r.y) + " " + std::to_string(r.w) + "x" + std::to_string(r.h); };
+		auto names = [&](const Id &id) {
+			std::string out;
+			for (const ItemInfo &i : s.scene(id).items)
+				out += i.sourceName + " ";
+			return out;
+		};
+		const Id vScene = verticalOf(scene), vGame = verticalOf(iGame), vLogo = verticalOf(iLogo), vCam = verticalOf(iCam), vBack = verticalOf(iBack);
+
+		CHECK(!s.vertical() && s.scene(vScene).id.empty() && s.arrangeVertical(scene, Layout::FullGame).error.code == "not_found", "off until it is asked for");
+		CHECK_OK(s.setVertical(true));
+		obs_video_info ovi{};
+		CHECK(s.vertical() && obs_canvas_get_video_info(s.verticalCanvas(), &ovi) && ovi.output_width == 1080 && ovi.output_height == 1920, "a canvas of its own");
+		CHECK(s.scenes().size() == 1 && s.sources().size() == 4, "the same scene and the same sources, opened once");
+		// Camera above, game below: the default. The game goes under the camera although it is over it in the horizontal format.
+		CHECK(names(scene) == "Background Camera Game Logo " && names(vScene) == "Background Game Camera Logo ", "order: %s", names(vScene).c_str());
+		CHECK(is(box(vGame), 0, 640, 1080, 1280, 4) && s.itemInfo(vGame).transform.cropLeft == s.itemInfo(vGame).transform.cropRight && s.itemInfo(vGame).transform.cropLeft > 300, "the game fills the lower two thirds: %s", say(box(vGame)).c_str());
+		CHECK(s.itemInfo(vGame).transform.scaleX == s.itemInfo(vGame).transform.scaleY, "cut, not stretched");
+		CHECK(box(vBack).x <= 0 && box(vBack).y <= 1 && box(vBack).right() >= 1080 && box(vBack).bottom() >= 1919, "the background covers it all: %s", say(box(vBack)).c_str());
+		CHECK(is(box(vLogo), 56.25f, 1543.7f, 225, 112.5f, 2), "the logo stays in its corner: %s", say(box(vLogo)).c_str());
+		CHECK(is(box(iLogo), 100, 800, 400, 200) && is(box(iGame), 0, 0, 1280, 720), "the horizontal format is as it was");
+		CHECK(s.settle(), "the camera still waits for a picture");
+
+		// Each format has its own place, and undo goes back one by one.
+		CHECK_OK(s.setTransform(vLogo, ItemTransform{10, 20, 2, 2, 0, 0, 0, 0, 0}));
+		CHECK_OK(s.setTransform(iLogo, ItemTransform{300, 300, 1, 1, 0, 0, 0, 0, 0}));
+		CHECK(is(box(vLogo), 10, 20, 800, 400) && is(box(iLogo), 300, 300, 400, 200), "moved apart");
+		CHECK_OK(s.undo());
+		CHECK_OK(s.undo());
+		CHECK(is(box(vLogo), 56.25f, 1543.7f, 225, 112.5f, 2) && is(box(iLogo), 100, 800, 400, 200), "and back");
+		CHECK_OK(s.arrangeItem(vLogo, Arrange::Fit));
+		CHECK(is(box(vLogo), 0, 690, 1080, 540), "fit is about the vertical picture there: %s", say(box(vLogo)).c_str());
+		CHECK_OK(s.undo());
+
+		// The eye. Hidden in horizontal is hidden in both.
+		auto eyes = [&](const Id &id) { return std::string(s.itemInfo(id).visible ? "H" : "-") + (s.itemInfo(verticalOf(id)).visible ? "V" : "-"); };
+		std::string trail;
+		auto eye = [&](const Id &id, bool on) { s.setVisible(id, on); trail += eyes(iLogo) + " "; };
+		eye(iLogo, false), eye(iLogo, true), eye(vLogo, false), eye(iLogo, false), eye(iLogo, true), eye(iLogo, false), eye(vLogo, true), eye(iLogo, true);
+		CHECK(trail == "-- HV H- -- H- -- -V HV ", "hiding and showing: %s", trail.c_str());
+		trail.clear();
+		for (int i = 0; i < 8; ++i)
+			s.undo(), trail += eyes(iLogo) + " ";
+		CHECK(trail == "-V -- H- -- H- HV -- HV ", "and undone: %s", trail.c_str());
+
+		// Adding and removing are about both.
+		const auto extra = s.createSource("color_source_v3", "Extra", R"({"width":200,"height":100})");
+		const Id iExtra = *s.addItem(vScene, *extra.value).value;
+		CHECK(!isVertical(iExtra) && s.scene(scene).items.size() == 5 && s.scene(vScene).items.size() == 5, "added in both");
+		CHECK_OK(s.setTransform(verticalOf(iExtra), ItemTransform{7, 8, 1, 1, 0, 0, 0, 0, 0}));
+		CHECK_OK(s.removeItem(verticalOf(iExtra)));
+		CHECK(s.scene(scene).items.size() == 4 && s.scene(vScene).items.size() == 4, "removed from both");
+		CHECK_OK(s.undo());
+		CHECK(s.scene(scene).items.size() == 5 && s.itemInfo(verticalOf(iExtra)).transform.posX == 7, "and back where it was");
+		CHECK_OK(s.undo());
+		CHECK_OK(s.undo());
+		CHECK(s.scene(vScene).items.size() == 4, "undo of adding");
+
+		// The ready-made arrangements.
+		CHECK_OK(s.setLocked(vLogo, true));
+		CHECK_OK(s.setTransform(vBack, ItemTransform{5, 5, 1, 1, 0, 0, 0, 0, 0}));
+		CHECK_OK(s.arrangeVertical(scene, Layout::WholeGame));
+		CHECK(is(box(vGame), 0, 656.25f, 1080, 607.5f) && s.undoFormat() == Format::Vertical, "the whole game: %s", say(box(vGame)).c_str());
+		CHECK(box(vBack).right() >= 1080 && box(vBack).x <= 0, "the rest too");
+		CHECK_OK(s.arrangeVertical(scene, Layout::FullGame));
+		CHECK(is(box(vGame), 0, 0, 1080, 1920, 4) && names(vScene) == "Background Game Camera Logo ", "the game in full: %s", say(box(vGame)).c_str());
+		CHECK(is(box(iGame), 0, 0, 1280, 720) && is(box(iBack), 0, 0, 1920, 1080), "none of it touches the horizontal format");
+		CHECK_OK(s.undo());
+		CHECK_OK(s.undo());
+		CHECK(is(box(vGame), 0, 640, 1080, 1280, 4) && s.itemInfo(vBack).transform.posX == 5, "one undo for each");
+
+		const Id iTwo = *s.addItem(scene, *game.value).value;
+		CHECK(is(box(verticalOf(iTwo)), 0, 0, 1080, 1920, 4) == false && s.undoFormat() == Format::Both, "undone, new sources follow the first arrangement again: %s", say(box(verticalOf(iTwo))).c_str());
+		CHECK_OK(s.undo());
+		const Id iFull = *s.addItem(scene, *back.value).value; // at once, before libobs draws it for the first time
+		CHECK(box(verticalOf(iFull)).x < 0 && is(Rect{0, box(verticalOf(iFull)).y, 1, box(verticalOf(iFull)).h}, 0, 0, 1, 1920), "a full picture added with the format on covers it all: %s", say(box(verticalOf(iFull))).c_str());
+		CHECK_OK(s.undo());
+
+		// Off keeps the arrangement; so does the file, on or off.
+		CHECK_OK(s.setVisible(vLogo, false));
+		auto arrangement = [&] {
+			std::string out;
+			for (const ItemInfo &i : s.scene(vScene).items)
+				out += i.sourceName + (i.visible ? " " : " hidden ") + (i.locked ? "locked " : "") + std::to_string(i.transform.posX) + " " + std::to_string(i.transform.scaleX) + " " + std::to_string(i.transform.cropLeft) + "; ";
+			return out;
+		};
+		const std::string was = arrangement();
+		CHECK_OK(s.setVertical(false));
+		CHECK(!s.vertical() && s.itemInfo(vGame).id.empty() && s.scene(vScene).id.empty() && s.scene(scene).items.size() == 4, "off");
+		CHECK_OK(s.undo()); // the last one that is not about the vertical format: where the logo went
+		CHECK(s.itemInfo(iLogo).transform.posX == 0, "undo skips what belonged to it");
+		CHECK_OK(s.redo());
+		const std::string offJson = s.exportJson();
+		CHECK_OK(s.setVertical(true));
+		CHECK(arrangement() == was, "on again:\n    %s\n    %s", arrangement().c_str(), was.c_str());
+		const std::string onJson = s.exportJson();
+		CHECK_OK(s.importJson(onJson, warn));
+		CHECK(s.vertical() && warn.empty() && arrangement() == was, "loaded:\n    %s", arrangement().c_str());
+		CHECK(!s.canUndo(), "loading is not an edit");
+		CHECK_OK(s.importJson(offJson, warn));
+		CHECK(!s.vertical(), "saved off, loaded off");
+		CHECK_OK(s.setVertical(true));
+		CHECK(arrangement() == was, "with its arrangement");
+
+		// Scenes: a new one, a copy, and one deleted and brought back.
+		CHECK(s.createScene("Second") && s.scenes().size() == 2 && s.scene(verticalOf(s.scenes()[1].id)).items.empty() && !s.scene(verticalOf(s.scenes()[1].id)).id.empty(), "a new scene has both");
+		const Id copy = *s.duplicateScene(scene, "Copy").value;
+		CHECK(s.scene(verticalOf(copy)).items.size() == 4 && s.scene(verticalOf(copy)).items[1].transform.scaleX == s.scene(vScene).items[1].transform.scaleX && !s.scene(verticalOf(copy)).items[3].visible, "a copy keeps the arrangement");
+		CHECK_OK(s.setProgramScene(copy));
+		pumpFor(100);
+		SourceRef on(obs_canvas_get_channel(s.verticalCanvas(), 0));
+		SourceRef shown(on ? obs_transition_get_active_source(on.get()) : nullptr);
+		CHECK(shown.get() == s.sceneSource(verticalOf(copy)), "the vertical program follows the cut");
+		shown.reset(), on.reset();
+		CHECK_OK(s.deleteScene(scene));
+		CHECK(s.scene(vScene).id.empty(), "deleted in both");
+		CHECK_OK(s.undo());
+		CHECK(arrangement() == was, "and back with its arrangement");
+
+		// A capture that starts later.
+		const auto late = s.createSource("ffmpeg_source", "Late", "{}");
+		const Id lone = *s.createScene("Late").value, iLate = *s.addItem(lone, *late.value).value;
+		CHECK_OK(s.setTransition("fade_transition", 50));
+		CHECK_OK(s.setProgramScene(lone));
+		CHECK(s.settle() && s.itemInfo(verticalOf(iLate)).sourceWidth == 0, "it has no size yet");
+		CHECK_OK(s.updateSource(*late.value, media(bmp)));
+		CHECK(waitUntil([&] { return !s.settle(); }) && is(box(verticalOf(iLate)), 0, 0, 1080, 1920, 4), "placed as soon as it has: %s", say(box(verticalOf(iLate))).c_str());
+
+		// libobs restores this canvas with the old frame rate.
+		CHECK(rt.resetVideo(1280, 720, 30, 1).code.empty(), "another size and frame rate");
+		CHECK_OK(s.videoChanged());
+		CHECK(obs_canvas_get_video_info(s.verticalCanvas(), &ovi) && ovi.fps_num == 30 && ovi.base_height == 1920, "%u fps, %u high", ovi.fps_num, ovi.base_height);
+		CHECK(is(box(verticalOf(iLate)), 0, 0, 1080, 1920, 4), "and the arrangement does not move");
+		CHECK(rt.resetVideo(1920, 1080, 60, 1).code.empty(), "back");
+		CHECK_OK(s.videoChanged());
+
+		CHECK(s.importJson(R"({"sources":[],"scenes":[{"id":"v:a","name":"A"}]})", warn).error.code == "collection_invalid", "a file cannot use the ids of the vertical format");
+		CHECK_OK(s.prepareScene(scene));
+		CHECK_OK(s.setVertical(false));
+		CHECK_OK(s.setVertical(true));
+		CHECK_OK(s.prepareScene({}));
+	}
+	std::error_code gone; // the sources that had it open are gone
+	CHECK(std::filesystem::remove(bmp, gone), "the test picture: %s", gone.message().c_str());
 
 
 	created.value->reset();

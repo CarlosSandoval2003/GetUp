@@ -101,6 +101,11 @@ StudioController::StudioController(QObject *parent) : QObject(parent), dataDir_(
 		if (!studio_ || studio_->preparedReady() || cutDeadline_.hasExpired())
 			finishCut();
 	});
+	settleTimer_.setInterval(250);
+	connect(&settleTimer_, &QTimer::timeout, this, [this] {
+		if (!studio_ || !studio_->settle())
+			refresh(); // also stops it
+	});
 	audioTimer_.setInterval(33);
 	connect(&audioTimer_, &QTimer::timeout, this, &StudioController::pollAudio);
 	vcamTimer_.setInterval(500);
@@ -281,7 +286,41 @@ void StudioController::syncDisplays()
 	if (!preview_ || !studio_)
 		return;
 	const bool showPreviewScene = studioMode_ && !studio_->previewScene().empty();
-	preview_->setScene(showPreviewScene ? studio_->sceneSource(studio_->previewScene()) : nullptr);
+	preview_->setScene(showPreviewScene ? studio_->sceneSource(shownScene()) : nullptr, editVertical_ ? studio_->verticalCanvas() : nullptr);
+}
+
+void StudioController::setVertical(bool on)
+{
+	if (!studio_)
+		return;
+	editVertical(false); // the preview lets go of it
+	const Status s = studio_->setVertical(on);
+	editVertical(on && s.ok());
+	if (!s.ok())
+		report(s);
+}
+
+void StudioController::editVertical(bool on)
+{
+	drag_ = {};
+	editVertical_ = on && studio_ && studio_->vertical();
+	if (!selected_.empty())
+		selected_ = editVertical_ ? getup::obs::verticalOf(getup::obs::horizontalOf(selected_)) : getup::obs::horizontalOf(selected_);
+	refresh();
+}
+
+void StudioController::arrangeVertical(const QString &layout)
+{
+	static const QMap<QString, getup::obs::Layout> layouts{{"cameraAbove", getup::obs::Layout::CameraAbove}, {"fullGame", getup::obs::Layout::FullGame}, {"wholeGame", getup::obs::Layout::WholeGame}};
+	if (studio_ && layouts.contains(layout))
+		report(studio_->arrangeVertical(editScene(), layouts[layout]));
+}
+
+// An undo or a redo is shown in the format it is about.
+void StudioController::showFormat(getup::obs::Format f)
+{
+	if (f != getup::obs::Format::Both && studio_->vertical() && (f == getup::obs::Format::Vertical) != editVertical_)
+		editVertical(!editVertical_);
 }
 
 void StudioController::setStudioMode(bool on)
@@ -410,6 +449,12 @@ void StudioController::refresh()
 		emit projectorsChanged(); // a deleted scene takes its projector with it
 	if (studio_ && studioMode_ && studio_->previewScene().empty() && !studio_->programScene().empty())
 		studio_->setPreviewScene(studio_->programScene()); // e.g. after loading another collection
+	if (editVertical_ && !studio_->vertical()) // e.g. another collection
+		editVertical_ = false;
+	if (studio_ && studio_->settle())
+		settleTimer_.start();
+	else
+		settleTimer_.stop();
 	markDirty(); // every studio edit ends here; selection-only refreshes cost one identical autosave
 	scenes_.clear();
 	items_.clear();
@@ -421,18 +466,16 @@ void StudioController::refresh()
 		for (const SceneInfo &s : studio_->scenes()) {
 			scenes_.append(QVariantMap{{"id", QString::fromStdString(s.id)}, {"name", QString::fromStdString(s.name)}, {"program", s.id == program},
 						   {"preview", studioMode_ && s.id == studio_->previewScene()}, {"editing", s.id == edit}});
-			if (s.id != edit)
-				continue;
-			for (const ItemInfo &i : s.items) {
-				items_.append(QVariantMap{{"id", QString::fromStdString(i.id)},
-							  {"name", QString::fromStdString(i.sourceName)},
-							  {"visible", i.visible},
-							  {"locked", i.locked}});
-				if (i.id == selected_)
-					for (const SourceInfo &src : sources)
-						if (src.id == i.sourceId)
-							selection_ = selectionMap(i, src);
-			}
+		}
+		for (const ItemInfo &i : studio_->scene(shownScene()).items) {
+			items_.append(QVariantMap{{"id", QString::fromStdString(i.id)},
+						  {"name", QString::fromStdString(i.sourceName)},
+						  {"visible", i.visible},
+						  {"locked", i.locked}});
+			if (i.id == selected_)
+				for (const SourceInfo &src : sources)
+					if (src.id == i.sourceId)
+						selection_ = selectionMap(i, src);
 		}
 		if (selection_.isEmpty())
 			selected_.clear(); // the item was removed or the on-air scene changed
@@ -674,7 +717,7 @@ bool StudioController::applyAppearance(const QString &key, const QVariant &value
 {
 	static const QMap<QString, QStringList> choices{{"theme", {"system", "dark", "light"}}, {"density", {"compact", "normal", "roomy"}}, {"style", {"solid", "glass"}}, {"glass", {"clear", "normal", "tinted"}},
 							{"textScale", {"0", "100", "110", "125", "150"}}}; // percent; 0 = the text size of Windows
-	const bool flag = key == "highContrast" || key == "reducedMotion" || key == "reducedTransparency" || key == "performance" || key == "preview";
+	const bool flag = key == "tiktokZones" || key == "highContrast" || key == "reducedMotion" || key == "reducedTransparency" || key == "performance" || key == "preview";
 	if (choices.contains(key) ? value.typeId() != QMetaType::QString || !choices[key].contains(value.toString()) : !flag || value.typeId() != QMetaType::Bool)
 		return false;
 	appearance_[key] = value;
@@ -729,7 +772,7 @@ QString StudioController::captureStatus(const QString &itemId)
 		return {};
 	for (const SceneInfo &sc : studio_->scenes())
 		for (const ItemInfo &i : sc.items)
-			if (i.id == itemId.toStdString())
+			if (i.id == getup::obs::horizontalOf(itemId.toStdString()))
 				for (const SourceInfo &src : studio_->sources())
 					if (src.id == i.sourceId) {
 						static const char *const kinds[] = {"monitor_capture", "display_capture", "window_capture", "game_capture", "dshow_input"};
@@ -1361,12 +1404,14 @@ Status StudioController::applyVideo(const QVariantMap &next)
 	if (!okW || !okH)
 		return Status{Error{"config_invalid", "Enter a whole number of pixels.", {}}};
 	if (runtime_) {
+		if (preview_ && editVertical_)
+			preview_->setScene(nullptr); // until the refresh that follows: it must not draw that canvas while it changes
 		const Error e = runtime_->resetVideo(uint32_t(w), uint32_t(h), f->num, f->den);
 		if (!e.code.empty())
 			return Status{e};
 	}
 	videoSettings_ = {{"width", w}, {"height", h}, {"fps", next["fps"].toString()}};
-	return {};
+	return studio_ ? studio_->videoChanged() : Status{};
 }
 
 Status StudioController::applyVideoSetting(const QString &key, const QVariant &value)
@@ -1933,25 +1978,21 @@ void StudioController::setRecordingSetting(const QString &key, const QVariant &v
 	markDirty();
 }
 
-void StudioController::undo() { if (studio_) finishCut(), report(studio_->undo()); }
-void StudioController::redo() { if (studio_) finishCut(), report(studio_->redo()); } // it can delete a scene: not the one about to go on air
+void StudioController::undo() { if (studio_) finishCut(), showFormat(studio_->undoFormat()), report(studio_->undo()); }
+void StudioController::redo() { if (studio_) finishCut(), showFormat(studio_->redoFormat()), report(studio_->redo()); } // it can delete a scene: not the one about to go on air
 
 bool StudioController::findItem(const Id &id, ItemInfo &item, SourceInfo &source) const
 {
 	if (!studio_)
 		return false;
-	for (const SceneInfo &s : studio_->scenes()) {
-		if (s.id != editScene())
-			continue;
-		for (const ItemInfo &i : s.items)
-			if (i.id == id)
-				for (const SourceInfo &src : studio_->sources())
-					if (src.id == i.sourceId) {
-						item = i;
-						source = src;
-						return true;
-					}
-	}
+	for (const ItemInfo &i : studio_->scene(shownScene()).items)
+		if (i.id == id)
+			for (const SourceInfo &src : studio_->sources())
+				if (src.id == i.sourceId) {
+					item = i;
+					source = src;
+					return true;
+				}
 	return false;
 }
 
@@ -2277,6 +2318,7 @@ void StudioController::finishSetup(const QVariantList &captures)
 	}
 	if (!items_.isEmpty()) // never over what is on air
 		return;
+	editVertical(false);
 	QStringList problems;
 	for (const QVariant &v : captures) {
 		const QVariantMap c = v.toMap();

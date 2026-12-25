@@ -52,6 +52,8 @@ Handle hitHandle(const Rect &box, Point p, float radius)
 	static const Handle all[] = {Handle::TopLeft, Handle::Top, Handle::TopRight, Handle::Right,
 				     Handle::BottomRight, Handle::Bottom, Handle::BottomLeft, Handle::Left};
 	Handle best = Handle::None;
+	if (p.x > box.x && p.x < box.right() && p.y > box.y && p.y < box.bottom())
+		radius = std::min(radius, std::min(box.w, box.h) / 4);
 	float bestD = radius * radius;
 	for (Handle h : all) {
 		const Point q = handlePoint(box, h);
@@ -139,6 +141,20 @@ Point snapPointer(Point p, Handle h, const SnapTargets &t, float threshold)
 	const bool y = h == Handle::TopLeft || h == Handle::Top || h == Handle::TopRight || h == Handle::BottomLeft || h == Handle::Bottom ||
 		       h == Handle::BottomRight;
 	return {x ? snapOne(p.x, t.xs, threshold) : p.x, y ? snapOne(p.y, t.ys, threshold) : p.y};
+}
+
+Placement placeIn(int w, int h, const Rect &box, bool fill)
+{
+	Placement p;
+	const float sx = box.w / w, sy = box.h / h;
+	p.scale = fill ? std::max(sx, sy) : std::min(sx, sy);
+	if (fill) { // rounded down: one pixel too many is not seen, a gap is
+		p.cutX = std::max(0, int((w - box.w / p.scale) / 2));
+		p.cutY = std::max(0, int((h - box.h / p.scale) / 2));
+	}
+	p.x = box.x + (box.w - (w - 2 * p.cutX) * p.scale) / 2;
+	p.y = box.y + (box.h - (h - 2 * p.cutY) * p.scale) / 2;
+	return p;
 }
 
 std::vector<Guide> alignedGuides(const Rect &b, const SnapTargets &t, float eps)

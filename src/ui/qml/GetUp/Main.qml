@@ -244,6 +244,7 @@ Window {
         else if (st !== "stopping") studio.stopReplay()
     }
     Shortcut { objectName: "shortcutSaveReplay"; sequence: "Ctrl+Shift+S"; context: Qt.ApplicationShortcut; enabled: win.studio !== null && !closeDialog.visible && win.studio.replay.state === "buffering"; onActivated: win.studio.saveReplay() }
+    readonly property var vertical: studio ? studio.vertical : ({ on: false, editing: false })
     readonly property bool previewOn: studio === null || studio.appearance.preview !== false
     function togglePause() {
         if (!studio) return
@@ -286,6 +287,13 @@ Window {
         GMenuItem { text: "Move down"; keys: "Alt+Down"; enabled: itemMenu.row < itemList.count - 1; onTriggered: win.moveItem(itemMenu.row, 1) }
         MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.borderSubtle } }
         GMenuItem { text: "Remove"; keys: "Del"; danger: true; onTriggered: win.removeItem(itemMenu.row) }
+    }
+    GMenu {
+        id: layoutMenu
+        objectName: "layoutMenu"
+        GMenuItem { objectName: "cameraAbove"; text: "Camera above, game below"; onTriggered: win.studio.arrangeVertical(objectName) }
+        GMenuItem { objectName: "fullGame"; text: "Game in full, small camera"; onTriggered: win.studio.arrangeVertical(objectName) }
+        GMenuItem { objectName: "wholeGame"; text: "Whole game, camera above"; onTriggered: win.studio.arrangeVertical(objectName) }
     }
     RowLayout {
         anchors.fill: parent
@@ -552,6 +560,17 @@ Window {
                         Accessible.role: Accessible.Heading
                         Accessible.name: "Preview: the scene being edited"
                     }
+                Text {
+                    objectName: "verticalNote"
+                    visible: win.vertical.editing
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "For now, streams and recordings are only horizontal."
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontCaption
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                }
                 Rectangle {
                     id: previewFrame
                     readonly property bool empty: win.studio !== null && win.studio.engineReady && win.studio.items.length === 0
@@ -702,6 +721,48 @@ Window {
                     onClicked: win.studio.setStudioMode(!win.studio.studioMode)
                 }
                 GButton {
+                    objectName: "verticalToggle"
+                    text: "Vertical format"
+                    pill: true
+                    glyph: "phone"
+                    checkable: true
+                    checked: win.vertical.on
+                    selected: checked
+                    enabled: win.studio !== null && win.studio.engineReady
+                    Accessible.checkable: true
+                    Accessible.checked: checked
+                    Accessible.description: "The same sources in a tall picture, arranged in their own way. Turning it off keeps the arrangement"
+                    onClicked: win.studio.setVertical(!win.vertical.on)
+                }
+                GSegments {
+                    objectName: "formatTabs"
+                    visible: win.vertical.on
+                    model: [{ key: "horizontal", label: "Horizontal", name: "Edit the horizontal format" }, { key: "vertical", label: "Vertical", name: "Edit the vertical format" }]
+                    current: win.vertical.editing ? "vertical" : "horizontal"
+                    onPicked: (key) => win.studio.editVertical(key === "vertical")
+                }
+                GButton {
+                    objectName: "layoutButton"
+                    visible: win.vertical.editing
+                    text: "Layout"
+                    glyph: "chevron"
+                    Accessible.name: "Layout of the vertical format"
+                    Accessible.description: "Ready-made arrangements for this scene"
+                    onClicked: layoutMenu.popup(this, 0, height)
+                }
+                GButton {
+                    objectName: "zonesButton"
+                    visible: win.vertical.editing
+                    text: "TikTok zones"
+                    checkable: true
+                    checked: win.studio !== null && win.studio.appearance.tiktokZones === true
+                    selected: checked
+                    Accessible.checkable: true
+                    Accessible.checked: checked
+                    Accessible.description: "Shades about where TikTok puts the channel name and the chat. Only here, never in the video"
+                    onClicked: win.studio.setAppearance("tiktokZones", !win.studio.appearance.tiktokZones)
+                }
+                GButton {
                     objectName: "previewToggle"
                     glyph: win.previewOn ? "eye" : "eyeOff"
                     enabled: win.studio !== null && win.studio.engineReady
@@ -789,8 +850,9 @@ Window {
                 id: mixerScroll
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.preferredHeight: mixer.implicitHeight
-                Layout.maximumHeight: mixer.implicitHeight
+                Layout.preferredHeight: Layout.maximumHeight
+                // A tall picture needs the height more: with the vertical format on, the mixer scrolls sooner.
+                Layout.maximumHeight: win.vertical.on ? Math.min(mixer.implicitHeight, win.height * 0.35 - 90) : mixer.implicitHeight
                 Layout.minimumHeight: 0 // the first to go: with everything running in the smallest window the stop buttons need its place
                 contentWidth: width
                 contentHeight: mixer.implicitHeight

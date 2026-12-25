@@ -16,6 +16,7 @@
 namespace getup::obs {
 
 namespace {
+constexpr size_t kMaxScenes = 500, kMaxSources = 2000, kMaxItems = 5000; // of a collection
 
 ItemTransform readTransform(obs_sceneitem_t *it)
 {
@@ -100,6 +101,9 @@ void Studio::clearAll()
 {
 	releasePrepared();
 	obs_set_output_source(0, nullptr); // program channel stops referencing the scene first
+	if (tall_)
+		obs_canvas_set_channel(tall_.get(), 0, nullptr);
+	tallTransition_.reset();
 	transition_.reset();
 	transitionType_ = kCutTransition;
 	durationMs_ = 300;
@@ -107,6 +111,7 @@ void Studio::clearAll()
 	redo_.clear();
 	items_.clear();
 	scenes_.clear();
+	tall_.reset(); // after its scenes
 	filters_.clear();
 	sources_.clear();
 	sceneOrder_.clear();
@@ -140,8 +145,10 @@ Result<Id> Studio::createScene(const std::string &name)
 	if (!scene)
 		return R{std::nullopt, {"scene_failed", "libobs could not create the scene.", {}}};
 	const Id id = newUuid();
-	scenes_[id] = SceneRec{std::move(scene), name, {}};
+	scenes_[id] = SceneRec{std::move(scene), name};
 	sceneOrder_.push_back(id);
+	if (tall_)
+		buildVertical(id);
 	return R{id, {}};
 }
 
@@ -173,9 +180,14 @@ Result<Id> Studio::duplicateScene(const Id &id, const std::string &name)
 	if (!copy)
 		return R{std::nullopt, {"scene_failed", "libobs could not duplicate the scene.", {}}};
 	const Id nid = newUuid();
-	scenes_[nid] = SceneRec{std::move(copy), name, {}};
+	scenes_[nid] = SceneRec{std::move(copy), name, it->second.layout};
 	sceneOrder_.push_back(nid);
 	syncItems(nid);
+	const SceneInfo from = scene(id), to = scene(nid); // the same items in the same order
+	for (size_t i = 0; i < std::min(from.items.size(), to.items.size()); ++i)
+		items_.at(to.items[i].id).tall = tallState(from.items[i].id);
+	if (tall_)
+		buildVertical(nid);
 	return R{nid, {}};
 }
 
@@ -195,6 +207,7 @@ Status Studio::deleteScene(const Id &id)
 			preview_.clear();
 		if (id == prepared_)
 			releasePrepared();
+		dropVertical(id); // its arrangement waits in the items
 		for (auto i = items_.begin(); i != items_.end();) {
 			const auto next = std::next(i);
 			if (i->second.scene == id)
@@ -212,7 +225,7 @@ Status Studio::deleteScene(const Id &id)
 		scenes_[id] = std::move(kept->scene);
 		items_.merge(kept->items);
 		sceneOrder_.insert(sceneOrder_.begin() + std::min(kept->place, std::ptrdiff_t(sceneOrder_.size())), id);
-		return {};
+		return tall_ ? buildVertical(id) : Status{};
 	};
 	if (Status s = take(); !s.ok())
 		return s;
@@ -541,28 +554,29 @@ void Studio::rest(SourceRec &rec, bool on)
 	rec.resting = on;
 }
 
-Result<Id> Studio::addItem(const Id &sceneId, const Id &sourceId)
+Result<Id> Studio::addItem(const Id &anyScene, const Id &sourceId)
 {
 	using R = Result<Id>;
 	if (!rt_.onOwnerThread())
 		return R{std::nullopt, {"wrong_thread", "Engine calls must run on the thread that created the runtime.", {}}};
-	const Id id = newUuid();
+	const Id id = newUuid(), sceneId = horizontalOf(anyScene);
 	if (Status s = attachItem(id, sceneId, sourceId, nullptr); !s.ok())
 		return R{std::nullopt, s.error};
-	auto state = std::make_shared<ItemState>(readState(itemPtr(id)));
+	auto state = std::make_shared<ItemPair>(); // filled in when it is undone
 	push({[this, id, state] { return detachItem(id, state.get()); },
 	      [this, id, sceneId, sourceId, state] { return attachItem(id, sceneId, sourceId, state.get()); }, {sourceId}});
 	return R{id, {}};
 }
 
-Status Studio::removeItem(const Id &id)
+Status Studio::removeItem(const Id &either)
 {
 	REQUIRE_OWNER();
+	const Id id = horizontalOf(either);
 	auto rec = items_.find(id);
 	if (rec == items_.end())
 		return err("not_found", "Unknown item.");
 	const Id sceneId = rec->second.scene, sourceId = rec->second.source;
-	auto state = std::make_shared<ItemState>();
+	auto state = std::make_shared<ItemPair>();
 	if (Status s = detachItem(id, state.get()); !s.ok())
 		return s;
 	push({[this, id, sceneId, sourceId, state] { return attachItem(id, sceneId, sourceId, state.get()); },
@@ -571,7 +585,7 @@ Status Studio::removeItem(const Id &id)
 }
 
 // Adds the source to the scene under a GetUp item id; `state` (if given) is applied afterwards.
-Status Studio::attachItem(const Id &id, const Id &sceneId, const Id &sourceId, const ItemState *state)
+Status Studio::attachOne(const Id &id, const Id &sceneId, const Id &sourceId, const ItemState *state)
 {
 	auto sc = scenes_.find(sceneId);
 	auto src = sources_.find(sourceId);
@@ -587,19 +601,44 @@ Status Studio::attachItem(const Id &id, const Id &sceneId, const Id &sourceId, c
 		obs_sceneitem_set_visible(p, state->visible);
 		obs_sceneitem_set_locked(p, state->locked);
 		obs_sceneitem_set_order_position(p, state->order);
+		items_[id].off = state->off;
+	} else if (isVertical(id)) {
+		obs_sceneitem_set_visible(p, obs_sceneitem_visible(itemPtr(horizontalOf(id))));
 	}
 	return {};
 }
 
-// Removes the item from its scene, saving its state first so attachItem can restore it.
-Status Studio::detachItem(const Id &id, ItemState *saved)
+// In both formats, or only ready for the vertical one while that is off.
+Status Studio::attachItem(const Id &id, const Id &sceneId, const Id &sourceId, const ItemPair *state)
+{
+	if (Status s = attachOne(id, sceneId, sourceId, state ? &state->wide : nullptr); !s.ok())
+		return s;
+	const std::optional<ItemState> tall = state ? state->tall : std::nullopt;
+	if (!tall_) {
+		items_.at(id).tall = tall;
+		return {};
+	}
+	if (Status s = attachOne(verticalOf(id), verticalOf(sceneId), sourceId, tall ? &*tall : nullptr); !s.ok()) {
+		detachItem(id, nullptr);
+		return s;
+	}
+	if (!tall || tall->waiting)
+		placeVertical(id);
+	return {};
+}
+
+// Removes the item from its scene in both formats, saving its state first so attachItem can restore it.
+Status Studio::detachItem(const Id &id, ItemPair *saved)
 {
 	obs_sceneitem_t *p = itemPtr(id);
 	if (!p)
 		return err("not_found", "Unknown item.");
 	if (saved)
-		*saved = readState(p);
+		*saved = {readState(p), tallState(id)};
+	if (obs_sceneitem_t *v = itemPtr(verticalOf(id)))
+		obs_sceneitem_remove(v);
 	obs_sceneitem_remove(p);
+	items_.erase(verticalOf(id));
 	items_.erase(id);
 	return {};
 }
@@ -618,7 +657,7 @@ Studio::Command Studio::stateCommand(const Id &id, const ItemState &before, cons
 			return {};
 		};
 	};
-	return {setter(before), setter(after), {}};
+	return {setter(before), setter(after), {}, isVertical(id) ? Format::Vertical : Format::Horizontal};
 }
 
 // Applies an edit and records its inverse. `apply` must be callable again for redo/undo.
@@ -633,10 +672,40 @@ Status Studio::edit(const Id &id, const std::function<void(obs_sceneitem_t *)> &
 	return {};
 }
 
-Status Studio::setVisible(const Id &id, bool visible)
+Status Studio::setVisible(const Id &either, bool visible)
 {
 	REQUIRE_OWNER();
-	return edit(id, [&](obs_sceneitem_t *p) { obs_sceneitem_set_visible(p, visible); });
+	const Id id = horizontalOf(either);
+	if (!itemPtr(either))
+		return err("not_found", "Unknown item.");
+	struct Eyes { bool wide, tall, off; };
+	auto write = [this, id](Eyes e) -> Status {
+		obs_sceneitem_t *p = itemPtr(id), *v = itemPtr(verticalOf(id));
+		if (!p)
+			return err("not_found", "Item no longer exists.");
+		obs_sceneitem_set_visible(p, e.wide);
+		if (v) {
+			obs_sceneitem_set_visible(v, e.tall);
+			items_.at(verticalOf(id)).off = e.off;
+		} else if (auto &t = items_.at(id).tall) {
+			t->visible = e.tall;
+			t->off = e.off;
+		}
+		return {};
+	};
+	obs_sceneitem_t *v = itemPtr(verticalOf(id));
+	const auto &kept = items_.at(id).tall;
+	Eyes was{obs_sceneitem_visible(itemPtr(id)), v ? obs_sceneitem_visible(v) : !kept || kept->visible, v ? items_.at(verticalOf(id)).off : kept && kept->off}, now = was;
+	if (isVertical(either)) {
+		now.tall = visible;
+		now.off = !visible;
+	} else {
+		now.wide = visible;
+		now.tall = visible && !was.off;
+	}
+	write(now);
+	push({[write, was] { return write(was); }, [write, now] { return write(now); }, {}, isVertical(either) ? Format::Vertical : Format::Both});
+	return {};
 }
 
 Status Studio::setLocked(const Id &id, bool locked)
@@ -679,7 +748,7 @@ Status Studio::arrangeItem(const Id &id, Arrange how)
 		return err("size_unknown", "The source has no picture size yet (or the crop leaves nothing), so it cannot be arranged.");
 	if (!obs_get_video_info(&ovi))
 		return err("engine_failed", "The canvas size is not available.");
-	const float canvasW = float(ovi.base_width), canvasH = float(ovi.base_height);
+	const float canvasW = float(isVertical(id) ? kVerticalWidth : ovi.base_width), canvasH = float(isVertical(id) ? kVerticalHeight : ovi.base_height);
 
 	return edit(id, [&](obs_sceneitem_t *q) {
 		ItemTransform t = readTransform(q);
@@ -808,6 +877,7 @@ Status Studio::setProgramScene(const Id &id)
 	// inputs. Swapping the channel's scene directly dropped ~20 ms of audio at the cut (measured).
 	obs_source_t *scene = obs_scene_get_source(it->second.scene.get());
 	const bool first = program_.empty();
+	settle(); // the captures were waited for
 	if (Status st = ensureTransition(); !st.ok()) {
 		releasePrepared();
 		return st;
@@ -819,6 +889,8 @@ Status Studio::setProgramScene(const Id &id)
 		const int ms = transitionType_ == kCutTransition ? 0 : durationMs_;
 		obs_transition_start(transition_.get(), OBS_TRANSITION_MODE_AUTO, uint32_t(ms), scene); // false = already on it
 	}
+	if (tall_ && id != program_)
+		cutVertical(program_, id, transitionType_ == kCutTransition ? 0 : durationMs_);
 	program_ = id;
 	releasePrepared(); // after the transition took the scene, so its captures never stop in between
 	return {};
@@ -832,16 +904,18 @@ Status Studio::prepareScene(const Id &id)
 	if (id == prepared_)
 		return {};
 	releasePrepared();
-	if (!id.empty())
-		obs_source_inc_showing(sceneSource(id)); // libobs keeps the count right when items change meanwhile
+	for (const Id &either : {id, verticalOf(id)})
+		if (obs_source_t *scene = sceneSource(either))
+			obs_source_inc_showing(scene); // libobs keeps the count right when items change meanwhile
 	prepared_ = id;
 	return {};
 }
 
 void Studio::releasePrepared()
 {
-	if (obs_source_t *scene = sceneSource(prepared_))
-		obs_source_dec_showing(scene);
+	for (const Id &either : {prepared_, verticalOf(prepared_)})
+		if (obs_source_t *scene = sceneSource(either))
+			obs_source_dec_showing(scene);
 	prepared_.clear();
 }
 
@@ -851,7 +925,7 @@ bool Studio::preparedReady() const
 		return true;
 	for (const auto &[id, item] : items_) {
 		// The item's own flag: off air, libobs puts off hiding a source that has sound, so its active tree still lists it.
-		if (item.scene != prepared_ || !obs_sceneitem_visible(itemPtr(id)))
+		if (horizontalOf(item.scene) != prepared_ || !obs_sceneitem_visible(itemPtr(id)))
 			continue;
 		const SourceRec &s = sources_.at(item.source);
 		if ((s.typeId == "monitor_capture" || s.typeId == "window_capture" || s.typeId == "game_capture") && obs_source_get_base_width(s.source.get()) == 0)
@@ -887,6 +961,247 @@ obs_source_t *Studio::sceneSource(const Id &id) const
 {
 	auto it = scenes_.find(id);
 	return it == scenes_.end() ? nullptr : obs_scene_get_source(it->second.scene.get());
+}
+
+// ---- the vertical format ---------------------------------------------------------------------
+
+Status Studio::setVertical(bool on)
+{
+	REQUIRE_OWNER();
+	if (on == vertical())
+		return {};
+	const Id held = prepared_; // it is held in both formats
+	if (on) {
+		obs_video_info ovi{};
+		if (!obs_get_video_info(&ovi))
+			return err("engine_failed", "The video pipeline is not running.");
+		ovi.base_width = ovi.output_width = kVerticalWidth;
+		ovi.base_height = ovi.output_height = kVerticalHeight;
+		// Not a private one: obs_reset_video passes over those, and they keep a picture that it has already freed.
+		CanvasRef canvas(obs_canvas_create("GetUp vertical", &ovi, ACTIVATE | EPHEMERAL));
+		if (!canvas || !obs_canvas_get_video(canvas.get()))
+			return err("vertical_failed", "The graphics card could not make the vertical picture.");
+		releasePrepared();
+		tall_ = std::move(canvas);
+		for (const Id &id : sceneOrder_)
+			buildVertical(id);
+		if (!program_.empty())
+			cutVertical({}, program_, 0);
+		return prepareScene(held);
+	}
+	if (obs_canvas_video_active(tall_.get()))
+		return err("vertical_active", "Stop what is streaming or recording in vertical first.");
+	releasePrepared();
+	for (auto *history : {&undo_, &redo_})
+		std::erase_if(*history, [](const Command &c) { return c.format == Format::Vertical; });
+	obs_canvas_set_channel(tall_.get(), 0, nullptr);
+	tallTransition_.reset();
+	for (const Id &id : sceneOrder_)
+		dropVertical(id);
+	tall_.reset();
+	return prepareScene(held);
+}
+
+Status Studio::videoChanged()
+{
+	REQUIRE_OWNER();
+	obs_video_info ovi{}, tall{};
+	if (!tall_ || !obs_get_video_info(&ovi) || !obs_canvas_get_video_info(tall_.get(), &tall))
+		return {};
+	tall.fps_num = ovi.fps_num;
+	tall.fps_den = ovi.fps_den;
+	return obs_canvas_reset_video(tall_.get(), &tall) ? Status{} : err("vertical_failed", "The vertical picture could not take the new frame rate. Turn it off and on.");
+}
+
+std::optional<ItemState> Studio::tallState(const Id &id) const
+{
+	const auto v = items_.find(verticalOf(id));
+	if (v == items_.end())
+		return items_.at(id).tall;
+	ItemState s = readState(itemPtr(v->first));
+	s.off = v->second.off;
+	s.waiting = v->second.waiting;
+	return s;
+}
+
+Status Studio::buildVertical(const Id &sceneId)
+{
+	const Id vid = verticalOf(sceneId);
+	scenes_[vid].scene.reset(obs_canvas_scene_create(tall_.get(), vid.c_str()));
+	std::vector<std::pair<int, Id>> order; // as it was left; what is new to this format goes on top
+	for (const auto &[id, item] : items_)
+		if (item.scene == sceneId)
+			order.emplace_back(item.tall ? item.tall->order : int(kMaxItems) + obs_sceneitem_get_order_position(itemPtr(id)), id);
+	std::sort(order.begin(), order.end());
+	for (const auto &[place, id] : order) {
+		const ItemRec &item = items_.at(id);
+		if (Status s = attachOne(verticalOf(id), vid, item.source, item.tall ? &*item.tall : nullptr); !s.ok())
+			return s;
+	}
+	for (const auto &[place, id] : order) // once all are there: the place of the game depends on whether there is a camera
+		if (const auto &tall = items_.at(id).tall; !tall || tall->waiting)
+			placeVertical(id);
+	return {};
+}
+
+// Of the vertical side of a scene only the arrangement stays, in the items of the horizontal one.
+void Studio::dropVertical(const Id &sceneId)
+{
+	for (auto &[id, item] : items_)
+		if (item.scene == sceneId)
+			item.tall = tallState(id);
+	std::erase_if(items_, [&](const auto &i) { return i.second.scene == verticalOf(sceneId); });
+	scenes_.erase(verticalOf(sceneId));
+}
+
+// Where the scene's layout wants an item that nobody has placed yet. The camera and the game (what is captured) have a place of their own;
+// the rest goes where it is over the horizontal picture.
+// shortcut: a rotated camera or game is put straight; keep the angle when someone streams with a camera on its side.
+void Studio::placeVertical(const Id &id)
+{
+	ItemRec &rec = items_.at(verticalOf(id));
+	obs_sceneitem_t *p = itemPtr(id), *v = itemPtr(verticalOf(id));
+	Id camera, game;
+	int best = 0;
+	for (const ItemInfo &i : scene(horizontalOf(rec.scene)).items) {
+		static const std::map<std::string, int> kGames{{"ffmpeg_source", 1}, {"monitor_capture", 2}, {"window_capture", 3}, {"game_capture", 4}};
+		const std::string &type = sources_.at(i.sourceId).typeId;
+		if (type == "dshow_input" && (camera.empty() || i.visible))
+			camera = i.id;
+		const auto rank = kGames.find(type);
+		if (const int r = rank == kGames.end() ? 0 : rank->second + (i.visible ? 10 : 0); r > best) {
+			best = r;
+			game = i.id;
+		}
+	}
+	const Layout layout = scenes_.at(horizontalOf(rec.scene)).layout;
+	const float w = kVerticalWidth, h = kVerticalHeight, third = h / 3; // TikTok's chat covers the lower third
+	Rect gameBox{0, 0, w, h}, cameraBox{0, 0, w, h};
+	bool fillGame = layout != Layout::WholeGame, fillCamera = true;
+	if (!camera.empty() && !game.empty()) {
+		cameraBox.h = third;
+		if (layout == Layout::CameraAbove)
+			gameBox = {0, third, w, h - third};
+		else if (layout == Layout::WholeGame)
+			gameBox = {0, third, w, third};
+		else {
+			cameraBox = {w / 4, h / 8, w / 2, w / 2}; // under the name of the channel
+			fillCamera = false;
+		}
+	}
+
+	obs_source_t *src = obs_sceneitem_get_source(p);
+	ItemTransform t = readTransform(p);
+	const int cw = int(obs_source_get_width(src)) - t.cropLeft - t.cropRight, ch = int(obs_source_get_height(src)) - t.cropTop - t.cropBottom;
+	rec.waiting = cw <= 0 || ch <= 0;
+	const bool slot = id == camera || id == game;
+	if (slot) {
+		const Rect &box = id == camera ? cameraBox : gameBox;
+		const bool fill = id == camera ? fillCamera : fillGame;
+		if (id == game && !camera.empty()) // never over the camera
+			if (const int under = obs_sceneitem_get_order_position(itemPtr(verticalOf(camera))); under < obs_sceneitem_get_order_position(v))
+				obs_sceneitem_set_order_position(v, under);
+		const vec2 size{{{box.w, box.h}}};
+		obs_sceneitem_set_bounds(v, &size);
+		obs_sceneitem_set_bounds_crop(v, fill);
+		obs_sceneitem_set_bounds_type(v, !rec.waiting ? OBS_BOUNDS_NONE : fill ? OBS_BOUNDS_SCALE_OUTER : OBS_BOUNDS_SCALE_INNER);
+		if (rec.waiting) {
+			t.posX = box.x;
+			t.posY = box.y;
+		} else {
+			const Placement at = placeIn(cw, ch, box, fill);
+			t.cropLeft += at.cutX;
+			t.cropRight += at.cutX;
+			t.cropTop += at.cutY;
+			t.cropBottom += at.cutY;
+			t.posX = at.x + (t.scaleX < 0 ? (cw - 2 * at.cutX) * at.scale : 0); // a flipped axis is anchored at its far edge
+			t.posY = at.y + (t.scaleY < 0 ? (ch - 2 * at.cutY) * at.scale : 0);
+			t.scaleX = t.scaleX < 0 ? -at.scale : at.scale;
+			t.scaleY = t.scaleY < 0 ? -at.scale : at.scale;
+		}
+		t.rotation = 0;
+		return writeTransform(v, t);
+	}
+	obs_video_info ovi{};
+	if (rec.waiting || !obs_get_video_info(&ovi))
+		return;
+	obs_sceneitem_defer_update_begin(p); // libobs works out the box of a new item, or of a new size, only at the next frame
+	obs_sceneitem_defer_update_end(p);
+	Point corners[4];
+	readCorners(p, corners);
+	const Rect box = boundsOf(corners);
+	const bool cover = box.w >= ovi.base_width * 0.9f && box.h >= ovi.base_height * 0.9f; // a background or a frame
+	const float k = cover ? std::max(w / box.w, h / box.h) : w / ovi.base_width;
+	const Point c = box.center(), to = cover ? Point{w / 2, h / 2} : Point{c.x * k, c.y / ovi.base_height * h};
+	t.posX = to.x + (t.posX - c.x) * k;
+	t.posY = to.y + (t.posY - c.y) * k;
+	t.scaleX *= k;
+	t.scaleY *= k;
+	writeTransform(v, t);
+}
+
+bool Studio::settle()
+{
+	bool more = false;
+	std::vector<Id> late;
+	for (const auto &[id, item] : items_)
+		if (item.waiting)
+			late.push_back(id);
+	for (const Id &id : late) {
+		obs_source_t *src = sources_.at(items_.at(id).source).source.get();
+		if (obs_source_get_width(src) > 0 && obs_source_get_height(src) > 0)
+			placeVertical(horizontalOf(id));
+		else
+			more |= obs_source_showing(src);
+	}
+	return more;
+}
+
+Status Studio::arrangeVertical(const Id &either, Layout layout)
+{
+	REQUIRE_OWNER();
+	const Id id = horizontalOf(either);
+	if (!scenes_.count(id) || !tall_)
+		return err("not_found", "The vertical format is off, or the scene is gone.");
+	struct Look { Layout layout; std::vector<std::pair<Id, ItemState>> items; };
+	auto look = [this, id] {
+		Look l{scenes_.at(id).layout, {}};
+		for (const ItemInfo &i : scene(verticalOf(id)).items) // from the bottom up, so putting each at its place gives the order back
+			l.items.emplace_back(i.id, readState(itemPtr(i.id)));
+		return l;
+	};
+	auto put = [this, id](const Look &l) -> Status {
+		if (!scenes_.count(id))
+			return err("not_found", "The scene no longer exists.");
+		scenes_.at(id).layout = l.layout;
+		for (const auto &[item, s] : l.items)
+			if (obs_sceneitem_t *v = itemPtr(item)) {
+				writeTransform(v, s.transform);
+				obs_sceneitem_set_order_position(v, s.order);
+			}
+		return {};
+	};
+	const Look before = look();
+	scenes_.at(id).layout = layout;
+	for (const auto &[item, s] : before.items)
+		if (!s.locked)
+			placeVertical(horizontalOf(item));
+	push({[put, before] { return put(before); }, [put, after = look()] { return put(after); }, {}, Format::Vertical});
+	return {};
+}
+
+// The same scene in the vertical canvas, with the transition of the program: one for each cut, so it always has its type and settings.
+void Studio::cutVertical(const Id &from, const Id &to, int ms)
+{
+	const bool video = transitionType_ == "obs_stinger_transition"; // made for the horizontal picture
+	DataRef settings(transition_ && !video ? obs_source_get_settings(transition_.get()) : nullptr);
+	SourceRef next(obs_source_create_private(video ? "fade_transition" : transitionType_.c_str(), "GetUp vertical transition", settings.get()));
+	obs_source_t *old = sceneSource(verticalOf(from)), *scene = sceneSource(verticalOf(to));
+	obs_transition_set(next.get(), old ? old : scene);
+	obs_canvas_set_channel(tall_.get(), 0, next.get());
+	if (old)
+		obs_transition_start(next.get(), OBS_TRANSITION_MODE_AUTO, uint32_t(ms), scene);
+	tallTransition_ = std::move(next);
 }
 
 // ---- undo / redo ----------------------------------------------------------------------------
@@ -947,22 +1262,28 @@ ItemInfo Studio::itemInfo(const Id &id) const
 	return items_.count(id) ? describe(id) : ItemInfo{};
 }
 
+SceneInfo Studio::scene(const Id &sid) const
+{
+	const auto rec = scenes_.find(sid);
+	if (rec == scenes_.end())
+		return {};
+	SceneInfo info{sid, rec->second.name, {}};
+	std::vector<std::pair<int, Id>> ordered;
+	for (const auto &[iid, ir] : items_)
+		if (ir.scene == sid)
+			if (obs_sceneitem_t *p = itemPtr(iid))
+				ordered.emplace_back(obs_sceneitem_get_order_position(p), iid);
+	std::sort(ordered.begin(), ordered.end());
+	for (const auto &o : ordered)
+		info.items.push_back(describe(o.second));
+	return info;
+}
+
 std::vector<SceneInfo> Studio::scenes() const
 {
 	std::vector<SceneInfo> out;
-	for (const Id &sid : sceneOrder_) {
-		const SceneRec &rec = scenes_.at(sid);
-		SceneInfo info{sid, rec.name, {}};
-		std::vector<std::pair<int, Id>> ordered;
-		for (const auto &[iid, ir] : items_)
-			if (ir.scene == sid)
-				if (obs_sceneitem_t *p = itemPtr(iid))
-					ordered.emplace_back(obs_sceneitem_get_order_position(p), iid);
-		std::sort(ordered.begin(), ordered.end());
-		for (const auto &o : ordered)
-			info.items.push_back(describe(o.second));
-		out.push_back(std::move(info));
-	}
+	for (const Id &sid : sceneOrder_)
+		out.push_back(scene(sid));
 	return out;
 }
 
@@ -990,20 +1311,60 @@ obs_source_t *Studio::sourcePtr(const Id &id) const
 // ---- persistence ----------------------------------------------------------------------------
 
 namespace {
-constexpr size_t kMaxScenes = 500, kMaxSources = 2000, kMaxItems = 5000;
-
-bool validId(const std::string &s) { return !s.empty() && s.size() <= 64; }
+bool validId(const std::string &s) { return !s.empty() && s.size() <= 64 && !isVertical(s); }
 
 // Settings keys that name a file on disk in the stock sources (image, media, text from file, luma/stinger files).
 const char *const kFileKeys[] = {"file", "local_file", "path"};
 
 std::string str(obs_data_t *d, const char *k) { const char *v = obs_data_get_string(d, k); return v ? v : ""; }
+
+void writeItem(obs_data_t *d, const ItemState &s)
+{
+	obs_data_set_bool(d, "visible", s.visible);
+	obs_data_set_bool(d, "locked", s.locked);
+	const ItemTransform &t = s.transform;
+	obs_data_set_double(d, "posX", t.posX);
+	obs_data_set_double(d, "posY", t.posY);
+	obs_data_set_double(d, "scaleX", t.scaleX);
+	obs_data_set_double(d, "scaleY", t.scaleY);
+	obs_data_set_double(d, "rotation", t.rotation);
+	obs_data_set_int(d, "cropLeft", t.cropLeft);
+	obs_data_set_int(d, "cropTop", t.cropTop);
+	obs_data_set_int(d, "cropRight", t.cropRight);
+	obs_data_set_int(d, "cropBottom", t.cropBottom);
+}
+
+ItemState parseItem(obs_data_t *d, int order)
+{
+	ItemState s;
+	ItemTransform &t = s.transform;
+	auto num = [&](const char *k, double dflt) {
+		const double v = obs_data_has_user_value(d, k) ? obs_data_get_double(d, k) : dflt;
+		return float(std::isfinite(v) ? v : dflt);
+	};
+	t.posX = num("posX", 0);
+	t.posY = num("posY", 0);
+	t.scaleX = num("scaleX", 1);
+	t.scaleY = num("scaleY", 1);
+	t.rotation = num("rotation", 0);
+	t.cropLeft = std::max(0, int(obs_data_get_int(d, "cropLeft")));
+	t.cropTop = std::max(0, int(obs_data_get_int(d, "cropTop")));
+	t.cropRight = std::max(0, int(obs_data_get_int(d, "cropRight")));
+	t.cropBottom = std::max(0, int(obs_data_get_int(d, "cropBottom")));
+	if (t.scaleX == 0 || t.scaleY == 0)
+		t = {};
+	s.visible = !obs_data_has_user_value(d, "visible") || obs_data_get_bool(d, "visible");
+	s.locked = obs_data_get_bool(d, "locked");
+	s.order = order;
+	return s;
+}
 } // namespace
 
 std::string Studio::exportJson() const
 {
 	DataRef root(obs_data_create());
 	obs_data_set_int(root.get(), "version", 1);
+	obs_data_set_bool(root.get(), "vertical", vertical());
 	obs_data_set_string(root.get(), "program", (prepared_.empty() ? program_ : prepared_).c_str()); // a scene about to go on air counts as on air
 	{
 		DataRef t(obs_data_create());
@@ -1020,22 +1381,20 @@ std::string Studio::exportJson() const
 		DataRef s(obs_data_create());
 		obs_data_set_string(s.get(), "id", sc.id.c_str());
 		obs_data_set_string(s.get(), "name", sc.name.c_str());
+		obs_data_set_int(s.get(), "verticalLayout", int(scenes_.at(sc.id).layout));
 		DataArrayRef items(obs_data_array_create());
 		for (const ItemInfo &it : sc.items) {
 			DataRef i(obs_data_create());
 			obs_data_set_string(i.get(), "source", it.sourceId.c_str());
-			obs_data_set_bool(i.get(), "visible", it.visible);
-			obs_data_set_bool(i.get(), "locked", it.locked);
-			const ItemTransform &t = it.transform;
-			obs_data_set_double(i.get(), "posX", t.posX);
-			obs_data_set_double(i.get(), "posY", t.posY);
-			obs_data_set_double(i.get(), "scaleX", t.scaleX);
-			obs_data_set_double(i.get(), "scaleY", t.scaleY);
-			obs_data_set_double(i.get(), "rotation", t.rotation);
-			obs_data_set_int(i.get(), "cropLeft", t.cropLeft);
-			obs_data_set_int(i.get(), "cropTop", t.cropTop);
-			obs_data_set_int(i.get(), "cropRight", t.cropRight);
-			obs_data_set_int(i.get(), "cropBottom", t.cropBottom);
+			writeItem(i.get(), {it.transform, it.visible, it.locked});
+			if (const auto tall = tallState(it.id)) {
+				DataRef v(obs_data_create());
+				writeItem(v.get(), *tall);
+				obs_data_set_int(v.get(), "order", tall->order);
+				obs_data_set_bool(v.get(), "off", tall->off);
+				obs_data_set_bool(v.get(), "waiting", tall->waiting);
+				obs_data_set_obj(i.get(), "vertical", v.get());
+			}
 			obs_data_array_push_back(items.get(), i.get());
 		}
 		obs_data_set_array(s.get(), "items", items.get());
@@ -1175,37 +1534,27 @@ Status Studio::importJson(const std::string &json, std::vector<std::string> &war
 		std::replace(sceneOrder_.begin(), sceneOrder_.end(), *made.value, id);
 		if (firstScene.empty())
 			firstScene = id;
+		if (const auto layout = obs_data_get_int(s.get(), "verticalLayout"); layout >= 0 && layout <= int(Layout::WholeGame))
+			scenes_.at(id).layout = Layout(layout);
 		DataArrayRef items(obs_data_get_array(s.get(), "items"));
+		int order = 0;
 		for (size_t j = 0, n = items ? obs_data_array_count(items.get()) : 0; j < n; ++j) {
 			DataRef it(obs_data_array_item(items.get(), j));
 			if (failed.count(str(it.get(), "source")))
 				continue;
-			auto item = addItem(id, str(it.get(), "source"));
-			if (!item) {
-				warnings.push_back("An item of scene '" + str(s.get(), "name") + "' could not be restored: " + item.error.message);
-				continue;
+			ItemPair state{parseItem(it.get(), order++), std::nullopt};
+			if (DataRef v(obs_data_get_obj(it.get(), "vertical")); v) {
+				state.tall = parseItem(v.get(), int(std::clamp<long long>(obs_data_get_int(v.get(), "order"), 0, kMaxItems)));
+				state.tall->off = obs_data_get_bool(v.get(), "off");
+				state.tall->waiting = obs_data_get_bool(v.get(), "waiting");
 			}
-			ItemTransform t;
-			auto num = [&](const char *k, double dflt) { return obs_data_has_user_value(it.get(), k) ? obs_data_get_double(it.get(), k) : dflt; };
-			auto fin = [](double v, double dflt) { return std::isfinite(v) ? v : dflt; };
-			t.posX = float(fin(num("posX", 0), 0));
-			t.posY = float(fin(num("posY", 0), 0));
-			t.scaleX = float(fin(num("scaleX", 1), 1));
-			t.scaleY = float(fin(num("scaleY", 1), 1));
-			t.rotation = float(fin(num("rotation", 0), 0));
-			t.cropLeft = std::max(0, int(obs_data_get_int(it.get(), "cropLeft")));
-			t.cropTop = std::max(0, int(obs_data_get_int(it.get(), "cropTop")));
-			t.cropRight = std::max(0, int(obs_data_get_int(it.get(), "cropRight")));
-			t.cropBottom = std::max(0, int(obs_data_get_int(it.get(), "cropBottom")));
-			setTransform(*item.value, t);
-			if (obs_data_has_user_value(it.get(), "visible"))
-				setVisible(*item.value, obs_data_get_bool(it.get(), "visible"));
-			if (obs_data_get_bool(it.get(), "locked"))
-				setLocked(*item.value, true);
+			if (Status st = attachItem(newUuid(), id, str(it.get(), "source"), &state); !st.ok())
+				warnings.push_back("An item of scene '" + str(s.get(), "name") + "' could not be restored: " + st.error.message);
 		}
 	}
-	undo_.clear(); // loading is not an edit
-	redo_.clear();
+	if (obs_data_get_bool(root.get(), "vertical"))
+		if (Status st = setVertical(true); !st.ok())
+			warnings.push_back("The vertical format was left off: " + st.error.message);
 	const Id target = program.empty() ? firstScene : program;
 	if (!target.empty())
 		return setProgramScene(target);

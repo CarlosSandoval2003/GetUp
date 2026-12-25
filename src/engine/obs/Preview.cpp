@@ -38,6 +38,9 @@ constexpr uint32_t kAccent = 0xFF6EA8FF; // DESIGN accent #6EA8FF
 constexpr uint32_t kHandleFill = 0xFFFFFFFF;
 constexpr uint32_t kHandleEdge = 0xFF101827; // accentOn
 constexpr uint32_t kGuide = 0xFFFFB84D;     // warning #FFB84D
+constexpr uint32_t kZone = 0x80000000;
+
+bool videoInfo(obs_canvas_t *canvas, obs_video_info &ovi) { return canvas ? obs_canvas_get_video_info(canvas, &ovi) : obs_get_video_info(&ovi); }
 
 struct Solid {
 	gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_SOLID);
@@ -72,7 +75,7 @@ struct Solid {
 
 void drawOverlay(const PreviewOverlay &o, const PreviewFit &fit, uint32_t cx, uint32_t cy, float ui)
 {
-	if (!o.active || fit.w <= 0)
+	if ((!o.active && o.zones.empty()) || fit.w <= 0)
 		return;
 	const Solid solid;
 	if (!solid.effect || !solid.color)
@@ -84,26 +87,35 @@ void drawOverlay(const PreviewOverlay &o, const PreviewFit &fit, uint32_t cx, ui
 	gs_set_viewport(0, 0, int(cx), int(cy));
 	gs_blend_state_push();
 	gs_enable_blending(true);
+	gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA);
 
-	for (const getup::Guide &g : o.guides) {
-		if (g.vertical)
-			solid.rect(kGuide, std::floor(fit.x + g.at * fit.scale), float(fit.y), std::max(1.0f, std::round(ui)), float(fit.h));
-		else
-			solid.rect(kGuide, float(fit.x), std::floor(fit.y + g.at * fit.scale), float(fit.w), std::max(1.0f, std::round(ui)));
+	for (const getup::Rect &z : o.zones) {
+		const getup::Point a = win({z.x, z.y}), b = win({z.right(), z.bottom()});
+		solid.rect(kZone, a.x, a.y, b.x - a.x, b.y - a.y);
+		const float edge = std::max(1.0f, std::round(ui)); // on the side of the free part
+		solid.rect(kGuide, a.x, z.y <= 0 ? b.y - edge : a.y, b.x - a.x, edge);
 	}
-	const getup::Point ring[4] = {win(o.corners[0]), win(o.corners[1]), win(o.corners[3]), win(o.corners[2])};
-	const float edge = std::max(2.0f, std::round(2.0f * ui));
-	for (int i = 0; i < 4; ++i)
-		solid.line(kAccent, ring[i], ring[(i + 1) % 4], edge);
-	if (o.handles) {
-		const getup::Rect box = getup::boundsOf(o.corners);
-		const float size = std::round(9.0f * ui), border = std::max(1.0f, std::round(ui));
-		for (getup::Handle h : {getup::Handle::TopLeft, getup::Handle::Top, getup::Handle::TopRight, getup::Handle::Right,
-					getup::Handle::BottomRight, getup::Handle::Bottom, getup::Handle::BottomLeft, getup::Handle::Left}) {
-			const getup::Point c = win(getup::handlePoint(box, h));
-			const float x = std::round(c.x - size / 2), y = std::round(c.y - size / 2);
-			solid.rect(kHandleEdge, x - border, y - border, size + 2 * border, size + 2 * border);
-			solid.rect(kHandleFill, x, y, size, size);
+	if (o.active) {
+		for (const getup::Guide &g : o.guides) {
+			if (g.vertical)
+				solid.rect(kGuide, std::floor(fit.x + g.at * fit.scale), float(fit.y), std::max(1.0f, std::round(ui)), float(fit.h));
+			else
+				solid.rect(kGuide, float(fit.x), std::floor(fit.y + g.at * fit.scale), float(fit.w), std::max(1.0f, std::round(ui)));
+		}
+		const getup::Point ring[4] = {win(o.corners[0]), win(o.corners[1]), win(o.corners[3]), win(o.corners[2])};
+		const float edge = std::max(2.0f, std::round(2.0f * ui));
+		for (int i = 0; i < 4; ++i)
+			solid.line(kAccent, ring[i], ring[(i + 1) % 4], edge);
+		if (o.handles) {
+			const getup::Rect box = getup::boundsOf(o.corners);
+			const float size = std::round(9.0f * ui), border = std::max(1.0f, std::round(ui));
+			for (getup::Handle h : {getup::Handle::TopLeft, getup::Handle::Top, getup::Handle::TopRight, getup::Handle::Right,
+						getup::Handle::BottomRight, getup::Handle::Bottom, getup::Handle::BottomLeft, getup::Handle::Left}) {
+				const getup::Point c = win(getup::handlePoint(box, h));
+				const float x = std::round(c.x - size / 2), y = std::round(c.y - size / 2);
+				solid.rect(kHandleEdge, x - border, y - border, size + 2 * border, size + 2 * border);
+				solid.rect(kHandleFill, x, y, size, size);
+			}
 		}
 	}
 	gs_blend_state_pop();
@@ -117,8 +129,9 @@ void drawOverlay(const PreviewOverlay &o, const PreviewFit &fit, uint32_t cx, ui
 void Preview::draw(void *param, uint32_t cx, uint32_t cy)
 {
 	auto *self = static_cast<Preview *>(param);
+	std::lock_guard<std::mutex> canvas(self->canvasLock_);
 	obs_video_info ovi{};
-	if (!obs_get_video_info(&ovi))
+	if (!videoInfo(self->canvas_, ovi))
 		return;
 	const PreviewFit fit = fitCanvas(ovi.base_width, ovi.base_height, cx, cy);
 	if (fit.w <= 0 || fit.h <= 0)
@@ -140,6 +153,8 @@ void Preview::draw(void *param, uint32_t cx, uint32_t cy)
 			solid.rect(0xFF000000, 0, 0, float(ovi.base_width), float(ovi.base_height));
 		obs_source_video_render(scene);
 		obs_source_release(scene);
+	} else if (self->canvas_) {
+		obs_render_canvas_texture_src_color_only(self->canvas_);
 	} else {
 		obs_render_main_texture_src_color_only();
 	}
@@ -205,10 +220,7 @@ void Preview::setBars(uint32_t rgb) { obs_display_set_background_color(display_,
 
 std::optional<CanvasPoint> Preview::toCanvas(int px, int py) const
 {
-	obs_video_info ovi{};
-	if (!obs_get_video_info(&ovi))
-		return std::nullopt;
-	const PreviewFit f = fitCanvas(ovi.base_width, ovi.base_height, width_, height_);
+	const PreviewFit f = fit();
 	if (f.w <= 0 || px < f.x || py < f.y || px >= f.x + f.w || py >= f.y + f.h)
 		return std::nullopt;
 	return CanvasPoint{float(px - f.x) / f.scale, float(py - f.y) / f.scale};
@@ -221,7 +233,7 @@ namespace getup::obs {
 PreviewFit Preview::fit() const
 {
 	obs_video_info ovi{};
-	if (!obs_get_video_info(&ovi))
+	if (!videoInfo(canvas_, ovi))
 		return {};
 	return fitCanvas(ovi.base_width, ovi.base_height, width_, height_);
 }
@@ -240,8 +252,15 @@ void Preview::setOverlay(const PreviewOverlay &overlay)
 	overlay_ = overlay;
 }
 
-void Preview::setScene(obs_source_t *scene)
+void Preview::setScene(obs_source_t *scene, obs_canvas_t *canvas)
 {
+	obs_canvas_t *left = nullptr;
+	if (canvas != canvas_) {
+		obs_canvas_t *next = obs_canvas_get_ref(canvas);
+		std::lock_guard<std::mutex> lock(canvasLock_);
+		left = canvas_;
+		canvas_ = next;
+	}
 	obs_weak_source_t *weak = scene ? obs_source_get_weak_source(scene) : nullptr;
 	obs_weak_source_t *old;
 	{
@@ -258,6 +277,7 @@ void Preview::setScene(obs_source_t *scene)
 		obs_source_inc_showing(showing_);
 	if (old)
 		obs_weak_source_release(old);
+	obs_canvas_release(left); // after its scene
 }
 
 void Preview::setUiScale(float scale) { uiScale_ = std::max(1.0f, scale); }

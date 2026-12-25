@@ -45,6 +45,6 @@ SettingsPage {
                 onPicked: (val) => root.studio.setVideoSetting("fps", val)
             }
         }
-        SettingsPage.Note { text: "Recording and streaming use this size. Sizes must be even. Scenes are rescaled in proportion to the canvas height; changing the aspect ratio can crop or letterbox sources." }
+        SettingsPage.Note { text: "Recording and streaming use this size. Sizes must be even. Scenes are rescaled in proportion to the canvas height; changing the aspect ratio can crop or letterbox sources. To have a horizontal and a vertical picture at once, leave this horizontal and use Vertical format, under the preview." }
     }
 }

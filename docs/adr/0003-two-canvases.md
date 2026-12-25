@@ -7,14 +7,18 @@ Date: 2026-12-24
 The owner wants to stream the same content, the same capture, camera and microphone, to Twitch in horizontal and to TikTok in vertical, to see both, and to choose whether to record one, the other or both, whichever is streamed. Not always: only when they turn it on. Until now there is one canvas and every destination gets its shape.
 
 ## Decisions
-1. **A second canvas of libobs** (`obs_canvas_create_private`, in the pinned 33.0.3; no patch, no other process, no copy of the picture through the processor). It exists only while the vertical format is on.
+1. **A second canvas of libobs** (`obs_canvas_create`, in the pinned 33.0.3, and not the private kind, which `obs_reset_video` forgets, so it ends up with a freed picture; no patch, no other process, no copy of the picture through the processor). It exists only while the vertical format is on.
 2. **The same sources, another scene.** A source is in a scene of each canvas, with its own place, size and crop in each. The capture is opened once. A change of the source itself shows in both.
 3. **Flags `ACTIVATE | EPHEMERAL`, without `MIX_AUDIO`:** the sound is the one of the main canvas, and one audio encoder serves both formats. A source with sound that is only in the vertical scene would not be heard.
 4. **An encoder for each format.** They are different pictures, so nothing can be shared, unlike destinations of the same format.
 5. **Each output has its own format:** every destination, and the recording, which can be one file or two. No output needs another one to run.
-6. **GetUp makes the vertical canvas again after a change of the frame rate.** libobs restores the other canvases with their old one.
+6. **GetUp resets the vertical canvas after a change of the frame rate.** libobs restores the other canvases with their old one.
+7. **One id for both formats.** The vertical twin of a scene or an item has the same id with "v:" in front, so every call for items takes either one, and there is no second list to keep in step. Files with ids that begin like that are refused.
+8. **What is of each format:** place, size, crop, order and lock. Adding, removing and hiding in horizontal count for both; the vertical one can also hide or show by itself. The arrangement is kept in the collection while the format is off.
+9. **Size fixed at 1080x1920**, with the frame rate of the horizontal one.
 
 ## Consequences
+- In vertical there is a new transition for each cut, and a stinger becomes a fade. The sound of the fade is the one of the main canvas; how a source that is in both sounds during it is not verified.
 - libobs counts skipped frames for each canvas: the status line has to add them up.
 - With QuickSync, opening the second encoder froze the first picture for 1.2 s, so both have to be opened before anything is sent. NVENC and x264 did not do it.
 - Without a graphics encoder it takes about twice the processor and 0.95 GB more memory (x264).

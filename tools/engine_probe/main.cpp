@@ -379,7 +379,7 @@ RecordingResult recordReplaySession(ObsRuntime &engine, const fs::path &dir)
 	if (auto st = rb.save(); !st.ok())
 		return bad("save without a folder", st.error);
 	const auto t1 = steady_clock::now();
-	while (rb.info().saving && steady_clock::now() - t1 < seconds(15))
+	while (rb.info().saving && steady_clock::now() - t1 < seconds(40)) // the muxer crashes, and Windows took up to 12 s to write its report
 		std::this_thread::sleep_for(milliseconds(50));
 	const ReplayInfo lost = rb.info();
 	std::printf("replay without a folder: failed=%d after %.1f s: %s\n", lost.failed, duration<double>(steady_clock::now() - t1).count(), lost.saveError.c_str());

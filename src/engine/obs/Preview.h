@@ -12,6 +12,8 @@
 struct obs_display;
 struct obs_source;
 struct obs_weak_source;
+struct obs_canvas;
+typedef struct obs_canvas obs_canvas_t;
 typedef struct obs_source obs_source_t;
 typedef struct obs_weak_source obs_weak_source_t;
 
@@ -35,6 +37,7 @@ struct PreviewOverlay {
 	getup::Point corners[4]; // canvas pixels, the item's box corners in the order of ItemInfo::corners
 	bool handles = false;
 	std::vector<getup::Guide> guides; // canvas pixels
+	std::vector<getup::Rect> zones;   // canvas pixels: shaded, for what the app of the viewer covers. Drawn also when nothing is selected
 };
 
 // Native libobs display on an existing HWND (PLAN 3.3): the program texture is drawn by the
@@ -65,8 +68,9 @@ public:
 	std::optional<CanvasPoint> toCanvas(int px, int py) const;
 	// What the display shows: nullptr = the program (main texture); a scene source = that scene rendered on its own
 	// (Studio Mode's preview). Keeps a weak reference and marks the scene "showing" so its captures run; pass nullptr or
-	// destroy the Preview to release. Owner thread.
-	void setScene(obs_source_t *scene);
+	// destroy the Preview to release. `canvas`: the vertical one, of which it is the program or a scene; nullptr = the main one. It keeps a
+	// reference to it, and after this call the graphics thread no longer looks at the previous one. Owner thread.
+	void setScene(obs_source_t *scene, obs_canvas_t *canvas = nullptr);
 	// Same without the bars test: items may stick out of the canvas and still be grabbed.
 	CanvasPoint toCanvasUnclipped(float px, float py) const;
 	PreviewFit fit() const; // where the canvas sits in the window now
@@ -84,6 +88,8 @@ private:
 	uint32_t width_ = 0, height_ = 0;
 	std::atomic<uint64_t> draws_{0};
 	std::atomic<float> uiScale_{1.0f};
+	std::mutex canvasLock_; // held by the graphics thread while it draws
+	obs_canvas_t *canvas_ = nullptr;
 	std::mutex sceneLock_;
 	obs_weak_source_t *scene_ = nullptr; // weak: the Studio owns the scene; showing count held while set
 	obs_source_t *showing_ = nullptr;    // strong ref only for the inc/dec_showing pair, owner thread

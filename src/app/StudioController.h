@@ -54,6 +54,9 @@ class StudioController : public QObject {
 	Q_PROPERTY(QVariantMap transition READ transition NOTIFY stateChanged)
 	Q_PROPERTY(QVariantList transitionTypes READ transitionTypes NOTIFY stateChanged)
 	Q_PROPERTY(bool studioMode READ studioMode NOTIFY stateChanged)
+	// The vertical format of the same scenes, 1080x1920: {on, editing (the preview, the sources and the Inspector are about it, not about the
+	// horizontal one)}. Each format has its own places and sizes; items and selection carry the ids of the format being edited.
+	Q_PROPERTY(QVariantMap vertical READ vertical NOTIFY stateChanged)
 	Q_PROPERTY(bool canUndo READ canUndo NOTIFY stateChanged)
 	Q_PROPERTY(bool canRedo READ canRedo NOTIFY stateChanged)
 	Q_PROPERTY(bool previewActive READ previewActive NOTIFY stateChanged)
@@ -141,6 +144,10 @@ public:
 	QVariantList transitionTypes() const { return transitionTypes_; }
 	bool studioMode() const { return studioMode_; }
 	Q_INVOKABLE void setStudioMode(bool on);
+	QVariantMap vertical() const { return {{"on", studio_ && studio_->vertical()}, {"editing", editVertical_}}; }
+	Q_INVOKABLE void setVertical(bool on); // and shows it. Off keeps its arrangement
+	Q_INVOKABLE void editVertical(bool on);
+	Q_INVOKABLE void arrangeVertical(const QString &layout); // cameraAbove | fullGame | wholeGame, for the scene being edited
 	Q_INVOKABLE void setTransition(const QString &typeId, int durationMs); // "" / -1 keep the current value
 	Q_INVOKABLE void transitionToProgram();
 	// Settings of the current transition type (swipe direction, stinger file, fade colour...): same property editor as sources.
@@ -388,10 +395,14 @@ private:
 		getup::SnapTargets targets;
 	} drag_;
 	QVariantList propertyList(obs_source_t *source);
+	getup::obs::Id shownScene() const { return editVertical_ ? getup::obs::verticalOf(editScene()) : editScene(); } // the same in the format being edited
+	void showFormat(getup::obs::Format f);
 	getup::obs::Id editScene() const; // what the lists, the inspector and the preview edit: Preview in Studio Mode, else Program (or the scene about to be)
 	void syncDisplays();              // bind the edit display to the right scene (or the program) after any change
 	void attachDisplay(PreviewHost *host, std::unique_ptr<getup::obs::Preview> &slot, bool edit);
 	bool studioMode_ = false;
+	bool editVertical_ = false;
+	QTimer settleTimer_; // sources that wait for their first picture to get their place in the vertical format
 	QVariantMap transition_;
 	QVariantList transitionTypes_;
 	void updateOverlay(const std::vector<getup::Guide> *guides = nullptr);
@@ -510,7 +521,7 @@ private:
 	QTimer recTimer_, replayTimer_, vcamTimer_, remuxTimer_, streamTimer_, saveTimer_;
 	QString dataDir_, activeCollection_, activeProfile_, notice_;
 	QVariantList collectionList_, profileList_;
-	QVariantMap appearance_{{"theme", "system"}, {"highContrast", false}, {"reducedMotion", false}, {"reducedTransparency", false}, {"performance", false}, {"preview", true}, {"textScale", "0"}, {"density", "normal"}, {"style", "solid"}, {"glass", "normal"}, {"systemTextScale", 100},
+	QVariantMap appearance_{{"theme", "system"}, {"highContrast", false}, {"reducedMotion", false}, {"reducedTransparency", false}, {"performance", false}, {"preview", true}, {"tiktokZones", false}, {"textScale", "0"}, {"density", "normal"}, {"style", "solid"}, {"glass", "normal"}, {"systemTextScale", 100},
 				{"systemHighContrast", false}, {"systemReducedMotion", false}, {"systemReducedTransparency", false}};
 	QVariantMap gpu_{{"active", 0}, {"saved", 0}, {"activeName", ""}, {"choices", QVariantList{}}, {"restartNeeded", false}};
 	QString startupNote_; // shown with the first notice (e.g. the saved GPU could not be used)

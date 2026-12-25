@@ -55,6 +55,11 @@ void StudioController::updateOverlay(const std::vector<Guide> *guides)
 		o.handles = !item.locked && unrotated(item.transform);
 		o.guides = guides_;
 	}
+	if (editVertical_ && appearance_["tiktokZones"].toBool()) {
+		// TikTok publishes no figures for LIVE. These are what guides about it agree on: the name of the channel above, the chat in the lower third.
+		const float w = kVerticalWidth, h = kVerticalHeight;
+		o.zones = {{0, 0, w, 220}, {0, h * 2 / 3, w, h / 3}};
+	}
 	preview_->setOverlay(o);
 }
 
@@ -69,12 +74,10 @@ void StudioController::beginDrag(const ItemInfo &item, Handle handle, Point at)
 	drag_.startPoint = at;
 	drag_.cropW = int(item.sourceWidth) - item.transform.cropLeft - item.transform.cropRight;
 	drag_.cropH = int(item.sourceHeight) - item.transform.cropTop - item.transform.cropBottom;
-	drag_.targets = canvasTargets(float(runtime_->config().width), float(runtime_->config().height));
-	for (const SceneInfo &s : studio_->scenes())
-		if (s.id == editScene())
-			for (const ItemInfo &other : s.items)
-				if (other.id != item.id && other.visible && sizeKnown(other))
-					addBoxTargets(drag_.targets, boundsOf(other.corners));
+	drag_.targets = editVertical_ ? canvasTargets(kVerticalWidth, kVerticalHeight) : canvasTargets(float(runtime_->config().width), float(runtime_->config().height));
+	for (const ItemInfo &other : studio_->scene(shownScene()).items)
+		if (other.id != item.id && other.visible && sizeKnown(other))
+			addBoxTargets(drag_.targets, boundsOf(other.corners));
 }
 
 void StudioController::previewPress(double px, double py, int mods)
@@ -100,10 +103,7 @@ void StudioController::previewPress(double px, double py, int mods)
 	}
 	// Otherwise the topmost visible item under the pointer.
 	const ItemInfo *hit = nullptr;
-	std::vector<ItemInfo> items;
-	for (const SceneInfo &s : studio_->scenes())
-		if (s.id == editScene())
-			items = s.items;
+	const std::vector<ItemInfo> items = studio_->scene(shownScene()).items;
 	for (auto it = items.rbegin(); it != items.rend(); ++it)
 		if (it->visible && sizeKnown(*it) && quadContains(it->corners, at)) {
 			hit = &*it;

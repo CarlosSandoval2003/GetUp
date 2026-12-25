@@ -787,6 +787,101 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			// the overlay is up to date: the selection state lives in the controller, the display draws what it holds
 			waitFor([] { return false; }, 200);
 			check(studio.previewActive(), "preview still alive after editing");
+
+			// P08-03: the vertical format, with its own places for the same sources.
+			auto part = [&](const char *name) { return win->findChild<QQuickItem *>(name); };
+			auto press = [&](const char *name) { return part(name) && part(name)->isVisible() && QMetaObject::invokeMethod(part(name), "click"); };
+			auto tab = [&](const char *key) { return QMetaObject::invokeMethod(part("formatTabs"), "picked", Q_ARG(QString, key)); };
+			auto of = [&](const QString &id) { studio.selectItem(id); return sel(); };
+			auto flags = [&] { return studio.vertical(); };
+			auto photo = [&](const char *name) { // GetUp's own window, with the native preview in it
+				const HWND h = HWND(win->winId());
+				RECT r;
+				GetWindowRect(h, &r);
+				HDC screen = GetDC(nullptr), to = CreateCompatibleDC(screen);
+				HBITMAP bits = CreateCompatibleBitmap(screen, r.right - r.left, r.bottom - r.top);
+				HGDIOBJ was = SelectObject(to, bits);
+				PrintWindow(h, to, PW_RENDERFULLCONTENT);
+				SelectObject(to, was);
+				const QImage whole = QImage::fromHBITMAP(bits);
+				DeleteObject(bits);
+				DeleteDC(to);
+				ReleaseDC(nullptr, screen);
+				if (const QString base = arg("--screenshot"); !base.isEmpty())
+					check(whole.save(QString(base).replace(".png", QString("-%1.png").arg(name))), "vertical format screenshot saved");
+				POINT at{0, 0};
+				ClientToScreen(HWND(surface->winId()), &at);
+				return whole.copy(at.x - r.left, at.y - r.top, host->physicalSize().width(), host->physicalSize().height());
+			};
+			const QString vA = "v:" + idA;
+			studio.selectItem(idA);
+			check(!flags()["on"].toBool() && !part("formatTabs")->isVisible() && !part("layoutButton")->isVisible(), "the vertical format is off until it is asked for");
+			check(press("verticalToggle") && flags()["on"].toBool() && flags()["editing"].toBool() && part("formatTabs")->isVisible() && part("verticalNote")->isVisible(), "one button turns it on and shows it");
+			check(studio.items().size() == 2 && studio.items().first().toMap()["id"].toString() == vA && sel()["id"].toString() == vA, "the same sources, and the same one selected");
+			check(within(sel()["x"].toDouble(), 112.5, 0.1) && within(sel()["width"].toDouble(), 225, 0.1), "in proportion to the narrower picture");
+			waitFor([] { return false; }, 400); // the text above moved the preview
+			const QSize tall = host->physicalSize();
+			const getup::obs::PreviewFit vfit = getup::obs::fitCanvas(1080, 1920, uint32_t(tall.width()), uint32_t(tall.height()));
+			auto vdev = [&](double cx, double cy) { return QPointF(vfit.x + cx * vfit.scale, vfit.y + cy * vfit.scale); };
+			drag(vdev(225, 622), vdev(425, 1022), Qt::ControlModifier);
+			const double vtol = 3.0 / vfit.scale;
+			check(sel()["id"].toString() == vA && within(sel()["x"].toDouble(), 312.5, vtol) && within(sel()["width"].toDouble(), 225, 0.1), "it is moved with the mouse in the tall picture");
+			studio.setAppearance("tiktokZones", true);
+			waitFor([] { return false; }, 300);
+			const QImage seen = photo("vertical");
+			const QColor item = seen.pixelColor(vdev(425, 1000).toPoint()), beside = seen.pixelColor(4, tall.height() / 2), free = seen.pixelColor(vdev(900, 900).toPoint());
+			if (seen.pixelColor(vdev(425, 1000).toPoint()) == QColor(Qt::black))
+				std::printf("  UNVERIFIED: Windows gives no picture of the preview now\n");
+			else
+				check(item.red() > 60 && beside.rgb() == host->bars().rgb() && free == QColor(Qt::black) && vfit.w < tall.width() / 2,
+				      qPrintable(QString("the preview is the tall picture, with the source where it was left: %1 %2 %3").arg(item.name(), beside.name(), free.name())));
+			const QVariant theme = studio.appearance()["theme"];
+			const QSize size = win->size();
+			studio.setAppearance("theme", "light");
+			tab("horizontal");
+			waitFor([] { return false; }, 400);
+			photo("vertical-other-light");
+			tab("vertical");
+			win->resize(win->minimumSize());
+			waitFor([] { return false; }, 400);
+			photo("vertical-min-light");
+			check(host->physicalSize().height() >= 70 * dpr && part("verticalToggle")->isVisible(), "the tall picture keeps its place in the smallest window");
+			win->resize(size);
+			studio.setAppearance("theme", theme);
+			studio.setAppearance("tiktokZones", false);
+			tab("horizontal");
+			check(!flags()["editing"].toBool() && sel()["id"].toString() == idA && sel()["x"].toDouble() == 200, "the horizontal one did not move");
+			studio.undo();
+			check(flags()["editing"].toBool() && within(sel()["x"].toDouble(), 112.5, 0.1), "undo goes to the format it is about");
+			studio.redo();
+			studio.setVisible(vA, false);
+			tab("horizontal");
+			check(studio.items().first().toMap()["visible"].toBool(), "hidden only in vertical");
+			studio.setVisible(idA, false);
+			studio.setVisible(idA, true);
+			tab("vertical");
+			check(!studio.items().first().toMap()["visible"].toBool(), "and it stays so");
+			studio.setVisible(vA, true);
+			check(studio.captureStatus(vA) == studio.captureStatus(idA), "the state of a capture is of the source");
+			check(press("layoutButton") && waitFor([&] { return win->findChild<QObject *>("layoutMenu")->property("visible").toBool(); }, 2000), "the arrangements are in a menu");
+			check(QMetaObject::invokeMethod(win->findChild<QQuickItem *>("wholeGame"), "click") && within(of(vA)["x"].toDouble(), 112.5, 0.1), "one of them puts everything in its place");
+			studio.addSource("color", "C"); // it fills the horizontal picture, so it fills this one
+			check(studio.items().size() == 3 && studio.items().last().toMap()["id"].toString().startsWith("v:"), "a source added here");
+			check(waitFor([&] { const QVariantMap c = of(studio.items().last().toMap()["id"].toString()); return within(c["height"].toDouble(), 1920, 1) && c["width"].toDouble() >= 1079; }, 3000), "is placed as soon as it has a size");
+			tab("horizontal");
+			check(studio.items().size() == 3, "and is in the horizontal one too");
+			studio.setVideoSetting("fps", "30");
+			tab("vertical");
+			check(studio.message().isEmpty() && studio.videoSettings()["fps"].toString() == "30" && waitFor([&, n = studio.previewDraws()] { return studio.previewDraws() > n + 5; }, 3000), "the frame rate changes with it on");
+			studio.setVideoSetting("fps", "60");
+			studio.setStudioMode(true);
+			check(flags()["editing"].toBool() && studio.items().size() == 3, "Studio Mode edits it too");
+			studio.setStudioMode(false);
+			studio.setGeometry(vA, {{"x", 40}});
+			check(press("verticalToggle") && !flags()["on"].toBool() && !part("formatTabs")->isVisible() && !part("verticalNote")->isVisible() && of(idA)["x"].toDouble() == 200, "the same button turns it off");
+			check(press("verticalToggle") && of(vA)["x"].toDouble() == 40, "and it comes back as it was");
+			studio.setVertical(false);
+			waitFor([] { return false; }, 200);
 		}
 		studio.selectScene(home);
 		studio.deleteScene(editScene);
@@ -3052,6 +3147,10 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		const QString item = studio.items().first().toMap()["id"].toString();
 		studio.setGeometry(item, {{"x", 123}, {"y", 45}});
 		studio.setLocked(item, true);
+		studio.setVertical(true);
+		studio.selectItem("v:" + item);
+		check(waitFor([&] { studio.selectItem("v:" + item); return studio.selection()["sizeKnown"].toBool(); }, 3000), "the vertical format has the source");
+		studio.setGeometry("v:" + item, {{"x", 77}});
 		studio.addScene("Second scene");
 		QDir().mkpath(studio.dataFolder() + "/rec");
 		studio.setRecordingSetting("directory", studio.dataFolder() + "/rec"); // never the user's Videos folder
@@ -3115,6 +3214,10 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		check(studio.items().size() == 1 && studio.items().first().toMap()["name"].toString() == "Persisted gray" && studio.items().first().toMap()["locked"].toBool(), "source and its lock restored");
 		studio.selectItem(studio.items().first().toMap()["id"].toString());
 		check(qAbs(studio.selection()["x"].toDouble() - 123) < 0.01 && qAbs(studio.selection()["y"].toDouble() - 45) < 0.01, "position restored");
+		check(studio.vertical()["on"].toBool() && !studio.vertical()["editing"].toBool(), "the vertical format is on again");
+		studio.editVertical(true);
+		check(qAbs(studio.selection()["x"].toDouble() - 77) < 0.01 && studio.selection()["y"].toDouble() != 45, "with its own position");
+		studio.editVertical(false);
 		check(studio.recordingSettings()["container"].toString() == "mp4" && studio.recordingSettings()["videoBitrate"].toInt() == 4321 && studio.recordingSettings()["quality"].toString() == "stream", "recording settings restored");
 		check(!studio.appearance()["preview"].toBool(), "the preview stays off");
 		check(!win->property("previewOn").toBool() && win->findChild<PreviewHost *>("previewHost")->bars() != QColor("#202020"), "and the interface shows it, with the saved style, from the start");
