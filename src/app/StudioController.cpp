@@ -1108,6 +1108,9 @@ void StudioController::publishStreamPlan()
 				  : (gets[0].isEmpty() ? QString() : "Horizontal goes to " + english.createSeparatedList(gets[0]) + ". ") + "Vertical goes to " + english.createSeparatedList(gets[1]) + ".";
 	if (crowded)
 		encodingText += " With x264 they take turns on the processor, and it skips the frames that do not get through all of them in time. The encoder of a graphics card, if you have one, avoids that.";
+	const bool alsoFile = !sameQuality && recSettings_["videoEncoder"].toString().startsWith("obs_qsv");
+	if ((encodings.size() > 1 || alsoFile) && streamSettings_["videoEncoder"].toString().startsWith("obs_qsv")) // it takes that long to open its next encoder: ADR-0003
+		encodingText += QString(" With QuickSync, one that starts later stops the picture of the others for a second or two: go live with all the destinations at once%1.").arg(alsoFile ? ", and record with the quality of the stream" : "");
 
 	int one = 0; // with it all that get the same picture share one encoding, if their settings then really end up the same
 	if (idle) {

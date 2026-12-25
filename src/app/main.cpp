@@ -2950,7 +2950,7 @@ int destinationsPhase(StudioController &studio, QQuickWindow *win)
 }
 
 // --together <url,url> --stream-key K --record-to <dir> --picture <video>: P05-05, two streams, a recording and the replay buffer at once,
-// all with the quality of the stream, and then the recording with its own. With --benchmark recording or --benchmark preview
+// all with the quality of the stream, and then the recording with its own. With --benchmark recording, or --benchmark preview or vertical
 // --encoder <id>, what each costs instead. scripts/verify-stream.py receives and compares the files.
 // --selftest --formats <url>,<url> --stream-key K --record-to <folder> --picture <video> [--encoder <id>]: P08-05, the horizontal picture to one server and the vertical one to another, with recordings of
 // one, the other and both. scripts/verify-stream.py runs the servers, breaks the first one when a line "DO ..." asks for it, and checks what arrived.
@@ -3013,6 +3013,8 @@ int formatsPhase(StudioController &studio, QQuickWindow *win)
 	check(!studio.vertical()["on"].toBool() && pick(settings, "destinationPicture", "vertical") && studio.vertical()["on"].toBool() && dest(1)["vertical"].toBool() && !dest(0)["vertical"].toBool(), "choosing the vertical picture for one of them turns the format on");
 	check(shownText(settings, "destinationStatus1") == "Vertical. Ready" && shownText(settings, "destinationStatus0") == "Ready", "the list tells which one gets it");
 	check(studio.streamPlan()["encodings"].toInt() == 2 && plan("encodingText").contains("4000 kbps for Twitch; 4000 kbps, vertical, for TikTok") && studio.streamPlan()["oneKbps"].toInt() == 0, "two pictures are two encodings, and no bitrate changes that");
+	const bool quickSync = studio.streamSettings()["videoEncoder"].toString().startsWith("obs_qsv");
+	check(plan("encodingText").endsWith("at once, and record with the quality of the stream.") == quickSync, "with QuickSync, what not to start later");
 	check(plan("formatsText") == "Horizontal goes to Twitch and the recording. Vertical goes to TikTok." && shownText(win, "verticalNote") == plan("formatsText"), "and the main window who gets what");
 	shot("destination", settings);
 	openSettings(win, "output", "recording");
@@ -3020,6 +3022,7 @@ int formatsPhase(StudioController &studio, QQuickWindow *win)
 	check(plan("encodingText").contains("use the one of Twitch.") && pick(settings, "recordingPicture", "vertical") && plan("encodingText").contains("use the one of TikTok."), "a recording takes the encoding of the stream with its picture");
 	check(pick(settings, "recordingPicture", "both") && plan("encodingText").contains("use them too.") && shownText(settings, "recordingQualityNote").startsWith("Takes the quality of Twitch, 4000 and 160 kbps, for the horizontal file, and of TikTok,"), "or both");
 	check(shownText(settings, "recordingPictureNote").startsWith("They stop together."), "with what that means");
+	check(plan("encodingText").endsWith("go live with all the destinations at once.") == quickSync, "which is less with the quality of the stream");
 	shot("recording", settings);
 	const QSize usual = settings->size();
 	settings->resize(settings->minimumSize());
@@ -3099,6 +3102,7 @@ int formatsPhase(StudioController &studio, QQuickWindow *win)
 	// Both without a stream, in a quality of their own
 	studio.setRecordingSetting("picture", "both");
 	studio.setRecordingSetting("quality", "own");
+	studio.setRecordingSetting("tracks", 5); // 1 and 3
 	studio.startRecording();
 	check(waitFor([&] { return rec("state") == "recording" && rec("canPause").toBool(); }, 8000), "both are recorded without a stream");
 	pause(1500);
@@ -3108,6 +3112,7 @@ int formatsPhase(StudioController &studio, QQuickWindow *win)
 	studio.setRecordingPaused(false);
 	pause(1500);
 	check(recordingEnds("OWN"), "and end");
+	studio.setRecordingSetting("tracks", 1);
 	studio.setRecordingSetting("picture", "vertical");
 
 	// Without the format
@@ -3213,7 +3218,7 @@ int togetherPhase(StudioController &studio, QQuickWindow *win)
 			QElapsedTimer t;
 			t.start();
 			const QString from = QTime::currentTime().toString();
-			pause(benchmark == "preview" ? 4000 : 6000);
+			pause(benchmark == "recording" ? 6000 : 4000);
 			std::printf("BENCH %s-%s %s: %.2f cores, %d frames skipped, %.0f MB. %s\n", qPrintable(from), qPrintable(QTime::currentTime().toString()), name, (cores() - before) * 1000 / t.elapsed(),
 				    studio.streamPlan()["skipped"].toInt() - skipped, privateMb(), qPrintable(studio.streamPlan()["loadText"].toString()));
 			std::fflush(stdout);
@@ -3229,6 +3234,41 @@ int togetherPhase(StudioController &studio, QQuickWindow *win)
 				measure(i % 3 == 0 ? "preview on" : i % 3 == 1 ? "preview off" : "preview off, performance mode");
 			}
 			check(live(0) && live(1) && rec("state") == "recording" && studio.streamPlan()["skipped"].toInt() == 0, "nothing stopped or was skipped");
+			recordingEnds("RECORDING");
+			studio.stopStreaming();
+			check(idle(), "it ends");
+			return failed ? 1 : 0;
+		}
+		if (benchmark == "vertical") { // what the second format costs, step by step and twice, because the graphics cards change their clocks on their own
+			studio.setStreamSetting("videoEncoder", arg("--encoder"));
+			studio.setStreamSetting("picture", "vertical"); // of the second one, which is the selected one
+			studio.setVertical(false);
+			studio.startDestination(dest(0)["id"].toString());
+			check(waitFor([&] { return live(0); }, 20000), "the horizontal picture goes out");
+			for (int i = 0; i < 2; ++i) {
+				measure("one format");
+				studio.setVertical(true);
+				const quint64 drawn[2] = {studio.previewDraws(false), studio.previewDraws(true)};
+				measure("both seen, one sent");
+				check(studio.previewDraws(false) > drawn[0] && studio.previewDraws(true) > drawn[1], "both are drawn");
+				const int skipped = studio.streamPlan()["skipped"].toInt();
+				studio.startDestination(dest(1)["id"].toString());
+				check(waitFor([&] { return live(1); }, 20000), "the vertical one joins it");
+				pause(1500);
+				std::printf("  %d frames skipped when it joined\n", studio.streamPlan()["skipped"].toInt() - skipped);
+				measure("both sent");
+				studio.stopDestination(dest(1)["id"].toString());
+				check(waitFor([&] { return dest(1)["state"] == "idle"; }, 20000) && live(0), "it ends, and the other one goes on");
+				studio.setVertical(false);
+				check(!studio.vertical()["on"].toBool(), "the format goes off meanwhile");
+			}
+			studio.setRecordingSetting("quality", "own");
+			studio.setRecordingSetting("videoEncoder", arg("--encoder"));
+			const int skipped = studio.streamPlan()["skipped"].toInt();
+			studio.startRecording();
+			check(waitFor([&] { return rec("state") == "recording"; }, 8000), "a recording with a quality of its own joins it");
+			pause(1500);
+			std::printf("  %d frames skipped when it joined\n", studio.streamPlan()["skipped"].toInt() - skipped);
 			recordingEnds("RECORDING");
 			studio.stopStreaming();
 			check(idle(), "it ends");

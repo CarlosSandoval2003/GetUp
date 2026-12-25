@@ -17,7 +17,7 @@ formats:   P08-05, the real GetUp window with the horizontal picture for one ser
            recorded. The first server goes away and comes back; the second one must get all of its stream. --encoder ID as above.
 together:  P05-05, the real GetUp window with two streams, a recording and the replay buffer at once, starting and ending in several orders. With
            the quality of the stream all of them must carry the same packets; with its own, the recording can be paused without the streams.
-           With --benchmark recording, or --benchmark preview --encoder ID: the processor time and skipped frames of each combination instead.
+           With --benchmark recording, or --benchmark preview or vertical --encoder ID: the processor time and skipped frames of each combination instead.
 app:       the real GetUp window (--selftest --stream-to) goes live through the controller, then the same file checks.
 delay:     the same stream with a 4 s delay reaches the receiver at least 3 s later than without delay.
 server:    P04-03, a real RTMP server (the pinned MediaMTX) over RTMP and over RTMPS: a viewer joins in the middle and gets the same
@@ -410,6 +410,8 @@ def run_formats(app):
     check("nothing is shared between the two pictures", len(p) > 100 and not p & q, f"{len(p & q)} of {len(p)}")
     own = [float(json.loads(run(ffprobe, "-v", "error", "-show_format", "-of", "json", str(f)))["format"]["duration"]) for f in made["OWN"]]
     check("without a stream the two recordings start, pause and stop together", len(own) == 2 and min(own) > 2.5 and abs(own[0] - own[1]) < 0.1, own)
+    tracks = [len(run(ffprobe, "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(f)).split()) for f in made["OWN"]]
+    check("each of them has the two audio tracks that were chosen", tracks == [2, 2], tracks)
     for f, name in ((a.files[1], "app-received-horizontal.png"), (b.files[0], "app-received-vertical.png")):
         run(ffmpeg, "-v", "error", "-ss", "1.5", "-i", str(f), "-frames:v", "1", str(work / name))
     keep_shots()

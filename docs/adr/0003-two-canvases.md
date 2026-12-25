@@ -20,6 +20,6 @@ The owner wants to stream the same content, the same capture, camera and microph
 ## Consequences
 - In vertical there is a new transition for each cut, and a stinger becomes a fade. The sound of the fade is the one of the main canvas; how a source that is in both sounds during it is not verified.
 - libobs counts skipped frames for each canvas and forgets them with the next encoder: `ObsRuntime::load()` adds them up.
-- With QuickSync, opening the second encoder froze the first picture for 1.2 s, so everything that starts together opens its encoders before anything is sent (89 skipped frames without it, 0 with it). An output that starts later still stops the ones that run for that long. NVENC and x264 did not do it.
+- With QuickSync, opening the second encoder froze the first picture for 1.2 s, so everything that starts together opens its encoders before anything is sent (89 skipped frames without it, 0 with it). An output that starts later still stops the ones that run for that long (88 to 105 frames measured in the app, 78 for a recording): Settings says so. NVENC and x264 did not do it.
 - Two recordings that share the encoders of two streams on the air start at the keyframes of each, up to 2 s apart. The encoder groups of libobs would keep the keyframes together, but an encoder of a group waits for all the others to start, so one stream could hold the other back.
 - Without a graphics encoder it takes about twice the processor and 0.95 GB more memory (x264).
