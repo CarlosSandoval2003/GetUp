@@ -1042,6 +1042,7 @@ Window {
                         onClicked: win.filesTab = "clips"
                     }
                     GButton {
+                        id: convertTab
                         Layout.fillWidth: true
                         text: "Convert"
                         selected: win.filesTab === "convert"
@@ -1054,6 +1055,7 @@ Window {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     studio: win.studio
+                    onConverting: { win.filesTab = "convert"; convertTab.forceActiveFocus() } // its progress is there
                 }
                 ConvertPanel {
                     visible: win.rightTab === "files" && win.filesTab === "convert"

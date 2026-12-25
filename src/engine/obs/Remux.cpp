@@ -11,7 +11,10 @@
 #include <media-io/media-remux.h>
 
 extern "C" {
+#include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/imgutils.h>
+#include <libswscale/swscale.h>
 }
 
 #include <algorithm>
@@ -221,6 +224,55 @@ std::optional<double> playableSeconds(const fs::path &file) noexcept
 	} catch (const std::exception &) { // e.g. out of memory: called from a libobs thread, which must not see it
 	}
 	return std::nullopt;
+}
+
+std::optional<StillPicture> pictureOf(const fs::path &file, int maxWidth, int maxHeight) noexcept
+{
+	try {
+		AVFormatContext *raw = nullptr;
+		if (avformat_open_input(&raw, toUtf8(file).c_str(), nullptr, nullptr) < 0)
+			return std::nullopt;
+		const std::unique_ptr<AVFormatContext, void (*)(AVFormatContext *)> ctx(raw, [](AVFormatContext *c) { avformat_close_input(&c); });
+		const AVCodec *codec = nullptr;
+		const int video = avformat_find_stream_info(raw, nullptr) < 0 ? -1 : av_find_best_stream(raw, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
+		if (video < 0)
+			return std::nullopt;
+		const std::unique_ptr<AVCodecContext, void (*)(AVCodecContext *)> decoder(avcodec_alloc_context3(codec), [](AVCodecContext *c) { avcodec_free_context(&c); });
+		const auto freeFrame = [](AVFrame *f) { av_frame_free(&f); };
+		const std::unique_ptr<AVFrame, void (*)(AVFrame *)> frame(av_frame_alloc(), freeFrame), shown(av_frame_alloc(), freeFrame);
+		const std::unique_ptr<AVPacket, void (*)(AVPacket *)> pkt(av_packet_alloc(), [](AVPacket *p) { av_packet_free(&p); });
+		const std::unique_ptr<SwsContext, void (*)(SwsContext *)> scaler(sws_alloc_context(), [](SwsContext *c) { sws_free_context(&c); });
+		if (!decoder || !frame || !shown || !pkt || !scaler || avcodec_parameters_to_context(decoder.get(), raw->streams[video]->codecpar) < 0 || avcodec_open2(decoder.get(), codec, nullptr) < 0)
+			return std::nullopt;
+		if (raw->duration > 0) // the start is often black; without an index it stays at the start
+			av_seek_frame(raw, -1, (raw->start_time == AV_NOPTS_VALUE ? 0 : raw->start_time) + raw->duration / 2, AVSEEK_FLAG_BACKWARD);
+		bool got = false;
+		for (int n = 0; n < 2000 && !got; ++n) { // a damaged file is not read to its end
+			const bool more = av_read_frame(raw, pkt.get()) >= 0;
+			if (!more || pkt->stream_index == video)
+				avcodec_send_packet(decoder.get(), more ? pkt.get() : nullptr); // at the end: whatever the decoder still holds
+			av_packet_unref(pkt.get());
+			got = avcodec_receive_frame(decoder.get(), frame.get()) == 0;
+			if (!more)
+				break;
+		}
+		if (!got || frame->width <= 0 || frame->height <= 0)
+			return std::nullopt;
+		const double scale = (std::min)({double(maxWidth) / frame->width, double(maxHeight) / frame->height, 1.0});
+		StillPicture out{(std::max)(1, int(std::lround(frame->width * scale))), (std::max)(1, int(std::lround(frame->height * scale))), {}};
+		shown->format = AV_PIX_FMT_BGRA;
+		shown->width = out.width;
+		shown->height = out.height;
+		scaler->flags = SWS_AREA;
+		if (av_frame_get_buffer(shown.get(), 0) < 0 || sws_scale_frame(scaler.get(), shown.get(), frame.get()) < 0)
+			return std::nullopt;
+		out.bgra.resize(size_t(out.width) * out.height * 4);
+		if (av_image_copy_to_buffer(out.bgra.data(), int(out.bgra.size()), shown->data, shown->linesize, AV_PIX_FMT_BGRA, out.width, out.height, 1) < 0)
+			return std::nullopt;
+		return out;
+	} catch (const std::exception &) { // e.g. a file name that is not valid Unicode
+		return std::nullopt;
+	}
 }
 
 RemuxQueue::RemuxQueue(uint64_t reserveBytes) : reserveBytes_(reserveBytes), worker_([this](std::stop_token s) { run(s); }) {}

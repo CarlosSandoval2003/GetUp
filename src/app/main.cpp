@@ -8,6 +8,7 @@
 #include <QAccessible>
 #include <QCoreApplication>
 #include <QDeadlineTimer>
+#include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -22,9 +23,11 @@
 #include <QPixmap>
 #include <QScreen>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QRegularExpression>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QQuickImageProvider>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QStandardPaths>
@@ -40,6 +43,23 @@
 #include <vector>
 
 namespace {
+
+// "image://clip/<when it was saved>/<path>": the picture of a saved replay. Qt asks for it on its image thread, one at a time, and only
+// for the rows in view.
+class ClipPictures : public QQuickImageProvider {
+public:
+	ClipPictures() : QQuickImageProvider(QQmlImageProviderBase::Image, QQmlImageProviderBase::ForceAsynchronousImageLoading) {}
+	QImage requestImage(const QString &id, QSize *size, const QSize &wanted) override
+	{
+		const QString path = QUrl::fromPercentEncoding(id.section('/', 1).toUtf8());
+		const auto p = getup::obs::pictureOf(path.toStdWString(), wanted.width() > 0 ? wanted.width() : 240, wanted.height() > 0 ? wanted.height() : 135);
+		if (!p)
+			return {};
+		*size = QSize(p->width, p->height);
+		return QImage(p->bgra.data(), p->width, p->height, p->width * 4, QImage::Format_RGB32).copy();
+	}
+};
+
 
 bool waitFor(const std::function<bool()> &cond, int ms)
 {
@@ -1183,6 +1203,27 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			check(!studio.message().isEmpty(), "a file that is not in the list is never opened");
 			win->setProperty("rightTab", "files");
 			win->setProperty("filesTab", "clips");
+			auto ready = [](const QQuickItem *picture) { return picture && picture->property("status").toInt() == 1; }; // Image.Ready
+			check(waitFor([&] { return ready(shownItem(win->contentItem(), "clipPicture")); }, 5000), "a saved replay shows a picture of it");
+			{ // the characters that mean something in an address
+				const QString odd = tmp.filePath(QString::fromUtf8("a\u00f1o 100%25 #1 + & (2).mkv"));
+				QQmlComponent image(qmlEngine(win));
+				image.setData("import QtQuick\nImage { property string path; source: path === \"\" ? \"\" : \"image://clip/x/\" + encodeURIComponent(path) }", {});
+				const std::unique_ptr<QObject> shown(image.create());
+				check(QFile::copy(file, odd) && shown && shown->setProperty("path", QDir::toNativeSeparators(odd)) && waitFor([&] { return shown->property("status").toInt() == 1; }, 5000), "whatever its name is");
+				shown->setProperty("path", tmp.filePath("other.mkv"));
+				check(waitFor([&] { return shown->property("status").toInt() == 3; }, 5000), "a file that is not there has none");
+			}
+			{ // the player of Windows is not opened: this object takes its place
+				QQmlComponent player(qmlEngine(win));
+				player.setData("import QtQuick\nQtObject { property url last; function open(u: url) { last = u } }", {});
+				const std::unique_ptr<QObject> opened(player.create());
+				QDesktopServices::setUrlHandler("file", opened.get(), "open");
+				studio.playClip(tmp.filePath("other.mkv"));
+				check(opened->property("last").toUrl().isEmpty() && !studio.message().isEmpty(), "a file that is not in the list is never played");
+				check(clickItem(win, "clipPlay") && opened->property("last").toUrl() == QUrl::fromLocalFile(second) && studio.message().isEmpty(), "its picture plays it");
+				QDesktopServices::unsetUrlHandler("file");
+			}
 			QFile::remove(second);
 			studio.showClip(second);
 			check(studio.message().contains("moved or deleted") && clip(0)["missing"].toBool(), "a deleted replay is marked, not opened");
@@ -1203,6 +1244,44 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 				waitFor([] { return false; }, 6000);
 			}
 			check(clickItem(win, "clipAction") && studio.clips().size() == 1 && onDisk().size() == 1 && QFileInfo::exists(file), "its button takes it off the list and touches no file");
+			for (int n = 2; n < 5; ++n) { // more than fit in the smallest window
+				studio.saveReplay();
+				waitFor([&] { return studio.clips().size() == n; }, 15000);
+			}
+			const QSize full = win->size();
+			win->resize(win->minimumSize());
+			waitFor([] { return false; }, 400);
+			auto *list = shownItem(win->contentItem(), "clipList");
+			QQuickItem *last = nullptr;
+			for (int i = 0; i < 4 && list; ++i) { // as Tab does: each one brings the next
+				QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, last), Q_ARG(int, i));
+				if ((last = last ? shownItem(last, "clipPlay") : nullptr))
+					last->forceActiveFocus(Qt::TabFocusReason);
+				waitFor([] { return false; }, 50);
+			}
+			const QRectF at = last ? last->mapRectToItem(list, {0, 0, last->width(), last->height()}) : QRectF();
+			check(last && last->hasActiveFocus() && list->property("contentHeight").toDouble() > list->height() && at.top() >= -1 && at.bottom() <= list->height() + 1, "the keyboard reaches the replays below, and they come into view");
+			if (ci >= 0 && ci + 1 < QCoreApplication::arguments().size()) {
+				waitFor([&] { return ready(shownItem(last->parentItem(), "clipPicture")); }, 5000);
+				check(win->grabWindow().save(QString(QCoreApplication::arguments().at(ci + 1)).replace(".png", "-clips-many.png")), "many replays screenshot saved");
+				const QVariant theme = studio.appearance()["theme"];
+				studio.setAppearance("theme", "light");
+				for (const bool contrast : {false, true}) {
+					studio.setAppearance("highContrast", contrast);
+					waitFor([] { return false; }, 400);
+					check(win->grabWindow().save(QString(QCoreApplication::arguments().at(ci + 1)).replace(".png", contrast ? "-clips-hc.png" : "-clips-light.png")), "replays screenshot in another theme saved");
+				}
+				studio.setAppearance("highContrast", false);
+				studio.setAppearance("theme", theme);
+			}
+			win->resize(full);
+			while (studio.clips().size() > 1)
+				studio.removeClip(clip(0)["path"].toString());
+			waitFor([] { return false; }, 200);
+			check(clickItem(win, "clipConvert") && win->property("filesTab").toString() == "convert" && studio.conversions().size() == 1, "Convert sends it to MP4 and shows how it goes");
+			check(waitFor([&] { return studio.conversions().first().toMap()["state"].toString() == "done"; }, 15000), "and it ends");
+			studio.clearConversions();
+			win->setProperty("filesTab", "clips");
 			win->setProperty("rightTab", "sources");
 		}
 
@@ -3199,6 +3278,7 @@ int main(int argc, char *argv[])
 	else if (selftest && selftestData.isValid())
 		studio.setDataDir(selftestData.path());
 	QQmlApplicationEngine engine;
+	engine.addImageProvider("clip", new ClipPictures); // the engine owns it
 	QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
 	QVariantMap layout;
 	if (!smoke) { // the smoke test has no GPU/engine by design (offscreen, software scene graph)

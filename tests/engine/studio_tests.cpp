@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <thread>
 
@@ -811,6 +812,10 @@ int main()
 				CHECK(waitUntil([&] { return rec.info().state == RecorderState::Idle; }, 25000) && rec.info().lastError.empty(), "the recording ends: %s", rec.info().lastError.c_str());
 				const auto whole = playableSeconds(rec.info().path);
 				CHECK(whole && *whole > 2.5, "and can be played (%.1f s)", whole.value_or(0));
+				const auto still = pictureOf(rec.info().path, 160, 160);
+				CHECK(still && still->width == 160 && still->height == 90 && still->bgra.size() == 160u * 90 * 4 && still->bgra[3] == 255, "a picture of it keeps its shape: %dx%d", still ? still->width : 0, still ? still->height : 0);
+				std::ofstream(fs::path(dir) / "noise.mkv") << "this is not a video";
+				CHECK(!pictureOf(fs::path(dir) / "noise.mkv", 160, 160) && !pictureOf(fs::path(dir) / "nothing.mkv", 160, 160), "a file without video has none");
 				pumpFor(1000);
 				CHECK_OK(replay.save());
 				CHECK(waitUntil([&] { return replay.info().saved == 1; }, 10000) && replay.info().lastSeconds > 2, "the replay goes on without it: %.1f s %s", replay.info().lastSeconds, replay.info().saveError.c_str());

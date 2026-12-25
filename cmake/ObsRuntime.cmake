@@ -33,7 +33,7 @@ if(NOT _n EQUAL 1 OR NOT EXISTS "${_obs_deps}/lib/avformat.lib")
 endif()
 add_library(getup_ffmpeg INTERFACE)
 target_include_directories(getup_ffmpeg SYSTEM INTERFACE "${_obs_deps}/include")
-target_link_libraries(getup_ffmpeg INTERFACE "${_obs_deps}/lib/avformat.lib" "${_obs_deps}/lib/avcodec.lib" "${_obs_deps}/lib/avutil.lib")
+target_link_libraries(getup_ffmpeg INTERFACE "${_obs_deps}/lib/avformat.lib" "${_obs_deps}/lib/avcodec.lib" "${_obs_deps}/lib/avutil.lib" "${_obs_deps}/lib/swscale.lib")
 
 # App-local runtime root produced by scripts/stage-runtime.ps1.
 set(GETUP_STAGE_DIR "${CMAKE_BINARY_DIR}/stage" CACHE PATH "Staged runtime root")

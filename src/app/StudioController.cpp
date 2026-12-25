@@ -1815,21 +1815,36 @@ void StudioController::refreshClips()
 	}
 }
 
-void StudioController::showClip(const QString &path)
+bool StudioController::clipReady(const QString &path)
 {
 	refreshClips();
-	for (const QVariant &v : clips_) {
-		const QVariantMap c = v.toMap();
-		if (c["path"].toString() != path)
-			continue;
-		if (c["missing"].toBool())
-			return report(Status{Error{"not_found", "That replay was moved or deleted.", {}}});
-		PIDLIST_ABSOLUTE item = ILCreateFromPathW(reinterpret_cast<const wchar_t *>(path.utf16()));
-		const HRESULT hr = item ? SHOpenFolderAndSelectItems(item, 0, nullptr, 0) : E_FAIL;
-		ILFree(item);
-		return report(SUCCEEDED(hr) ? Status{} : Status{Error{"open_failed", "Windows could not open the folder of that replay.", {}}});
-	}
-	report(Status{Error{"not_found", "That replay is not in the list.", {}}});
+	const auto c = std::ranges::find_if(clips_, [&](const QVariant &v) { return v.toMap()["path"].toString() == path; });
+	const bool listed = c != clips_.end(), ready = listed && !c->toMap()["missing"].toBool();
+	if (!ready)
+		report(Status{Error{"not_found", listed ? "That replay was moved or deleted." : "That replay is not in the list.", {}}});
+	return ready;
+}
+
+void StudioController::showClip(const QString &path)
+{
+	if (!clipReady(path))
+		return;
+	PIDLIST_ABSOLUTE item = ILCreateFromPathW(reinterpret_cast<const wchar_t *>(path.utf16()));
+	const HRESULT hr = item ? SHOpenFolderAndSelectItems(item, 0, nullptr, 0) : E_FAIL;
+	ILFree(item);
+	report(SUCCEEDED(hr) ? Status{} : Status{Error{"open_failed", "Windows could not open the folder of that replay.", {}}});
+}
+
+void StudioController::playClip(const QString &path)
+{
+	if (clipReady(path))
+		report(QDesktopServices::openUrl(QUrl::fromLocalFile(path)) ? Status{} : Status{Error{"open_failed", "Windows could not open that replay. Choose a player for this kind of file in Windows, or convert it to MP4.", {}}});
+}
+
+void StudioController::convertClip(const QString &path)
+{
+	if (clipReady(path))
+		convert({path.toStdWString()});
 }
 
 void StudioController::removeClip(const QString &path)

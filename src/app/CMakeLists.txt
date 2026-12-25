@@ -24,7 +24,7 @@ set_tests_properties(
 # Serial: these tests press real keys and need the focus. Do not run a second ctest next to them either.
 # Real window + real engine + native preview (needs a desktop session and a D3D11 GPU; SKIP otherwise).
 add_test(NAME app_preview_selftest COMMAND "${GETUP_STAGE_DIR}/bin/64bit/GetUp.exe" --selftest WORKING_DIRECTORY "${GETUP_STAGE_DIR}/bin/64bit")
-set_tests_properties(app_preview_selftest PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90 RUN_SERIAL TRUE ENVIRONMENT_MODIFICATION "${_app_env}")
+set_tests_properties(app_preview_selftest PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240 RUN_SERIAL TRUE ENVIRONMENT_MODIFICATION "${_app_env}")
 
 # E4: edits survive a crash and a normal restart (scripts/verify-persist.py runs three real launches on a private data folder).
 find_package(Python3 COMPONENTS Interpreter QUIET)

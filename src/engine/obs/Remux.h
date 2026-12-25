@@ -16,6 +16,15 @@ namespace getup::obs {
 // Reads the whole file without decoding it.
 std::optional<double> playableSeconds(const std::filesystem::path &file) noexcept;
 
+struct StillPicture {
+	int width = 0, height = 0;
+	std::vector<uint8_t> bgra; // rows without padding
+};
+
+// A picture from the middle of a finished media file, no larger than maxWidth x maxHeight, or nothing when it has no video that
+// can be decoded. Decodes a few frames on the calling thread: not for the GUI's or the engine's.
+std::optional<StillPicture> pictureOf(const std::filesystem::path &file, int maxWidth, int maxHeight) noexcept;
+
 enum class RemuxState { Queued, Working, Done, Failed, Cancelled };
 
 struct RemuxJob {

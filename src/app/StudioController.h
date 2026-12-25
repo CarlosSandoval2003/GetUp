@@ -288,6 +288,8 @@ public:
 	Q_INVOKABLE void stopReplay();
 	Q_INVOKABLE void refreshClips(); // looks again which files are still there
 	Q_INVOKABLE void showClip(const QString &path); // opens its folder in Explorer with the file selected; only for a listed replay
+	Q_INVOKABLE void playClip(const QString &path); // in the player Windows has for it; only for a listed replay
+	Q_INVOKABLE void convertClip(const QString &path); // to MP4; only for a listed replay
 	Q_INVOKABLE void removeClip(const QString &path); // from the list; never touches the file
 	Q_INVOKABLE void openRecordingFolder();
 	// key: directory | filenameFormat | container | videoEncoder | audioEncoder | videoBitrate | audioBitrate | tracks | replaySeconds.
@@ -453,6 +455,7 @@ private:
 	void pollReplay();
 	void loadClips(QStringList &notes);
 	void saveClips();
+	bool clipReady(const QString &path); // listed and still there; otherwise says why not
 	QString clipsPath() const;
 	void pollVirtualCam();
 	void pollConversions();

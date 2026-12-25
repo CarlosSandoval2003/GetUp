@@ -7,6 +7,7 @@ import GetUp
 ColumnLayout {
     id: root
     property var studio: null
+    signal converting() // one of them is on its way to MP4
     readonly property var clips: studio ? studio.clips : []
     function length(s) { return s < 60 ? Math.round(s) + " s" : Math.floor(Math.round(s) / 60) + " min " + Math.round(s) % 60 + " s" }
     onVisibleChanged: if (visible && studio) studio.refreshClips()
@@ -40,6 +41,8 @@ ColumnLayout {
             height: body.implicitHeight + Theme.space2 * 2
             radius: Theme.radiusMd
             color: Theme.surfaceRaised
+            readonly property bool focused: play.activeFocus || action.activeFocus || convert.activeFocus
+            onFocusedChanged: if (focused) list.positionViewAtIndex(index, ListView.Contain) // Tab goes on past the last one in view
             Accessible.role: Accessible.ListItem
             Accessible.name: clip.name + ", " + status
             RowLayout {
@@ -49,8 +52,54 @@ ColumnLayout {
                 anchors.top: parent.top
                 anchors.margins: Theme.space2
                 spacing: Theme.space2
+                GButton {
+                    id: play
+                    objectName: "clipPlay"
+                    Layout.preferredWidth: 100
+                    Layout.preferredHeight: 58 // 16:9 inside the outline
+                    Layout.alignment: Qt.AlignTop
+                    padding: 2
+                    horizontalPadding: 2
+                    enabled: !row.clip.missing
+                    Accessible.name: "Play " + row.clip.name
+                    onClicked: root.studio.playClip(row.clip.path)
+                    contentItem: Item {
+                        Image {
+                            id: still
+                            objectName: "clipPicture"
+                            anchors.fill: parent
+                            asynchronous: true
+                            fillMode: Image.PreserveAspectFit
+                            sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
+                            // The date is there because the name of a deleted replay can be used again.
+                            source: row.clip.missing || row.clip.path === "" ? "" : "image://clip/" + encodeURIComponent(row.clip.created) + "/" + encodeURIComponent(row.clip.path)
+                        }
+                        GIcon {
+                            anchors.centerIn: parent
+                            visible: still.status !== Image.Ready
+                            name: "video"
+                            color: Theme.textTertiary
+                        }
+                        Rectangle {
+                            visible: play.enabled
+                            anchors.left: parent.left
+                            anchors.bottom: parent.bottom
+                            anchors.margins: Theme.space1
+                            width: 20
+                            height: 20
+                            radius: Theme.radiusSm
+                            color: Theme.surface // the picture under it can be of any colour
+                            GIcon {
+                                anchors.centerIn: parent
+                                scale: 0.75
+                                name: "play"
+                            }
+                        }
+                    }
+                }
                 ColumnLayout {
                     Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignTop
                     spacing: 0
                     Text {
                         Layout.fillWidth: true
@@ -63,17 +112,35 @@ ColumnLayout {
                     Text {
                         Layout.fillWidth: true
                         text: row.status
-                        elide: Text.ElideRight
+                        wrapMode: Text.WordWrap
                         color: row.clip.missing ? Theme.warning : Theme.textSecondary
                         font.pixelSize: Theme.fontCaption
                         Accessible.ignored: true
                     }
-                }
-                GButton {
-                    objectName: "clipAction"
-                    glyph: row.clip.missing ? "close" : "folder"
-                    Accessible.name: row.clip.missing ? "Remove " + row.clip.name + " from the list" : "Show " + row.clip.name + " in its folder"
-                    onClicked: row.clip.missing ? root.studio.removeClip(row.clip.path) : root.studio.showClip(row.clip.path)
+                    RowLayout {
+                        Layout.topMargin: Theme.space1
+                        spacing: Theme.space1
+                        GButton {
+                            id: action
+                            objectName: "clipAction"
+                            glyph: row.clip.missing ? "close" : "folder"
+                            Accessible.name: row.clip.missing ? "Remove " + row.clip.name + " from the list" : "Show " + row.clip.name + " in its folder"
+                            onClicked: row.clip.missing ? root.studio.removeClip(row.clip.path) : root.studio.showClip(row.clip.path)
+                        }
+                        GButton {
+                            id: convert
+                            objectName: "clipConvert"
+                            visible: !row.clip.missing && /\.mkv$/i.test(row.clip.path)
+                            compact: true
+                            text: "Convert"
+                            Accessible.name: "Convert " + row.clip.name + " to MP4"
+                            onClicked: {
+                                const before = root.studio.conversions.length
+                                root.studio.convertClip(row.clip.path)
+                                if (root.studio.conversions.length > before) root.converting() // otherwise the status line says why not
+                            }
+                        }
+                    }
                 }
             }
         }
