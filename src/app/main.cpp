@@ -531,6 +531,98 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		studio.deleteScene(scene);
 	}
 
+	{ // P07-04: search in Settings
+		QQuickWindow *settings = openSettings(win, "output", "recording");
+		QQuickItem *field = shownItem(settings->contentItem(), "settingsSearch");
+		auto search = [&](const QString &text) {
+			field->setProperty("text", text);
+			waitFor([] { return false; }, 100);
+			return settings->property("matches").toList();
+		};
+		auto labels = [](const QVariantList &matches) {
+			QStringList l;
+			for (const QVariant &m : matches)
+				l << m.toMap()["label"].toString() + " / " + m.toMap()["place"].toString();
+			return l;
+		};
+		sendKey(settings, Qt::Key_F, "f", Qt::ControlModifier);
+		check(field->hasActiveFocus(), "Ctrl+F goes to the search");
+		QStringList got = labels(search("bitrate"));
+		check(got.size() >= 4 && got.first().contains("bitrate") && got.contains("Video bitrate / Output, Recording, Encoder settings") && got.contains("Audio bitrate / Output, Audio, Stream"),
+		      qPrintable("a word finds its settings, with their place: " + got.join("; ")));
+		check(settings->property("page").toString() == "output" && settings->property("outputTab").toString() == "recording", "looking for it moves nothing");
+		check(!shownItem(settings->contentItem(), "recordingPage") && shownText(settings, "settingsTitle") == "Search results", "the results take the place of the page");
+		if (const QString base = arg("--screenshot"); !base.isEmpty())
+			check(settings->grabWindow().save(QString(base).replace(".png", "-search.png")), "search screenshot saved");
+		const struct { const char *text, *label; } known[] = {{"fps", "Frames per second"}, {"GPU", "Graphics adapter"}, {"dark", "Theme"}, {"microphone", "Mic/Aux"}, {"stream delay", "Duration"},
+								      {"contrast", "High contrast"}, {"replay time", "Maximum replay time"}, {"diagnostics", "Report"}, {"mp4", "Recording format"}, {"setup", "First steps"}};
+		for (const auto &k : known) {
+			got = labels(search(k.text));
+			check(!got.isEmpty() && got.first().startsWith(k.label), qPrintable(QString("\"%1\" finds %2: %3").arg(k.text, k.label, got.mid(0, 4).join("; "))));
+		}
+		int reached = 0;
+		const QVariantList all = search("e"); // nearly everything: each one opens its page and has the focus or, when it cannot change now, is there
+		for (int i = 0; i < all.size(); ++i) {
+			const QVariantList now = search("e");
+			const QVariantMap m = now.value(i).toMap();
+			QMetaObject::invokeMethod(settings, "go", Q_ARG(QVariant, now.value(i)));
+			waitFor([] { return false; }, 120);
+			QQuickItem *at = settings->activeFocusItem();
+			auto *item = qobject_cast<QQuickItem *>(m["item"].value<QObject *>());
+			const bool there = settings->property("page").toString() == m["page"].toString() && at && at->isVisible() &&
+					   (m.contains("hotkey") ? at->objectName() == "hotkeyKeys" && spokenName(at).contains(m["label"].toString()) : item && item->isVisible() && (at == item || item->isAncestorOf(at)));
+			const QRectF box = there ? at->mapRectToScene(QRectF(0, 0, at->width(), at->height())) : QRectF();
+			if (there && box.top() >= 0 && box.bottom() <= settings->height())
+				++reached;
+			else
+				std::printf("not reached: %s in %s, focus on %s\n", qPrintable(m["label"].toString()), qPrintable(m["place"].toString()), at ? qPrintable(spokenName(at)) : "nothing");
+		}
+		check(all.size() > 30 && reached == all.size(), qPrintable(QString("every result opens its setting: %1 of %2").arg(reached).arg(all.size())));
+		field->forceActiveFocus();
+		search("frames per");
+		sendKey(settings, Qt::Key_Down);
+		check(shownItem(settings->contentItem(), "settingsResults")->hasActiveFocus() && spokenName(settings->activeFocusItem()) == "Frames per second, in Video, Canvas", "Down goes to the results, and they are read with their place");
+		sendKey(settings, Qt::Key_Return);
+		check(waitFor([&] { return spokenName(settings->activeFocusItem()) == "Frames per second"; }, 1000), "Enter opens the setting");
+		field->forceActiveFocus();
+		search("zzqx");
+		check(shownText(settings, "settingsNothing").contains("zzqx"), "nothing found is told");
+		if (const QString base = arg("--screenshot"); !base.isEmpty())
+			check(settings->grabWindow().save(QString(base).replace(".png", "-search-nothing.png")), "search screenshot saved");
+		sendKey(settings, Qt::Key_Escape);
+		check(settings->isVisible() && field->property("text").toString().isEmpty() && shownText(settings, "settingsTitle") == "Video", "Escape clears the search, and the page is back");
+		sendKey(settings, Qt::Key_Escape);
+		check(!settings->isVisible(), "and the next one closes Settings");
+	}
+
+	{ // P07-04: the report for whoever helps
+		studio.setStreamSetting("key", "SENTINEL_REPORT_KEY");
+		QQuickWindow *settings = openSettings(win, "advanced");
+		check(shownItem(settings->contentItem(), "saveReport") && !shownItem(settings->contentItem(), "openReport"), "Advanced has the report");
+		QQuickItem *panel = shownItem(settings->contentItem(), "saveReport");
+		while (panel && !panel->property("report").isValid())
+			panel = panel->parentItem();
+		QTemporaryDir dir;
+		const QString path = dir.filePath("report.txt");
+		QMetaObject::invokeMethod(panel, "saveReport", Q_ARG(QVariant, QUrl::fromLocalFile(path)));
+		QFile f(path);
+		const QString text = f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+		waitFor([] { return false; }, 200);
+		const QQuickItem *note = shownItem(settings->contentItem(), "reportNote");
+		check(note && note->mapToItem(panel, QPointF(0, note->height())).y() <= panel->height() + 1, "what to know before sharing it is in view");
+		check(text.contains(" (on air)\n  Backdrop (color_source_v3), 1920x1080\n") && !text.contains("Corner (monitor_capture)"), "the report says what each scene has, without what was deleted");
+		check(text.contains("GetUp " GETUP_VERSION) && text.contains("== Settings ==") && text.contains("\"container\"") && text.contains("Loading module") && text.contains("Windows Version"), "the report has the settings and the log");
+		check(!text.contains("SENTINEL_REPORT_KEY") && !text.contains(qEnvironmentVariable("USERNAME"), Qt::CaseInsensitive) && !text.contains(qEnvironmentVariable("COMPUTERNAME"), Qt::CaseInsensitive) && text.contains("%USERPROFILE%"),
+		      "without the key and without the names of the user and the computer");
+		if (const QString base = arg("--screenshot"); !base.isEmpty())
+			check(settings->grabWindow().save(QString(base).replace(".png", "-report.png")) && (QFile::remove(QString(base).replace(".png", "-report.txt")), f.copy(QString(base).replace(".png", "-report.txt"))), "report screenshot saved");
+		check(shownItem(settings->contentItem(), "openReport") && shownText(settings, "reportNote").startsWith("Saved."), "it can be opened from there");
+		QMetaObject::invokeMethod(panel, "saveReport", Q_ARG(QVariant, QUrl::fromLocalFile(dir.filePath("no/such/folder/report.txt"))));
+		check(shownText(settings, "reportNote").contains("could not be saved") && !shownItem(settings->contentItem(), "openReport"), "a report that cannot be written says why");
+		settings->close();
+		studio.setStreamSetting("key", "");
+	}
+
 	// E5: direct editing on the preview with REAL mouse events sent to the native child window (PreviewHost's event filter ->
 	// controller). Pixel units: device pixels of the surface; canvas = (device - fit offset) / fit scale.
 	{
@@ -1882,6 +1974,20 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			if (!base.isEmpty())
 				check(win->grabWindow().save(QString(base).replace(".png", QString("-look-%1.png").arg(l.name))) && settings->grabWindow().save(QString(base).replace(".png", QString("-settings-%1.png").arg(l.name))), l.name);
 		}
+		if (QQuickItem *field = shownItem(settings->contentItem(), "settingsSearch"); field && !base.isEmpty()) {
+			field->forceActiveFocus();
+			field->setProperty("text", "audio");
+			for (const char *theme : {"light", "dark"}) { // still in high contrast
+				studio.setAppearance("theme", theme);
+				waitFor([] { return false; }, 200);
+				check(settings->grabWindow().save(QString(base).replace(".png", QString("-search-hc-%1.png").arg(theme))), "search screenshot saved");
+			}
+			studio.setAppearance("theme", "light");
+			studio.setAppearance("highContrast", false);
+			waitFor([] { return false; }, 200);
+			check(settings->grabWindow().save(QString(base).replace(".png", "-search-light.png")), "search screenshot saved");
+			field->setProperty("text", "");
+		}
 		for (int i = 0; i < 6 && !base.isEmpty(); ++i) { // the setup: its first and its fullest page
 			studio.setAppearance("highContrast", i > 1);
 			studio.setAppearance("theme", i > 3 ? "dark" : "light");
@@ -2660,6 +2766,13 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 	if (phase == "verify") {
 		check(studio.notice().contains("did not close normally"), "the crash is reported");
 		check(studio.setupPending(), "a setup that was not finished waits for the next start");
+		auto read = [](const QString &path) {
+			QFile f(path);
+			return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+		};
+		const QString report = studio.dataFolder() + "/report.txt"; // the caller looks for the key in every file of the folder
+		check(studio.saveReport(QUrl::fromLocalFile(report)).isEmpty() && read(report).contains("Log of the last session that did not end normally") && read(studio.dataFolder() + "/logs/crash.txt").contains("Loading module"),
+		      "the report has the log of the session that crashed");
 		studio.finishSetup({});
 		const int pi = QCoreApplication::arguments().indexOf("--screenshot");
 		if (pi >= 0 && pi + 1 < QCoreApplication::arguments().size()) {
@@ -3053,6 +3166,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 	if (phase.startsWith("clean")) {
 		check(studio.notice().isEmpty(), "after a normal exit there is no crash notice");
 		check(!studio.setupPending(), "a setup that was skipped does not come back");
+		check(QFile::exists(studio.dataFolder() + "/logs/crash.txt") && QFile::exists(studio.dataFolder() + "/logs/previous.txt"), "the log of the crash is kept after normal sessions");
 		check(studio.clips().size() == 2 && !studio.clips()[0].toMap()["missing"].toBool(), "the replay that was being saved when the app closed is in the list");
 		check(studio.scenes().size() == 2 && studio.streamSettings()["hasKey"].toBool() && studio.recordingSettings()["container"].toString() == "mp4" && studio.videoSettings()["width"].toInt() == 1920 && studio.videoSettings()["fps"].toString() == "60", "everything is still there (canvas as the video phase left it)");
 	}
@@ -3066,6 +3180,7 @@ int main(int argc, char *argv[])
 {
 	QGuiApplication app(argc, argv);
 	QGuiApplication::setApplicationName("GetUp");
+	QGuiApplication::setApplicationVersion(GETUP_VERSION);
 	QFont font = QGuiApplication::font(); // DESIGN 3.2; Segoe UI where the variable font is missing
 	font.setFamilies({"Segoe UI Variable Text", "Segoe UI"});
 	QGuiApplication::setFont(font);

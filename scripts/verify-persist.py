@@ -65,9 +65,10 @@ ready = holder.stdout.readline()
 while ready and "READY" not in ready:
     ready = holder.stdout.readline()
 check("the first window is holding the data folder", "READY" in ready)
-snapshot = {str(f): (f.stat().st_mtime_ns, f.stat().st_size) for f in data.rglob("*") if f.is_file() and f.name != "instance.lock"}
+own = ("instance.lock", "session.txt")  # the first window goes on writing its log
+snapshot = {str(f): (f.stat().st_mtime_ns, f.stat().st_size) for f in data.rglob("*") if f.is_file() and f.name not in own}
 phase("second", 0)
-after = {str(f): (f.stat().st_mtime_ns, f.stat().st_size) for f in data.rglob("*") if f.is_file() and f.name != "instance.lock"}
+after = {str(f): (f.stat().st_mtime_ns, f.stat().st_size) for f in data.rglob("*") if f.is_file() and f.name not in own}
 check("no document changed while the second window ran", snapshot == after, [k for k in after if snapshot.get(k) != after[k]])
 (data / "release").write_text("x")
 out, _ = holder.communicate(timeout=60)

@@ -30,6 +30,7 @@ SettingsPage {
                 spacing: Theme.space1
                 SettingsPage.Entry {
                     label: block.info.label
+                    also: block.modelData === "mic" ? "microphone sound input" : block.modelData === "desktop" ? "computer sound speakers" : "program sound"
                     GCombo {
                         Layout.fillWidth: true
                         current: block.info.deviceId

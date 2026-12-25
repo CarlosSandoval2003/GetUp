@@ -37,6 +37,7 @@ Flickable {
     component Entry: RowLayout { // any control; give the control its own Accessible.name
         id: entry
         property string label: ""
+        property string also: "" // other words people look for it with; the search reads the label, the choices and the notes by itself
         Layout.fillWidth: true
         spacing: Theme.space3
         Text {
@@ -77,9 +78,11 @@ Flickable {
     onFocusedChanged: { // the keyboard can reach a control that is scrolled away
         let at = focused
         while (at && at !== col) at = at.parent
-        if (!at) return
-        const y = focused.mapToItem(col, 0, 0).y
-        contentY = Math.max(0, Math.min(y - Theme.controlHeight, Math.max(contentY, y + focused.height - height))) // with the title above it
+        if (at) reveal(focused)
+    }
+    function reveal(item) {
+        const y = item.mapToItem(col, 0, 0).y
+        contentY = Math.max(0, Math.min(y - Theme.controlHeight, Math.max(contentY, y + item.height - height))) // with the title above it
     }
     ColumnLayout {
         id: col

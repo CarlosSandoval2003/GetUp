@@ -323,7 +323,9 @@ void StudioController::initPersistence()
 	QStringList notes;
 	const QString marker = QDir(dataDir_).filePath("state/session.json");
 	const LoadResult last = getup::storage::loadJson(marker);
-	if (last.ok && last.doc.value("running").toBool())
+	const bool crashed = last.ok && last.doc.value("running").toBool();
+	startLog(crashed);
+	if (crashed)
 		notes << "GetUp did not close normally last time. Your scenes and settings were restored from the last autosave.";
 	getup::storage::saveJson(marker, {{"running", true}, {"startedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}});
 	if (!startupNote_.isEmpty())
@@ -431,6 +433,9 @@ void StudioController::shutdown()
 	saveTimer_.stop();
 	if (persistReady_)
 		getup::storage::saveJson(QDir(dataDir_).filePath("state/session.json"), {{"running", false}});
+	logTimer_.stop();
+	writeLog();
+	logFile_.close();
 	instanceLock_.reset(); // after the marker: the next instance must see a finished session
 }
 

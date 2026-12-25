@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -84,8 +85,9 @@ public:
 	};
 	Load load() const;
 
-	// Sanitized libobs log lines captured so far (redacted, bounded).
-	std::vector<std::string> logLines() const;
+	// The log of libobs with its times, redacted: the first lines, the latest ones, and how many were left out between them.
+	// With seen, only what came after that many lines; seen is updated.
+	std::vector<std::string> logLines(size_t *seen = nullptr) const;
 
 	// Memory leaks libobs reported at the end of the previous shutdown in this process, -1 if none yet.
 	static int lastShutdownLeakCount();
@@ -97,7 +99,9 @@ private:
 	std::thread::id owner_;
 	std::vector<ModuleStatus> modules_;
 	mutable std::mutex logMutex_;
-	std::vector<std::string> log_;
+	std::vector<std::string> log_;   // how it started
+	std::deque<std::string> recent_; // once log_ is full
+	size_t logged_ = 0;
 	bool started_ = false;
 
 	friend struct LogSink; // libobs log callback (ObsRuntime.cpp)

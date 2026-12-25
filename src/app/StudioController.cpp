@@ -145,6 +145,7 @@ bool StudioController::start()
 	}
 	if (!rt) {
 		engineError_ = QString::fromStdString(rt.error.message);
+		failedLog_ = rt.error.logTail;
 		if (rt.error.code == "graphics_unsupported")
 			engineError_ += " Use a Direct3D 11 capable GPU, or switch the app to the other GPU in Windows graphics settings.";
 		emit stateChanged();

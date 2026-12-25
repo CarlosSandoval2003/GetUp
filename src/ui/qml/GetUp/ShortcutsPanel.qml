@@ -10,6 +10,12 @@ ColumnLayout {
     readonly property var actions: studio ? studio.hotkeyActions : []
     readonly property var hk: studio ? studio.hotkeys : ({ enabled: false, capturing: "", problemId: "", problem: "", rows: {} })
     spacing: Theme.space2
+    function show(id) {
+        const i = actions.findIndex(a => a.id === id)
+        list.positionViewAtIndex(i, ListView.Contain)
+        const row = list.itemAtIndex(i)
+        if (row) row.nextItemInFocusChain().forceActiveFocus(Qt.TabFocusReason)
+    }
 
     GCheck {
         Layout.fillWidth: true

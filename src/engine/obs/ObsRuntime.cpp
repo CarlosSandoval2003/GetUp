@@ -24,7 +24,7 @@ namespace getup::obs {
 
 namespace {
 
-constexpr size_t kMaxLogLines = 4000;
+constexpr size_t kFirstLogLines = 1000, kRecentLogLines = 3000;
 std::atomic<int> g_lastLeaks{-1};
 long g_baseAllocs = 0; // bmem allocations alive before obs_startup (owner thread only)
 log_handler_t g_prevHandler = nullptr;
@@ -85,13 +85,18 @@ struct LogSink {
 		std::vsnprintf(buf, sizeof buf, fmt, copy);
 		va_end(copy);
 		auto *rt = static_cast<ObsRuntime *>(param);
-		const std::string line = getup::redactSecrets(buf);
-		{
-			std::lock_guard<std::mutex> lock(rt->logMutex_);
-			if (rt->log_.size() < kMaxLogLines)
-				rt->log_.push_back(line);
-		}
-		(void)level;
+		SYSTEMTIME t;
+		GetLocalTime(&t);
+		char time[16];
+		std::snprintf(time, sizeof time, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+		std::string line = time + std::string(level <= LOG_ERROR ? "error: " : level <= LOG_WARNING ? "warning: " : "") + getup::redactSecrets(buf);
+		std::lock_guard<std::mutex> lock(rt->logMutex_);
+		++rt->logged_;
+		if (rt->log_.size() < kFirstLogLines)
+			return rt->log_.push_back(std::move(line));
+		rt->recent_.push_back(std::move(line));
+		if (rt->recent_.size() > kRecentLogLines)
+			rt->recent_.pop_front();
 	}
 };
 
@@ -99,10 +104,20 @@ ObsRuntime::ObsRuntime(RuntimeConfig config) : config_(std::move(config)), owner
 
 int ObsRuntime::lastShutdownLeakCount() { return g_lastLeaks.load(); }
 
-std::vector<std::string> ObsRuntime::logLines() const
+std::vector<std::string> ObsRuntime::logLines(size_t *seen) const
 {
 	std::lock_guard<std::mutex> lock(logMutex_);
-	return log_;
+	const size_t from = seen ? *seen : 0, late = (std::max)(from, log_.size()), kept = logged_ - recent_.size(); // recent_[0] is line number kept
+	std::vector<std::string> out;
+	if (from < log_.size())
+		out.assign(log_.begin() + from, log_.end());
+	if (kept > late)
+		out.push_back("[" + std::to_string(kept - late) + " lines left out]");
+	for (size_t i = (std::max)(late, kept); i < logged_; ++i)
+		out.push_back(recent_[i - kept]);
+	if (seen)
+		*seen = logged_;
+	return out;
 }
 
 Result<std::unique_ptr<ObsRuntime>> ObsRuntime::create(const RuntimeConfig &config)

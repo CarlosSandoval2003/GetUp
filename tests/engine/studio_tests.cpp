@@ -1122,6 +1122,19 @@ int main()
 		WSACleanup();
 		for (const std::string &line : rt.logLines())
 			CHECK(line.find("SECRETKEY") == std::string::npos, "the key is not in the engine log: %s", line.c_str());
+		// A long log keeps its start and its end.
+		size_t seen = 0;
+		const std::string first = rt.logLines(&seen).front();
+		blog(LOG_WARNING, "one more");
+		std::vector<std::string> next = rt.logLines(&seen);
+		CHECK(next.size() == 1 && next[0].ends_with(" warning: one more") && rt.logLines(&seen).empty(), "only the new lines, with their time and how bad they are");
+		for (int i = 0; i < 6000; ++i)
+			blog(LOG_INFO, "line %d", i);
+		const std::vector<std::string> all = rt.logLines();
+		CHECK(all.size() == 4001 && all.front() == first && all[1000] == "[" + std::to_string(seen + 6000 - 4000) + " lines left out]" && all.back().ends_with(" line 5999"), "the start, how many are missing, and the end: %zu lines, %s", all.size(), all[1000].c_str());
+		const size_t before = 1000 - seen; // of the start, not read yet
+		next = rt.logLines(&seen);
+		CHECK(next.size() == before + 3001 && next[before].ends_with(" lines left out]") && next.back().ends_with(" line 5999"), "whoever reads too late is told: %zu", next.size());
 	} // streamer destroyed before the runtime
 	} // Studio destroyed before the runtime
 

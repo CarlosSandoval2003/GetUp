@@ -12,6 +12,7 @@ SettingsPage {
         lock: root.studio && (root.studio.recording.state !== "idle" || root.studio.streaming.state !== "idle") ? "Stop the recording and the stream to change the video settings." : ""
         SettingsPage.Entry {
             label: "Resolution"
+            also: "canvas size 720p 1080p 1440p 4k"
             GCombo {
                 Layout.fillWidth: true
                 Accessible.name: "Resolution"
@@ -35,6 +36,7 @@ SettingsPage {
         }
         SettingsPage.Entry {
             label: "Frames per second"
+            also: "fps frame rate"
             GCombo {
                 Layout.fillWidth: true
                 Accessible.name: "Frames per second"

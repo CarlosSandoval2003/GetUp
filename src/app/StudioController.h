@@ -20,6 +20,8 @@
 #include <QPointer>
 #include <QTimer>
 #include <QUrl>
+#include <QFile>
+#include <QUrl>
 #include <QVariantList>
 #include <QStringList>
 #include <QVariantMap>
@@ -324,6 +326,9 @@ public:
 	// processor, all programs and GetUp, since the last call; -1 the first time), memoryMb (GetUp), freeGb (disk of the recordings, -1 not known), lost and frames
 	// (since the first output that runs started; lost is -1 without any)}.
 	Q_INVOKABLE QVariantMap stats();
+	// Writes a text file for whoever helps with a problem: settings, last results and the logs, without keys, server paths or the user's Windows name.
+	// Nothing is sent. Returns why it could not be saved, "" when it was.
+	Q_INVOKABLE QString saveReport(const QUrl &file);
 	// The setup of the first start (SetupWindow.qml). Pending until it is finished or skipped, also over restarts. finishSetup adds the captures
 	// [{kind, value, label, corner}] to an empty scene, and puts each in its place when its size is known: filling the canvas, or small in the lower right corner.
 	bool setupPending() const { return setupPending_; }
@@ -422,6 +427,12 @@ private:
 				{"adviceText", ""}, {"adviceLow", false}, {"moreKbps", 0}, {"twitchText", ""}, {"twitchWorse", false}};
 	getup::obs::ObsRuntime::Load loadBefore_; // when the first stream of now started
 	getup::obs::ObsRuntime::Load statsBefore_; // when the first output of now started
+	void startLog(bool crashed); // logs/session.txt; the one before becomes previous.txt, or crash.txt when it did not end normally
+	void writeLog();
+	QFile logFile_;
+	size_t logSeen_ = 0;
+	QTimer logTimer_;
+	std::vector<std::string> failedLog_; // when the engine did not start
 	void placeCaptures();
 	bool setupPending_ = false;
 	QTimer placeTimer_;

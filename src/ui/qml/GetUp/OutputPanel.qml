@@ -7,7 +7,8 @@ import GetUp
 ColumnLayout {
     id: root
     property var studio: null
-    property string tab: "streaming" // streaming | recording | audio | replay
+    property string tab: "streaming"
+    readonly property var tabs: [{ key: "streaming", label: "Streaming" }, { key: "recording", label: "Recording" }, { key: "audio", label: "Audio" }, { key: "replay", label: "Replay buffer" }]
     readonly property var stream: studio ? studio.streamSettings : ({})
     readonly property var s: studio ? studio.recordingSettings : ({})
     readonly property var rec: studio ? studio.recording : ({ state: "idle" })
@@ -23,7 +24,7 @@ ColumnLayout {
     RowLayout {
         spacing: Theme.space1
         Repeater {
-            model: [{ key: "streaming", label: "Streaming" }, { key: "recording", label: "Recording" }, { key: "audio", label: "Audio" }, { key: "replay", label: "Replay buffer" }]
+            model: root.tabs
             delegate: GButton {
                 required property var modelData
                 text: modelData.label

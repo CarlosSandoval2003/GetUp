@@ -1,5 +1,6 @@
 # WIN32: no console window; closing that window would end GetUp in the middle of a recording.
-qt_add_executable(GetUp WIN32 main.cpp StudioController.cpp StudioPersistence.cpp StudioPreviewEdit.cpp StudioHotkeys.cpp GlobalHotkeys.cpp GlobalHotkeys.h Projector.cpp Projector.h StudioController.h GetUp.rc)
+qt_add_executable(GetUp WIN32 main.cpp StudioController.cpp StudioPersistence.cpp StudioPreviewEdit.cpp StudioHotkeys.cpp StudioReport.cpp GlobalHotkeys.cpp GlobalHotkeys.h Projector.cpp Projector.h StudioController.h GetUp.rc)
+target_compile_definitions(GetUp PRIVATE GETUP_VERSION="${PROJECT_VERSION}")
 target_link_libraries(GetUp PRIVATE Qt6::Quick Qt6::QuickControls2 getup_ui getup_uiplugin getup_obs getup_storage getup_warnings)
 
 # obs.dll must sit next to the exe, so the app runs from the staged runtime root (like the probe and tests).
