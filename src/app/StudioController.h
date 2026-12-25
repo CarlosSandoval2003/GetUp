@@ -138,8 +138,9 @@ public:
 
 	// Starts the engine from the staged runtime next to the executable. False = engineError() says why.
 	bool start();
-	void attachPreview(PreviewHost *host);
-	void attachProgram(PreviewHost *host); // second display, shown in Studio Mode: always the program (what is on air)
+	// Each one has a display for the horizontal and another for the vertical format.
+	void attachPreview(PreviewHost *host, bool vertical);
+	void attachProgram(PreviewHost *host, bool vertical); // shown in Studio Mode: always the program (what is on air)
 	QVariantMap transition() const { return transition_; }
 	QVariantList transitionTypes() const { return transitionTypes_; }
 	bool studioMode() const { return studioMode_; }
@@ -202,9 +203,10 @@ public:
 	QString audioError() const { return audioError_; }
 	bool canUndo() const { return studio_ && studio_->canUndo(); }
 	bool canRedo() const { return studio_ && studio_->canRedo(); }
-	bool previewActive() const { return preview_ != nullptr; }
+	bool previewActive() const { return edit_[editVertical_].display != nullptr; }
 	// Frames drawn by the native display so far (0 without a preview); used by the self-test.
-	quint64 previewDraws() const { return preview_ ? preview_->drawCount() : 0; }
+	quint64 previewDraws() const { return previewDraws(editVertical_); }
+	quint64 previewDraws(bool vertical) const { return edit_[vertical].display ? edit_[vertical].display->drawCount() : 0; }
 
 	Q_INVOKABLE void addScene(const QString &name);
 	Q_INVOKABLE void selectScene(const QString &id);
@@ -398,8 +400,13 @@ private:
 	getup::obs::Id shownScene() const { return editVertical_ ? getup::obs::verticalOf(editScene()) : editScene(); } // the same in the format being edited
 	void showFormat(getup::obs::Format f);
 	getup::obs::Id editScene() const; // what the lists, the inspector and the preview edit: Preview in Studio Mode, else Program (or the scene about to be)
-	void syncDisplays();              // bind the edit display to the right scene (or the program) after any change
-	void attachDisplay(PreviewHost *host, std::unique_ptr<getup::obs::Preview> &slot, bool edit);
+	struct Screen {
+		QPointer<PreviewHost> host;
+		std::unique_ptr<getup::obs::Preview> display; // once it has been visible
+	};
+	void syncDisplays(); // bind the displays to the right scene (or the program) after any change
+	void releaseVertical(); // no display looks at the vertical canvas until the next syncDisplays(): before it changes or goes
+	void attachDisplay(PreviewHost *host, Screen &screen, bool edit, bool vertical);
 	bool studioMode_ = false;
 	bool editVertical_ = false;
 	QTimer settleTimer_; // sources that wait for their first picture to get their place in the vertical format
@@ -409,8 +416,6 @@ private:
 	std::vector<getup::Guide> guides_;
 	void beginDrag(const getup::obs::ItemInfo &item, getup::Handle handle, getup::Point at);
 	void applyDrag(getup::Point at, int modifiers);
-	QPointer<PreviewHost> previewHost_;
-
 	std::unique_ptr<getup::obs::ObsRuntime> runtime_;
 	std::unique_ptr<getup::obs::Studio> studio_;
 	std::unique_ptr<getup::obs::AudioMixer> mixer_;  // after the studio, before the runtime
@@ -459,9 +464,8 @@ private:
 	void publishDestinations();
 	void publishStreamPlan();
 	void startDestinations(const std::vector<Destination *> &go);
-	std::unique_ptr<getup::obs::Preview> programPreview_; // Studio Mode's program display (declared after studio_: destroyed first)
 	std::vector<std::unique_ptr<Projector>> projectors_; // destroyed first: their displays go before studio_ and runtime_
-	std::unique_ptr<getup::obs::Preview> preview_; // destroyed before recorder_, studio_ and runtime_ (declared after them)
+	Screen edit_[2], air_[2]; // [0] horizontal, [1] vertical. Destroyed before recorder_, studio_ and runtime_ (declared after them)
 	void pollRecording();
 	void pollReplay();
 	void loadClips(QStringList &notes);
@@ -521,7 +525,7 @@ private:
 	QTimer recTimer_, replayTimer_, vcamTimer_, remuxTimer_, streamTimer_, saveTimer_;
 	QString dataDir_, activeCollection_, activeProfile_, notice_;
 	QVariantList collectionList_, profileList_;
-	QVariantMap appearance_{{"theme", "system"}, {"highContrast", false}, {"reducedMotion", false}, {"reducedTransparency", false}, {"performance", false}, {"preview", true}, {"tiktokZones", false}, {"textScale", "0"}, {"density", "normal"}, {"style", "solid"}, {"glass", "normal"}, {"systemTextScale", 100},
+	QVariantMap appearance_{{"theme", "system"}, {"highContrast", false}, {"reducedMotion", false}, {"reducedTransparency", false}, {"performance", false}, {"preview", true}, {"tiktokZones", false}, {"bothFormats", true}, {"textScale", "0"}, {"density", "normal"}, {"style", "solid"}, {"glass", "normal"}, {"systemTextScale", 100},
 				{"systemHighContrast", false}, {"systemReducedMotion", false}, {"systemReducedTransparency", false}};
 	QVariantMap gpu_{{"active", 0}, {"saved", 0}, {"activeName", ""}, {"choices", QVariantList{}}, {"restartNeeded", false}};
 	QString startupNote_; // shown with the first notice (e.g. the saved GPU could not be used)

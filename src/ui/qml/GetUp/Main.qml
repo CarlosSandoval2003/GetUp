@@ -245,6 +245,10 @@ Window {
     }
     Shortcut { objectName: "shortcutSaveReplay"; sequence: "Ctrl+Shift+S"; context: Qt.ApplicationShortcut; enabled: win.studio !== null && !closeDialog.visible && win.studio.replay.state === "buffering"; onActivated: win.studio.saveReplay() }
     readonly property var vertical: studio ? studio.vertical : ({ on: false, editing: false })
+    readonly property bool bothFormats: vertical.on && studio.appearance.bothFormats !== false // seen side by side
+    readonly property bool seesTall: vertical.on && (bothFormats || vertical.editing)
+    readonly property bool seesWide: bothFormats || !vertical.editing
+    readonly property real wideRatio: studio && studio.videoSettings.height > 0 ? studio.videoSettings.width / studio.videoSettings.height : 16 / 9
     readonly property bool previewOn: studio === null || studio.appearance.preview !== false
     function togglePause() {
         if (!studio) return
@@ -541,6 +545,19 @@ Window {
                 edge: Theme.danger
                 onActed: win.studio.saveNow()
             }
+            Text {
+                objectName: "verticalNote"
+                readonly property bool alike: win.wideRatio < 1
+                visible: win.vertical.on
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: alike ? "Your horizontal format is " + win.studio.videoSettings.width + "x" + win.studio.videoSettings.height + ", so both are vertical. Choose a wide size in Settings, Video."
+                            : "For now, streams and recordings are only horizontal."
+                color: alike ? Theme.warning : Theme.textSecondary
+                font.pixelSize: Theme.fontCaption
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+            }
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -560,41 +577,20 @@ Window {
                         Accessible.role: Accessible.Heading
                         Accessible.name: "Preview: the scene being edited"
                     }
-                Text {
-                    objectName: "verticalNote"
-                    visible: win.vertical.editing
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: "For now, streams and recordings are only horizontal."
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.fontCaption
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: text
-                }
-                Rectangle {
+                PicturePair {
                     id: previewFrame
+                    name: "preview"
                     readonly property bool empty: win.studio !== null && win.studio.engineReady && win.studio.items.length === 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    radius: Theme.radiusLg
-                    color: Theme.canvas
-                    border.width: 1
-                    border.color: Theme.borderSubtle
-                    clip: true
-
-                    PreviewHost {
-                        id: preview
-                        objectName: "previewHost"
-                        title: "Picture of the preview"
-                        bars: Theme.previewBars
-                        // The native child window paints above QML, so it must be hidden for the texts below to show.
-                        visible: win.studio !== null && win.studio.engineReady && !previewFrame.empty && win.previewOn
-                        anchors.fill: parent
-                        anchors.margins: 1
-                        onMenuRequested: (x, y) => { // the click before it selected what is under the pointer
-                            const at = win.studio.items.findIndex(i => i.id === win.studio.selection.id)
-                            if (at >= 0) win.openItemMenu(win.studio.items.length - 1 - at, preview, x, y)
-                        }
+                    live: win.studio !== null && win.studio.engineReady && !empty && win.previewOn
+                    wide: win.seesWide
+                    tall: win.seesTall
+                    ratio: win.wideRatio
+                    edited: win.vertical.editing ? "vertical" : "horizontal"
+                    onMenuRequested: (over, x, y) => { // the click before it selected what is under the pointer
+                        const at = win.studio.items.findIndex(i => i.id === win.studio.selection.id)
+                        if (at >= 0) win.openItemMenu(win.studio.items.length - 1 - at, over, x, y)
                     }
                     ColumnLayout {
                         objectName: "emptyScene"
@@ -684,22 +680,14 @@ Window {
                         Accessible.role: Accessible.Heading
                         Accessible.name: "Program: what is on air"
                     }
-                    Rectangle {
+                    PicturePair {
+                        name: "program"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        radius: Theme.radiusLg
-                        color: Theme.canvas
-                        border.width: 1
-                        border.color: Theme.borderSubtle
-                        clip: true
-                        PreviewHost {
-                            objectName: "programHost"
-                            title: "Picture of the program"
-                            bars: Theme.previewBars
-                            visible: win.studio !== null && win.studio.engineReady && win.studio.studioMode && win.previewOn
-                            anchors.fill: parent
-                            anchors.margins: 1
-                        }
+                        live: win.studio !== null && win.studio.engineReady && win.studio.studioMode && win.previewOn
+                        wide: win.seesWide
+                        tall: win.seesTall
+                        ratio: win.wideRatio
                     }
                 }
             }
@@ -742,8 +730,20 @@ Window {
                     onPicked: (key) => win.studio.editVertical(key === "vertical")
                 }
                 GButton {
+                    objectName: "bothButton"
+                    visible: win.vertical.on
+                    text: "Show both"
+                    checkable: true
+                    checked: win.bothFormats
+                    selected: checked
+                    Accessible.checkable: true
+                    Accessible.checked: checked
+                    Accessible.description: "The horizontal and the vertical picture side by side. A click on one of them edits it"
+                    onClicked: win.studio.setAppearance("bothFormats", !win.bothFormats)
+                }
+                GButton {
                     objectName: "layoutButton"
-                    visible: win.vertical.editing
+                    visible: win.seesTall
                     text: "Layout"
                     glyph: "chevron"
                     Accessible.name: "Layout of the vertical format"
@@ -752,7 +752,7 @@ Window {
                 }
                 GButton {
                     objectName: "zonesButton"
-                    visible: win.vertical.editing
+                    visible: win.seesTall
                     text: "TikTok zones"
                     checkable: true
                     checked: win.studio !== null && win.studio.appearance.tiktokZones === true

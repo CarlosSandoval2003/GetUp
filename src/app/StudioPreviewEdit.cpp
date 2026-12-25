@@ -41,13 +41,12 @@ Qt::CursorShape cursorFor(Handle h)
 
 void StudioController::updateOverlay(const std::vector<Guide> *guides)
 {
-	if (!preview_)
-		return;
 	if (guides)
 		guides_ = *guides;
 	else if (!drag_.active)
 		guides_.clear(); // a refresh in the middle of a drag keeps the guides of the last move
-	PreviewOverlay o;
+	PreviewOverlay shown[2]; // as edit_
+	PreviewOverlay &o = shown[editVertical_];
 	const ItemInfo item = studio_ && !selected_.empty() ? studio_->itemInfo(selected_) : ItemInfo{};
 	if (!item.id.empty() && sizeKnown(item)) {
 		o.active = true;
@@ -55,12 +54,14 @@ void StudioController::updateOverlay(const std::vector<Guide> *guides)
 		o.handles = !item.locked && unrotated(item.transform);
 		o.guides = guides_;
 	}
-	if (editVertical_ && appearance_["tiktokZones"].toBool()) {
+	if (appearance_["tiktokZones"].toBool()) {
 		// TikTok publishes no figures for LIVE. These are what guides about it agree on: the name of the channel above, the chat in the lower third.
 		const float w = kVerticalWidth, h = kVerticalHeight;
-		o.zones = {{0, 0, w, 220}, {0, h * 2 / 3, w, h / 3}};
+		shown[1].zones = {{0, 0, w, 220}, {0, h * 2 / 3, w, h / 3}};
 	}
-	preview_->setOverlay(o);
+	for (const bool v : {false, true})
+		if (edit_[v].display)
+			edit_[v].display->setOverlay(shown[v]);
 }
 
 void StudioController::beginDrag(const ItemInfo &item, Handle handle, Point at)
@@ -83,12 +84,13 @@ void StudioController::beginDrag(const ItemInfo &item, Handle handle, Point at)
 void StudioController::previewPress(double px, double py, int mods)
 {
 	Q_UNUSED(mods)
-	if (!studio_ || !preview_)
+	Preview *preview = edit_[editVertical_].display.get();
+	if (!studio_ || !preview)
 		return;
-	const PreviewFit fit = preview_->fit();
+	const PreviewFit fit = preview->fit();
 	if (fit.scale <= 0)
 		return;
-	const CanvasPoint cp = preview_->toCanvasUnclipped(float(px), float(py));
+	const CanvasPoint cp = preview->toCanvasUnclipped(float(px), float(py));
 	const Point at{cp.x, cp.y};
 	drag_ = {};
 
@@ -96,7 +98,7 @@ void StudioController::previewPress(double px, double py, int mods)
 	if (!selected_.empty()) {
 		const ItemInfo sel = studio_->itemInfo(selected_);
 		if (!sel.id.empty() && !sel.locked && sizeKnown(sel) && unrotated(sel.transform)) {
-			const Handle h = hitHandle(boundsOf(sel.corners), at, kHandlePx * preview_->uiScale() / fit.scale);
+			const Handle h = hitHandle(boundsOf(sel.corners), at, kHandlePx * preview->uiScale() / fit.scale);
 			if (h != Handle::None)
 				return beginDrag(sel, h, at);
 		}
@@ -123,9 +125,10 @@ void StudioController::previewPress(double px, double py, int mods)
 
 void StudioController::applyDrag(Point at, int mods)
 {
+	const Preview *preview = edit_[editVertical_].display.get(); // the drag began there
 	const bool snapOn = !(mods & Qt::ControlModifier);
-	const PreviewFit fit = preview_->fit();
-	const float threshold = snapOn && fit.scale > 0 ? kSnapPx * preview_->uiScale() / fit.scale : 0.0f;
+	const PreviewFit fit = preview->fit();
+	const float threshold = snapOn && fit.scale > 0 ? kSnapPx * preview->uiScale() / fit.scale : 0.0f;
 	ItemTransform t = drag_.start;
 	if (drag_.handle == Handle::None) {
 		float dx = at.x - drag_.startPoint.x, dy = at.y - drag_.startPoint.y;
@@ -164,9 +167,10 @@ void StudioController::applyDrag(Point at, int mods)
 
 void StudioController::previewMove(double px, double py, int mods, bool pressed)
 {
-	if (!studio_ || !preview_)
+	Preview *preview = edit_[editVertical_].display.get();
+	if (!studio_ || !preview)
 		return;
-	const CanvasPoint cp = preview_->toCanvasUnclipped(float(px), float(py));
+	const CanvasPoint cp = preview->toCanvasUnclipped(float(px), float(py));
 	const Point at{cp.x, cp.y};
 	if (drag_.active) {
 		if (pressed)
@@ -175,16 +179,16 @@ void StudioController::previewMove(double px, double py, int mods, bool pressed)
 	}
 	// Hover feedback only for the selected item (cheap): resize cursors over its handles, move cursor over its body.
 	Qt::CursorShape shape = Qt::ArrowCursor;
-	const PreviewFit fit = preview_->fit();
+	const PreviewFit fit = preview->fit();
 	if (!selected_.empty() && fit.scale > 0) {
 		const ItemInfo sel = studio_->itemInfo(selected_);
 		if (!sel.id.empty() && !sel.locked && sizeKnown(sel)) {
-			const Handle h = unrotated(sel.transform) ? hitHandle(boundsOf(sel.corners), at, kHandlePx * preview_->uiScale() / fit.scale) : Handle::None;
+			const Handle h = unrotated(sel.transform) ? hitHandle(boundsOf(sel.corners), at, kHandlePx * preview->uiScale() / fit.scale) : Handle::None;
 			shape = h != Handle::None ? cursorFor(h) : quadContains(sel.corners, at) ? Qt::SizeAllCursor : Qt::ArrowCursor;
 		}
 	}
-	if (previewHost_)
-		previewHost_->setPointerCursor(shape);
+	if (edit_[editVertical_].host)
+		edit_[editVertical_].host->setPointerCursor(shape);
 }
 
 void StudioController::previewRelease(double px, double py, int mods)

@@ -215,14 +215,16 @@ bool StudioController::start()
 	return true;
 }
 
-void StudioController::attachPreview(PreviewHost *host) { attachDisplay(host, preview_, true); }
-void StudioController::attachProgram(PreviewHost *host) { attachDisplay(host, programPreview_, false); }
+void StudioController::attachPreview(PreviewHost *host, bool vertical) { attachDisplay(host, edit_[vertical], true, vertical); }
+void StudioController::attachProgram(PreviewHost *host, bool vertical) { attachDisplay(host, air_[vertical], false, vertical); }
 
-// One native display per host. The edit display also takes pointer input and shows the preview scene in Studio Mode;
-// the program display always shows what is on air.
-void StudioController::attachDisplay(PreviewHost *host, std::unique_ptr<Preview> &slot, bool edit)
+// One native display per host. The edit displays also take pointer input and show the preview scene in Studio Mode;
+// the program displays always show what is on air.
+void StudioController::attachDisplay(PreviewHost *host, Screen &screen, bool edit, bool vertical)
 {
-	auto create = [this, host, &slot, edit](quintptr hwnd, int w, int h) {
+	std::unique_ptr<Preview> &slot = screen.display;
+	screen.host = host;
+	auto create = [this, host, &slot](quintptr hwnd, int w, int h) {
 		if (!runtime_ || slot)
 			return;
 		auto p = Preview::create(*runtime_, reinterpret_cast<void *>(hwnd), uint32_t(w), uint32_t(h));
@@ -230,10 +232,8 @@ void StudioController::attachDisplay(PreviewHost *host, std::unique_ptr<Preview>
 			slot = std::move(*p.value);
 			slot->setUiScale(float(host->pixelRatio()));
 			slot->setBars(host->bars().rgb() & 0xFFFFFF);
-			if (edit) {
-				syncDisplays();
-				updateOverlay();
-			}
+			syncDisplays();
+			updateOverlay();
 			message_.clear();
 		} else {
 			// A failed preview never stops the studio or an output (PLAN 3.3).
@@ -243,9 +243,19 @@ void StudioController::attachDisplay(PreviewHost *host, std::unique_ptr<Preview>
 	};
 	connect(host, &PreviewHost::surfaceReady, this, create);
 	if (edit) {
-		previewHost_ = host;
-		connect(host, &PreviewHost::pointerPressed, this, [this](qreal x, qreal y, int m) { previewPress(x, y, m); });
-		connect(host, &PreviewHost::pointerMoved, this, [this](qreal x, qreal y, int m, bool down) { previewMove(x, y, m, down); });
+		connect(host, &PreviewHost::pointerPressed, this, [this, vertical](qreal x, qreal y, int m) {
+			if (vertical != editVertical_) { // a press on the other picture edits that one
+				editVertical(vertical);
+				selected_.clear(); // its handles were not there to be seen
+			}
+			previewPress(x, y, m);
+		});
+		connect(host, &PreviewHost::pointerMoved, this, [this, host, vertical](qreal x, qreal y, int m, bool down) {
+			if (vertical == editVertical_)
+				previewMove(x, y, m, down);
+			else
+				host->setPointerCursor(Qt::ArrowCursor);
+		});
 		connect(host, &PreviewHost::pointerReleased, this, [this](qreal x, qreal y, int m) { previewRelease(x, y, m); });
 	}
 	connect(host, &PreviewHost::surfaceResized, this, [&slot](int w, int h) {
@@ -283,17 +293,31 @@ Id StudioController::editScene() const
 
 void StudioController::syncDisplays()
 {
-	if (!preview_ || !studio_)
+	if (!studio_)
 		return;
 	const bool showPreviewScene = studioMode_ && !studio_->previewScene().empty();
-	preview_->setScene(showPreviewScene ? studio_->sceneSource(shownScene()) : nullptr, editVertical_ ? studio_->verticalCanvas() : nullptr);
+	for (const bool v : {false, true}) {
+		obs_canvas_t *canvas = v ? studio_->verticalCanvas() : nullptr;
+		if (edit_[v].display)
+			edit_[v].display->setScene(showPreviewScene ? studio_->sceneSource(v ? getup::obs::verticalOf(editScene()) : editScene()) : nullptr, canvas);
+		if (air_[v].display)
+			air_[v].display->setScene(nullptr, canvas);
+	}
+}
+
+void StudioController::releaseVertical()
+{
+	for (Screen *s : {&edit_[1], &air_[1]})
+		if (s->display)
+			s->display->setScene(nullptr);
 }
 
 void StudioController::setVertical(bool on)
 {
 	if (!studio_)
 		return;
-	editVertical(false); // the preview lets go of it
+	editVertical(false);
+	releaseVertical();
 	const Status s = studio_->setVertical(on);
 	editVertical(on && s.ok());
 	if (!s.ok())
@@ -410,7 +434,7 @@ void StudioController::openProjector(const QString &sceneId, bool fullscreen)
 			if (s.id == sceneId.toStdString())
 				title = "GetUp - " + QString::fromStdString(s.name);
 	}
-	QScreen *screen = previewHost_ && previewHost_->window() ? previewHost_->window()->screen() : nullptr;
+	QScreen *screen = edit_[0].host && edit_[0].host->window() ? edit_[0].host->window()->screen() : nullptr;
 	auto p = std::make_unique<Projector>(*runtime_, sceneId, title, fullscreen, screen);
 	if (!p->ready())
 		return report(Status{Error{"preview_failed", p->error().isEmpty() ? "The projector window could not start its display." : p->error().toStdString(), {}}});
@@ -717,7 +741,7 @@ bool StudioController::applyAppearance(const QString &key, const QVariant &value
 {
 	static const QMap<QString, QStringList> choices{{"theme", {"system", "dark", "light"}}, {"density", {"compact", "normal", "roomy"}}, {"style", {"solid", "glass"}}, {"glass", {"clear", "normal", "tinted"}},
 							{"textScale", {"0", "100", "110", "125", "150"}}}; // percent; 0 = the text size of Windows
-	const bool flag = key == "tiktokZones" || key == "highContrast" || key == "reducedMotion" || key == "reducedTransparency" || key == "performance" || key == "preview";
+	const bool flag = key == "tiktokZones" || key == "bothFormats" || key == "highContrast" || key == "reducedMotion" || key == "reducedTransparency" || key == "performance" || key == "preview";
 	if (choices.contains(key) ? value.typeId() != QMetaType::QString || !choices[key].contains(value.toString()) : !flag || value.typeId() != QMetaType::Bool)
 		return false;
 	appearance_[key] = value;
@@ -1404,8 +1428,7 @@ Status StudioController::applyVideo(const QVariantMap &next)
 	if (!okW || !okH)
 		return Status{Error{"config_invalid", "Enter a whole number of pixels.", {}}};
 	if (runtime_) {
-		if (preview_ && editVertical_)
-			preview_->setScene(nullptr); // until the refresh that follows: it must not draw that canvas while it changes
+		releaseVertical(); // until the refresh that follows
 		const Error e = runtime_->resetVideo(uint32_t(w), uint32_t(h), f->num, f->den);
 		if (!e.code.empty())
 			return Status{e};

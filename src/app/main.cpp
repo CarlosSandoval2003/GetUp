@@ -811,8 +811,19 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 					check(whole.save(QString(base).replace(".png", QString("-%1.png").arg(name))), "vertical format screenshot saved");
 				POINT at{0, 0};
 				ClientToScreen(HWND(surface->winId()), &at);
-				return whole.copy(at.x - r.left, at.y - r.top, host->physicalSize().width(), host->physicalSize().height());
+				return whole.copy(at.x - r.left, at.y - r.top, int(surface->width() * dpr), int(surface->height() * dpr));
 			};
+			auto *tallHost = win->findChild<PreviewHost *>("previewTall");
+			QWindow *const wideSurface = surface; // `surface` is the one that the mouse goes to
+			auto tallSurface = [&]() -> QWindow * {
+				for (QWindow *w : win->findChildren<QWindow *>())
+					if (w->handle() && w->winId() == tallHost->nativeHandle()) // winId() alone creates the dialogs never shown, and then each one's Escape counts
+						return w;
+				return nullptr;
+			};
+			auto drawing = [&](bool vertical) { const quint64 n = studio.previewDraws(vertical); waitFor([] { return false; }, 300); return studio.previewDraws(vertical) > n + 5; };
+			auto frameMs = [&] { waitFor([] { return false; }, 1100); return studio.stats()["frameMs"].toDouble(); };
+			const double before = frameMs();
 			const QString vA = "v:" + idA;
 			studio.selectItem(idA);
 			check(!flags()["on"].toBool() && !part("formatTabs")->isVisible() && !part("layoutButton")->isVisible(), "the vertical format is off until it is asked for");
@@ -820,7 +831,11 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			check(studio.items().size() == 2 && studio.items().first().toMap()["id"].toString() == vA && sel()["id"].toString() == vA, "the same sources, and the same one selected");
 			check(within(sel()["x"].toDouble(), 112.5, 0.1) && within(sel()["width"].toDouble(), 225, 0.1), "in proportion to the narrower picture");
 			waitFor([] { return false; }, 400); // the text above moved the preview
-			const QSize tall = host->physicalSize();
+			check(host->isVisible() && tallHost->isVisible() && drawing(false) && drawing(true), "both pictures are seen at once");
+			std::printf("  a frame takes %.2f ms with the horizontal picture and %.2f ms with both\n", before, frameMs());
+			surface = tallSurface();
+			const QSize tall = tallHost->physicalSize(), wide = host->physicalSize();
+			check(tall.height() == wide.height() && qAbs(tall.width() - tall.height() * 9 / 16) < tall.height() / 8 && wide.width() > tall.width() * 2, qPrintable(QString("equally tall, each with its shape: %1x%2 and %3x%4").arg(wide.width()).arg(wide.height()).arg(tall.width()).arg(tall.height())));
 			const getup::obs::PreviewFit vfit = getup::obs::fitCanvas(1080, 1920, uint32_t(tall.width()), uint32_t(tall.height()));
 			auto vdev = [&](double cx, double cy) { return QPointF(vfit.x + cx * vfit.scale, vfit.y + cy * vfit.scale); };
 			drag(vdev(225, 622), vdev(425, 1022), Qt::ControlModifier);
@@ -829,12 +844,29 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			studio.setAppearance("tiktokZones", true);
 			waitFor([] { return false; }, 300);
 			const QImage seen = photo("vertical");
-			const QColor item = seen.pixelColor(vdev(425, 1000).toPoint()), beside = seen.pixelColor(4, tall.height() / 2), free = seen.pixelColor(vdev(900, 900).toPoint());
+			const QColor item = seen.pixelColor(vdev(425, 1000).toPoint()), free = seen.pixelColor(vdev(900, 900).toPoint());
 			if (seen.pixelColor(vdev(425, 1000).toPoint()) == QColor(Qt::black))
 				std::printf("  UNVERIFIED: Windows gives no picture of the preview now\n");
 			else
-				check(item.red() > 60 && beside.rgb() == host->bars().rgb() && free == QColor(Qt::black) && vfit.w < tall.width() / 2,
-				      qPrintable(QString("the preview is the tall picture, with the source where it was left: %1 %2 %3").arg(item.name(), beside.name(), free.name())));
+				check(item.red() > 60 && free == QColor(Qt::black), qPrintable(QString("the tall picture has the source where it was left: %1 %2").arg(item.name(), free.name())));
+			// A press on the other picture edits that one, and only a drag moves something.
+			const double leftAt = sel()["x"].toDouble();
+			const getup::obs::PreviewFit wfit = getup::obs::fitCanvas(1920, 1080, uint32_t(wide.width()), uint32_t(wide.height()));
+			auto wdev = [&](double cx, double cy) { return QPointF(wfit.x + cx * wfit.scale, wfit.y + cy * wfit.scale); };
+			surface = wideSurface;
+			send(QEvent::MouseButtonPress, wdev(400, 350), {}, true);
+			send(QEvent::MouseButtonRelease, wdev(400, 350), {}, false);
+			check(!flags()["editing"].toBool() && sel()["id"].toString() == idA && sel()["x"].toDouble() == 200, "a click on the horizontal picture edits it");
+			surface = tallSurface();
+			send(QEvent::MouseButtonPress, vdev(1000, 1800), {}, true);
+			send(QEvent::MouseButtonRelease, vdev(1000, 1800), {}, false);
+			check(flags()["editing"].toBool() && sel().isEmpty() && of(vA)["x"].toDouble() == leftAt, "and one on the vertical picture, that one");
+			check(press("bothButton") && waitFor([&] { return !host->isVisible() && tallHost->isVisible(); }, 1000) && !drawing(false) && drawing(true), "without both, only the one being edited is drawn");
+			photo("vertical-only");
+			tab("horizontal");
+			check(waitFor([&] { return host->isVisible() && !tallHost->isVisible(); }, 1000) && drawing(false) && !drawing(true), "and the other way round");
+			tab("vertical");
+			check(press("bothButton") && waitFor([&] { return host->isVisible() && tallHost->isVisible(); }, 1000), "and both again");
 			const QVariant theme = studio.appearance()["theme"];
 			const QSize size = win->size();
 			studio.setAppearance("theme", "light");
@@ -845,7 +877,7 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			win->resize(win->minimumSize());
 			waitFor([] { return false; }, 400);
 			photo("vertical-min-light");
-			check(host->physicalSize().height() >= 70 * dpr && part("verticalToggle")->isVisible(), "the tall picture keeps its place in the smallest window");
+			check(tallHost->physicalSize().height() >= 70 * dpr && tallHost->physicalSize().width() >= 35 * dpr && part("verticalToggle")->isVisible(), "the tall picture keeps its place in the smallest window");
 			win->resize(size);
 			studio.setAppearance("theme", theme);
 			studio.setAppearance("tiktokZones", false);
@@ -876,12 +908,17 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			studio.setVideoSetting("fps", "60");
 			studio.setStudioMode(true);
 			check(flags()["editing"].toBool() && studio.items().size() == 3, "Studio Mode edits it too");
+			check(waitFor([&] { return host->isVisible() && tallHost->isVisible() && part("programHost")->isVisible() && part("programTall")->isVisible(); }, 1000) && drawing(false) && drawing(true), "with both pictures of the preview and of the program");
+			check(host->mapToScene(QPointF()).y() == part("programHost")->mapToScene(QPointF()).y() && host->height() == part("programTall")->height(), "all at the same height");
+			std::printf("  and %.2f ms with the four of Studio Mode\n", frameMs());
+			photo("vertical-studio");
 			studio.setStudioMode(false);
 			studio.setGeometry(vA, {{"x", 40}});
 			check(press("verticalToggle") && !flags()["on"].toBool() && !part("formatTabs")->isVisible() && !part("verticalNote")->isVisible() && of(idA)["x"].toDouble() == 200, "the same button turns it off");
 			check(press("verticalToggle") && of(vA)["x"].toDouble() == 40, "and it comes back as it was");
 			studio.setVertical(false);
-			waitFor([] { return false; }, 200);
+			surface = wideSurface;
+			check(waitFor([&] { return host->isVisible() && !tallHost->isVisible(); }, 1000), "off leaves the horizontal picture alone");
 		}
 		studio.selectScene(home);
 		studio.deleteScene(editScene);
@@ -3151,6 +3188,8 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.selectItem("v:" + item);
 		check(waitFor([&] { studio.selectItem("v:" + item); return studio.selection()["sizeKnown"].toBool(); }, 3000), "the vertical format has the source");
 		studio.setGeometry("v:" + item, {{"x", 77}});
+		auto *note = win->findChild<QQuickItem *>("verticalNote");
+		check(note && note->isVisible() && note->property("text").toString().contains("so both are vertical"), "two vertical formats are pointed out");
 		studio.addScene("Second scene");
 		QDir().mkpath(studio.dataFolder() + "/rec");
 		studio.setRecordingSetting("directory", studio.dataFolder() + "/rec"); // never the user's Videos folder
@@ -3660,10 +3699,12 @@ int main(int argc, char *argv[])
 		});
 		win->setProperty("studio", QVariant::fromValue(&studio));
 		studio.start(); // before attaching, so a preview created on attach finds a running engine
-		if (auto *host = win->findChild<PreviewHost *>("previewHost"))
-			studio.attachPreview(host);
-		for (auto *host : win->findChildren<PreviewHost *>("programHost"))
-			studio.attachProgram(host);
+		for (const bool vertical : {false, true}) {
+			if (auto *host = win->findChild<PreviewHost *>(vertical ? "previewTall" : "previewHost"))
+				studio.attachPreview(host, vertical);
+			if (auto *host = win->findChild<PreviewHost *>(vertical ? "programTall" : "programHost"))
+				studio.attachProgram(host, vertical);
+		}
 		if (const QObject *theme = engine.singletonInstance<QObject *>("GetUp", "Theme")) {
 			const auto paint = [theme] {
 				for (QWindow *w : QGuiApplication::topLevelWindows())

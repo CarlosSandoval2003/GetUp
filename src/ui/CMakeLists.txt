@@ -15,6 +15,7 @@ set_source_files_properties(qml/GetUp/AudioPanel.qml PROPERTIES QT_RESOURCE_ALIA
 set_source_files_properties(qml/GetUp/StreamPanel.qml PROPERTIES QT_RESOURCE_ALIAS StreamPanel.qml)
 set_source_files_properties(qml/GetUp/LibraryPanel.qml PROPERTIES QT_RESOURCE_ALIAS LibraryPanel.qml)
 set_source_files_properties(qml/GetUp/VideoPanel.qml PROPERTIES QT_RESOURCE_ALIAS VideoPanel.qml)
+set_source_files_properties(qml/GetUp/PicturePair.qml PROPERTIES QT_RESOURCE_ALIAS PicturePair.qml)
 set_source_files_properties(qml/GetUp/GIcon.qml PROPERTIES QT_RESOURCE_ALIAS GIcon.qml)
 set_source_files_properties(qml/GetUp/GCheck.qml PROPERTIES QT_RESOURCE_ALIAS GCheck.qml)
 set_source_files_properties(qml/GetUp/GGlass.qml PROPERTIES QT_RESOURCE_ALIAS GGlass.qml)
@@ -52,7 +53,7 @@ qt_add_qml_module(
             qml/GetUp/AudioMeter.qml qml/GetUp/AudioStrip.qml qml/GetUp/AudioMixer.qml qml/GetUp/AudioPanel.qml qml/GetUp/StreamPanel.qml qml/GetUp/LibraryPanel.qml qml/GetUp/VideoPanel.qml
             qml/GetUp/GIcon.qml qml/GetUp/GCheck.qml qml/GetUp/GGlass.qml qml/GetUp/GSheet.qml qml/GetUp/GPanel.qml qml/GetUp/GFace.qml qml/GetUp/GGroup.qml qml/GetUp/GSegments.qml qml/GetUp/GAlert.qml qml/GetUp/AppearancePanel.qml qml/GetUp/ShortcutsPanel.qml qml/GetUp/FilterList.qml
             qml/GetUp/PaneHandle.qml qml/GetUp/GDialog.qml qml/GetUp/CloseDialog.qml qml/GetUp/GoLiveDialog.qml qml/GetUp/SettingsWindow.qml qml/GetUp/SettingsPage.qml qml/GetUp/DevicesPanel.qml
-            qml/GetUp/AccessibilityPanel.qml qml/GetUp/AdvancedPanel.qml qml/GetUp/GMenu.qml qml/GetUp/GMenuItem.qml qml/GetUp/StatsStrip.qml
+            qml/GetUp/AccessibilityPanel.qml qml/GetUp/AdvancedPanel.qml qml/GetUp/GMenu.qml qml/GetUp/GMenuItem.qml qml/GetUp/StatsStrip.qml qml/GetUp/PicturePair.qml
             qml/GetUp/BrandLogo.qml qml/GetUp/SetupWindow.qml
   RESOURCES images/logo-word.png images/logo-star.png images/logo-glint.png # made by scripts/brand-images.py
 )
