@@ -44,7 +44,7 @@ SettingsPage {
             value: root.rec.filenameFormat !== undefined ? root.rec.filenameFormat : ""
             onCommitted: (v) => root.studio.setRecordingSetting("filenameFormat", v)
         }
-        SettingsPage.Note { text: "Tokens: %CCYY year, %MM month, %DD day, %hh hour, %mm minute, %ss second. Replays use it too, with \"Replay \" in front. An existing file is never overwritten." }
+        SettingsPage.Note { text: "Tokens: %CCYY year, %MM month, %DD day, %hh hour, %mm minute, %ss second. Replays use it too, with \"Replay \" in front, and vertical files with \"vertical\" at the end. An existing file is never overwritten." }
     }
     SettingsPage.Group {
         title: "Stream delay"

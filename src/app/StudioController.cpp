@@ -27,6 +27,7 @@
 #include <QStandardPaths>
 #include <QUuid>
 #include <algorithm>
+#include <set>
 #include <tuple>
 #include <cmath>
 
@@ -119,7 +120,7 @@ StudioController::StudioController(QObject *parent) : QObject(parent), dataDir_(
 	streamTimer_.setInterval(500);
 	connect(&streamTimer_, &QTimer::timeout, this, &StudioController::pollStream);
 	streaming_ = idleStream();
-	recording_ = {{"state", "idle"}, {"seconds", 0.0}, {"bytes", 0}, {"frames", 0}, {"dropped", 0}, {"path", ""}, {"error", ""}};
+	recording_ = {{"state", "idle"}, {"seconds", 0.0}, {"bytes", 0}, {"frames", 0}, {"dropped", 0}, {"path", ""}, {"paths", QStringList{}}, {"error", ""}};
 }
 
 bool StudioController::start()
@@ -168,7 +169,8 @@ bool StudioController::start()
 	gpu_ = {{"active", int(cfg.adapter)}, {"saved", int(cfg.adapter)}, {"activeName", activeName}, {"choices", gpuChoices}, {"restartNeeded", false}};
 	emit gpuChanged();
 	studio_ = std::make_unique<Studio>(*runtime_);
-	recorder_ = std::make_unique<Recorder>(*runtime_);
+	for (auto &r : recorder_)
+		r = std::make_unique<Recorder>(*runtime_);
 	remux_ = std::make_unique<RemuxQueue>();
 	replayBuffer_ = std::make_unique<ReplayBuffer>(*runtime_);
 	virtualCam_ = std::make_unique<VirtualCam>(*runtime_);
@@ -475,6 +477,12 @@ void StudioController::refresh()
 		studio_->setPreviewScene(studio_->programScene()); // e.g. after loading another collection
 	if (editVertical_ && !studio_->vertical()) // e.g. another collection
 		editVertical_ = false;
+	if (studio_ && !destinations_.empty() && plannedVertical_ != studio_->vertical()) { // without it nobody can get the vertical picture
+		plannedVertical_ = studio_->vertical();
+		publishStreamSettings();
+		emit streamChanged();
+		emit streamSettingsChanged();
+	}
 	if (studio_ && studio_->settle())
 		settleTimer_.start();
 	else
@@ -678,12 +686,38 @@ void StudioController::setLocked(const QString &id, bool v) { if (studio_) repor
 void StudioController::moveItem(const QString &id, int dir) { if (studio_) report(studio_->moveItem(id.toStdString(), dir > 0 ? Move::Up : Move::Down)); }
 void StudioController::pollRecording()
 {
-	if (!recorder_)
+	if (!recorder_[0])
 		return;
-	const RecorderInfo i = recorder_->info();
 	static const char *names[] = {"idle", "starting", "recording", "stopping", "paused"};
+	static const int rank[] = {0, 4, 3, 2, 1};
+	const bool two = recUsed_[0] && recUsed_[1];
+	RecorderInfo i; // of both files together
+	i.canPause = true;
+	QStringList paths, errors, say;
+	for (int v : {0, 1}) {
+		if (!recUsed_[v])
+			continue;
+		const RecorderInfo one = recorder_[v]->info();
+		const bool active = one.state != RecorderState::Idle, ended = std::exchange(recActive_[v], active) && !active;
+		if (rank[int(one.state)] > rank[int(i.state)])
+			i.state = one.state;
+		i.seconds = std::max(i.seconds, one.seconds);
+		i.bytes += one.bytes;
+		i.frames += one.frames;
+		i.droppedFrames += one.droppedFrames;
+		i.freeBytes = std::max(i.freeBytes, one.freeBytes);
+		i.lowSpace |= one.lowSpace;
+		i.stalled |= one.stalled;
+		i.canPause &= one.canPause || !active;
+		if (!one.path.empty())
+			paths << QDir::toNativeSeparators(QString::fromStdWString(one.path.wstring()));
+		if (!one.lastError.empty())
+			errors << (two ? v ? "Vertical: " : "Horizontal: " : "") + QString::fromStdString(one.lastError);
+		if (ended && !one.lastError.empty()) // it died on its own: say so in the status line, also when the other one goes on
+			say << errors.last();
+	}
+	i.canPause &= i.state != RecorderState::Idle;
 	const bool wasLow = recording_.value("lowSpace").toBool();
-	const QString was = recording_.value("state").toString();
 	recording_ = {{"state", names[int(i.state)]},
 		      {"seconds", i.seconds},
 		      {"bytes", qulonglong(i.bytes)},
@@ -693,14 +727,14 @@ void StudioController::pollRecording()
 		      {"lowSpace", i.lowSpace},
 		      {"stalled", i.stalled},
 		      {"canPause", i.canPause},
-		      {"path", QDir::toNativeSeparators(QString::fromStdWString(i.path.wstring()))},
-		      {"error", QString::fromStdString(i.lastError)}};
-	if (i.state == RecorderState::Idle) {
+		      {"path", paths.value(0)},
+		      {"paths", paths},
+		      {"error", errors.join(" ")}};
+	if (i.state == RecorderState::Idle)
 		recTimer_.stop();
-		if (was != "idle" && !i.lastError.empty()) { // the output died on its own: say so in the status line
-			message_ = QString::fromStdString(i.lastError);
-			emit stateChanged();
-		}
+	if (!say.isEmpty()) {
+		message_ = say.join(" ");
+		emit stateChanged();
 	}
 	if (i.lowSpace && !wasLow) {
 		message_ = QStringLiteral("Low disk space: %1 GB free in the recording folder.").arg(i.freeBytes / 1073741824.0, 0, 'f', 1);
@@ -977,7 +1011,7 @@ void StudioController::publishDestinations()
 	for (size_t n = 0; n < destinations_.size(); ++n) {
 		const Destination &d = destinations_[n];
 		QVariantMap m = d.status;
-		m.insert({{"id", d.id}, {"name", names[int(n)]}, {"enabled", d.enabled}, {"selected", n == selectedDestination_}, {"problem", d.problem}, {"test", d.test}});
+		m.insert({{"id", d.id}, {"name", names[int(n)]}, {"enabled", d.enabled}, {"selected", n == selectedDestination_}, {"problem", d.problem}, {"test", d.test}, {"vertical", d.vertical}});
 		destinationList_.append(m);
 	}
 }
@@ -988,17 +1022,20 @@ void StudioController::publishStreamPlan()
 	const QStringList names = destinationNames();
 	const QLocale english(QLocale::English);
 	const bool idle = streaming_["state"] == "idle";
-	struct Encoding { std::string settings; int kbps; QStringList names; };
+	struct Encoding { std::string settings; int kbps; QStringList names; bool vertical; };
 	std::vector<Encoding> encodings;
 	std::vector<const Destination *> going;
 	QVariantList unready;
-	int kbps = 0, audio = 0, least = 0;
+	QStringList gets[2]; // who gets the horizontal and who the vertical picture
+	int kbps = 0, audio = 0;
 	double now = 0;
 	for (size_t n = 0; n < destinations_.size(); ++n) {
 		const Destination &d = destinations_[n];
 		const bool on = d.status["state"] != "idle";
 		if (!d.enabled && !on)
 			continue;
+		if (on || d.vertical || d.problem.isEmpty())
+			gets[d.vertical] << names[int(n)];
 		if (!on && !d.problem.isEmpty()) {
 			unready.append(QVariantMap{{"id", d.id}, {"name", names[int(n)]}, {"problem", d.problem}});
 			continue;
@@ -1006,11 +1043,10 @@ void StudioController::publishStreamPlan()
 		going.push_back(&d);
 		kbps += d.profile.videoKbps + d.profile.audioKbps;
 		audio += d.profile.audioKbps;
-		least = least ? std::min(least, d.profile.videoKbps) : d.profile.videoKbps;
 		now += d.status["kbps"].toDouble();
 		auto same = std::find_if(encodings.begin(), encodings.end(), [&](const Encoding &e) { return e.settings == d.profile.encoding; });
 		if (same == encodings.end())
-			same = encodings.insert(same, {d.profile.encoding, d.profile.videoKbps, {}});
+			same = encodings.insert(same, {d.profile.encoding, d.profile.videoKbps, {}, d.vertical});
 		same->names << names[int(n)];
 	}
 	const int count = int(going.size()), upload = streamSettings_["uploadMbps"].toInt();
@@ -1038,29 +1074,63 @@ void StudioController::publishStreamPlan()
 	} else if (!encodings.empty()) {
 		QStringList each;
 		for (const Encoding &e : encodings)
-			each << QString("%1 kbps for %2").arg(e.kbps).arg(english.createSeparatedList(e.names));
+			each << QString(e.vertical ? "%1 kbps, vertical, for %2" : "%1 kbps for %2").arg(e.kbps).arg(english.createSeparatedList(e.names));
 		encodingText = QString("Your computer encodes the picture %1 times: %2.").arg(encodings.size()).arg(each.join("; "));
 	}
-	const Destination *recorded = recordedStream();
-	const bool sameQuality = recSettings_["quality"] == "stream" && recorded;
+	// What a recording and the replays take from the streams, for each format that is recorded. Both formats record two files, and the replays are of the horizontal one.
+	const QString files = recSettings_.value("picture").toString();
+	const bool sameQuality = recSettings_["quality"] == "stream", two = files == "both" && studio_->vertical();
+	const Destination *recorded = nullptr;
+	QStringList from, added;
+	for (bool tall : {false, true}) {
+		if (files != "both" && tall != (files == "vertical"))
+			continue;
+		gets[tall] << "the recording";
+		const Destination *d = recordedStream(tall);
+		if (!d || (tall && !studio_->vertical()))
+			continue;
+		recorded = recorded ? recorded : d;
+		from << QString("%1, %2 and %3 kbps").arg(names[int(d - destinations_.data())]).arg(d->profile.videoKbps).arg(d->profile.audioKbps);
+		if (d->vertical != tall || std::find(going.begin(), going.end(), d) == going.end())
+			added << (tall ? "vertical" : "horizontal");
+	}
 	if (!encodings.empty())
-		encodingText += !sameQuality ? " A recording and the replay buffer add one each."
+		encodingText += !sameQuality || !recorded ? (two ? " A recording adds two, and the replay buffer one." : " A recording and the replay buffer add one each.")
+				: !added.isEmpty() ? QString(two ? " A recording adds one, for the %1 picture." : " A recording and the replay buffer add one, for the %1 picture.").arg(added.first())
 				: encodings.size() == 1 ? " A recording and the replay buffer use it too."
-							: " A recording and the replay buffer use the one of " + names[int(recorded - destinations_.data())] + ".";
+				: from.size() > 1 ? " A recording and the replay buffer use them too."
+						  : " A recording and the replay buffer use the one of " + names[int(recorded - destinations_.data())] + ".";
+	from.removeDuplicates();
+	const QString recordText = from.isEmpty() ? QString("Takes the quality of the stream.")
+				 : from.size() == 1 ? "Takes the quality of " + from[0] + "."
+						    : "Takes the quality of " + from[0] + ", for the horizontal file, and of " + from[1] + ", for the vertical one.";
+	const QString formatsText = gets[1].isEmpty() ? QString("Nothing uses the vertical picture yet. Choose it for a destination in Settings, Stream, or for the recording in Settings, Output.")
+				  : (gets[0].isEmpty() ? QString() : "Horizontal goes to " + english.createSeparatedList(gets[0]) + ". ") + "Vertical goes to " + english.createSeparatedList(gets[1]) + ".";
 	if (crowded)
 		encodingText += " With x264 they take turns on the processor, and it skips the frames that do not get through all of them in time. The encoder of a graphics card, if you have one, avoids that.";
 
-	int one = 0; // what all of them can share, if their settings then really end up the same
-	if (idle && encodings.size() > 1) {
-		one = least;
+	int one = 0; // with it all that get the same picture share one encoding, if their settings then really end up the same
+	if (idle) {
+		std::set<std::string> then;
+		size_t formats = 0;
+		for (bool tall : {false, true}) {
+			int many = 0, least = 100000;
+			for (const Encoding &e : encodings)
+				if (e.vertical == tall)
+					++many, least = std::min(least, e.kbps);
+			formats += many > 0;
+			if (many > 1)
+				one = one ? std::min(one, least) : least;
+		}
 		for (const Destination *d : going)
-			if (checkStreamProfile(streamConfig(*d, least)).encoding != checkStreamProfile(streamConfig(*going.front(), least)).encoding)
-				one = 0;
+			if (one)
+				then.insert(checkStreamProfile(streamConfig(*d, one)).encoding);
+		if (then.size() != formats)
+			one = 0;
 	}
 	streamPlan_ = {{"count", count}, {"kbps", kbps}, {"share", share}, {"fit", fit}, {"uploadText", uploadText}, {"encodings", int(encodings.size())}, {"crowded", crowded}, {"encodingText", encodingText},
 		       {"unready", unready}, {"oneKbps", one}, {"fitKbps", idle && (fit == "tight" || fit == "no") ? videoKbpsThatFits(upload, count, audio) : 0},
-		       {"recordName", recorded ? names[int(recorded - destinations_.data())] : QString()}, {"recordKbps", recorded ? recorded->profile.videoKbps : 0},
-		       {"recordAudioKbps", recorded ? recorded->profile.audioKbps : 0},
+		       {"recordText", recordText}, {"recordAudioKbps", recorded ? recorded->profile.audioKbps : 0}, {"formatsText", formatsText},
 		       {"loadText", ""}, {"skipped", 0}, {"overloaded", false}};
 
 	// What the platform of the selected one asks for, and what the rules of Twitch ask for when others get the stream too.
@@ -1076,7 +1146,7 @@ void StudioController::publishStreamPlan()
 	streamPlan_["twitchText"] = !twitch || !best ? QString()
 				  : worse ? QString("%1 gets %2 kbps and %3 gets %4. The rules of Twitch ask you not to give its viewers a worse picture than others.").arg(names[int(best - destinations_.data())]).arg(best->profile.videoKbps).arg(names[int(twitch - destinations_.data())]).arg(twitch->profile.videoKbps)
 					  : QString("Twitch lets you stream to other places too, if its viewers do not get a worse picture and you do not send them there. An exclusivity agreement with Twitch can forbid it.");
-	const int width = videoSettings_["width"].toInt(), height = videoSettings_["height"].toInt();
+	const int width = me.vertical ? getup::obs::kVerticalWidth : videoSettings_["width"].toInt(), height = me.vertical ? getup::obs::kVerticalHeight : videoSettings_["height"].toInt();
 	const getup::BitrateAdvice guide = getup::bitrateAdvice(me.service.toStdString(), me.profile.h264, width, height, videoSettings_["fps"].toDouble());
 	QString advice;
 	int more = 0;
@@ -1103,8 +1173,8 @@ void StudioController::publishStreamPlan()
 		if (!idle || !upload || !me.profile.videoKbps || more <= me.profile.videoKbps)
 			more = 0;
 	} else if (me.service == getup::kTikTok) {
-		advice = QString("TikTok does not publish figures: use the ones that LIVE Center shows you. Every destination gets the picture of your scenes, now %1x%2%3.").arg(width).arg(height)
-				 .arg(width > height ? ", which is horizontal. A vertical one, like 1080x1920, is chosen in Settings, Video, and is for all of them" : "");
+		advice = QString("TikTok does not publish figures: use the ones that LIVE Center shows you. It gets the %1 picture, %2x%3.%4").arg(width > height ? "horizontal" : "vertical").arg(width).arg(height)
+				 .arg(width > height ? " To fill the screen of a phone, choose Vertical in Picture." : "");
 	}
 	streamPlan_["adviceText"] = advice;
 	streamPlan_["adviceLow"] = guide.tooBig || (guide.mostAudioKbps && me.profile.audioKbps > guide.mostAudioKbps) || (me.profile.videoKbps && me.profile.videoKbps < guide.leastKbps);
@@ -1180,6 +1250,7 @@ void StudioController::publishStreamSettings()
 	streamSettings_["typedServer"] = custom;
 	streamSettings_["keyPage"] = QString::fromStdString(keyPage);
 	streamSettings_["test"] = d.test;
+	streamSettings_["picture"] = d.vertical ? "vertical" : "horizontal";
 	streamSettings_["server"] = custom ? d.server.section('?', 0, 0) : d.server;
 	streamSettings_["serverHidden"] = custom && d.server.contains('?');
 	streamSettings_["destination"] = d.service.isEmpty() ? QString::fromStdString(streamServerHost(d.server.toStdString())) : d.service;
@@ -1191,7 +1262,7 @@ void StudioController::publishStreamSettings()
 	QStringList notes;
 	for (Destination &each : destinations_) {
 		const StreamConfig c = streamConfig(each);
-		each.problem = QString::fromStdString(checkStreamConfig(c).error.message);
+		each.problem = problemOf(each);
 		each.profile = checkStreamProfile(c);
 		const QString note = QString::fromStdString(each.profile.error.empty() ? each.profile.note : each.profile.error);
 		if (!note.isEmpty() && !notes.contains(note))
@@ -1203,11 +1274,21 @@ void StudioController::publishStreamSettings()
 	emit recordingChanged(); // its settings tell the memory of a replay, which may follow the stream
 }
 
-// The stream that a recording and the replays copy when they take its quality: the best of those that run, or else of the ones that would
-// start with Go live.
-const StudioController::Destination *StudioController::recordedStream() const
+QString StudioController::problemOf(const Destination &d) const
 {
-	auto rank = [](const Destination &d) { return std::tuple(d.status.value("state", "idle") != "idle", d.enabled && d.problem.isEmpty(), d.profile.videoKbps); };
+	if (d.vertical && !studio_->vertical())
+		return "The vertical format is off. Turn it on under the preview, or choose Horizontal in Picture.";
+	return QString::fromStdString(checkStreamConfig(streamConfig(d)).error.message);
+}
+
+// The stream that a recording and the replays copy when they take its quality: one with the same picture, which is then encoded once, before
+// the others; of them the best of those that run, or else of the ones that would start with Go live.
+const StudioController::Destination *StudioController::recordedStream(bool vertical) const
+{
+	auto rank = [vertical](const Destination &d) {
+		const bool runs = d.status.value("state", "idle") != "idle", ready = d.enabled && d.problem.isEmpty();
+		return std::tuple(d.vertical == vertical && (runs || ready), runs, ready, d.profile.videoKbps);
+	};
 	const Destination *best = nullptr;
 	for (const Destination &d : destinations_)
 		if (!best || rank(d) > rank(*best))
@@ -1215,13 +1296,14 @@ const StudioController::Destination *StudioController::recordedStream() const
 	return best;
 }
 
-std::shared_ptr<const StreamConfig> StudioController::recordingStream() const
+std::shared_ptr<const StreamConfig> StudioController::recordingStream(bool vertical) const
 {
-	const Destination *d = recSettings_["quality"] == "stream" ? recordedStream() : nullptr;
+	const Destination *d = recSettings_["quality"] == "stream" ? recordedStream(vertical) : nullptr;
 	if (!d)
 		return {};
 	StreamConfig c = streamConfig(*d);
 	c.key.clear(); // not needed for the encoders
+	c.canvas = vertical ? studio_->verticalCanvas() : nullptr; // it can be a stream of the other picture
 	return std::make_shared<const StreamConfig>(std::move(c));
 }
 
@@ -1238,6 +1320,7 @@ StreamConfig StudioController::streamConfig(const Destination &d, int mostKbps) 
 	c.delaySec = streamSettings_["delay"].toInt();
 	c.reconnectRetries = streamSettings_["retries"].toInt();
 	c.bandwidthTest = d.test;
+	c.canvas = d.vertical ? studio_->verticalCanvas() : nullptr;
 	return c;
 }
 
@@ -1248,8 +1331,8 @@ void StudioController::startDestinations(const std::vector<Destination *> &go)
 	const bool several = destinations_.size() > 1;
 	QStringList wrong;
 	for (const Destination *d : go)
-		if (const Status s = checkStreamConfig(streamConfig(*d)); !s.ok())
-			wrong << (several ? names[int(d - destinations_.data())] + ": " : QString()) + QString::fromStdString(s.error.message);
+		if (const QString problem = problemOf(*d); !problem.isEmpty())
+			wrong << (several ? names[int(d - destinations_.data())] + ": " : QString()) + problem;
 	if (!wrong.isEmpty() && go.size() > 1)
 		wrong = QStringList{"No stream was started."} + wrong + QStringList{"Correct it or untick it in Settings, Stream."};
 	if (!wrong.isEmpty())
@@ -1257,6 +1340,10 @@ void StudioController::startDestinations(const std::vector<Destination *> &go)
 	report({});
 	if (streaming_["state"] == "idle")
 		loadBefore_ = runtime_->load();
+	std::vector<OpenEncoders> open; // all of them, before the first one sends
+	for (const Destination *d : go)
+		if (go.size() > 1)
+			open.push_back(openStreamEncoders(streamConfig(*d)));
 	for (Destination *d : go) {
 		(void)d->streamer->start(streamConfig(*d)); // a failure is in its info() and told with the result
 		starting_ << d->id;
@@ -1510,6 +1597,10 @@ Status StudioController::applyStreamSetting(const QString &key, const QVariant &
 		if (value.toBool() && d.service != getup::kTwitch)
 			return bad("config_invalid", "Only Twitch has a test that nobody sees.");
 		d.test = value.toBool();
+	} else if (key == "picture") {
+		if (value != "horizontal" && value != "vertical")
+			return bad("config_invalid", "Choose the horizontal or the vertical picture.");
+		d.vertical = value == "vertical";
 	} else if (key == "server") {
 		const QString v = value.toString().trimmed();
 		static const QRegularExpression signIn("^[^/]*//[^/?#]*@");
@@ -1568,9 +1659,12 @@ void StudioController::setStreamSetting(const QString &key, const QVariant &valu
 {
 	if (destinations_.empty())
 		return;
-	static const QStringList own{"name", "service", "server", "key", "ownBitrate", "test"};
+	static const QStringList own{"name", "service", "server", "key", "ownBitrate", "test", "picture"};
 	if (key != "uploadMbps" && (own.contains(key) ? destination().streamer->active() : streaming_["state"] != "idle"))
 		return report(Status{Error{"streaming_active", "Stop the stream before changing its settings.", {}}});
+	if (value == "vertical" && key == "picture" && !studio_->vertical())
+		if (setVertical(true); !studio_->vertical())
+			return; // it said why
 	const Status s = applyStreamSetting(key, value);
 	if (!s.ok())
 		return report(s);
@@ -1724,11 +1818,32 @@ void StudioController::restartAudio(const QString &key)
 	reportAudio(mixer_->restart(key.toStdString()));
 }
 
+// To every file that is being written. Without any, the recorder says that itself.
+Status StudioController::eachRecording(const std::function<Status(Recorder &)> &act)
+{
+	Status first;
+	bool any = false;
+	for (auto &r : recorder_)
+		if (r->active()) {
+			any = true;
+			if (Status s = act(*r); !s.ok() && first.ok())
+				first = s;
+		}
+	return any ? first : act(*recorder_[0]);
+}
+
 void StudioController::startRecording()
 {
-	if (!recorder_)
+	if (!recorder_[0])
 		return;
-	RecorderConfig c;
+	if (recorder_[0]->active() || recorder_[1]->active())
+		return report(Status{Error{"already_recording", "A recording is already in progress.", {}}});
+	const QString picture = recSettings_["picture"].toString();
+	if (picture == "vertical" && !studio_->vertical())
+		return report(Status{Error{"vertical_off", "The recording is set to vertical, and the vertical format is off. Turn it on under the preview, or choose Horizontal in Settings, Output, Recording.", {}}});
+	recUsed_[0] = picture != "vertical";
+	recUsed_[1] = picture != "horizontal" && studio_->vertical();
+	RecorderConfig files[2], &c = files[0];
 	const QString dir = recSettings_["directory"].toString();
 	c.directory = std::filesystem::path(dir.toStdWString());
 	c.filenameFormat = recSettings_["filenameFormat"].toString().toStdString();
@@ -1738,28 +1853,38 @@ void StudioController::startRecording()
 	c.audioEncoderId = recSettings_["audioEncoder"].toString().toStdString();
 	c.videoBitrateKbps = recSettings_["videoBitrate"].toInt();
 	c.audioBitrateKbps = recSettings_["audioBitrate"].toInt();
-	c.sameAsStream = recordingStream();
+	c.sameAsStream = recordingStream(false);
+	files[1] = c;
+	files[1].filenameFormat += " vertical";
+	files[1].canvas = studio_->verticalCanvas();
+	files[1].sameAsStream = recordingStream(true);
 	// Only the default folder is created on demand; a mistyped custom folder must be reported, not created.
 	if (dir == QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) + "/GetUp"))
 		QDir().mkpath(dir);
-	report(recorder_->start(c));
+	const int v = recUsed_[1];
+	const Status s = recUsed_[0] && recUsed_[1] ? Recorder::startBoth(*recorder_[0], files[0], *recorder_[1], files[1]) : recorder_[v]->start(files[v]);
+	report(s);
+	if (s.ok() && picture == "both" && !recUsed_[1]) {
+		message_ = "Only the horizontal picture is being recorded, because the vertical format is off.";
+		emit stateChanged();
+	}
 	recTimer_.start();
 	pollRecording();
 }
 
 void StudioController::stopRecording()
 {
-	if (!recorder_)
+	if (!recorder_[0])
 		return;
-	report(recorder_->stop());
+	report(eachRecording([](Recorder &r) { return r.stop(); }));
 	pollRecording();
 }
 
 void StudioController::setRecordingPaused(bool paused)
 {
-	if (!recorder_)
+	if (!recorder_[0])
 		return;
-	report(recorder_->pause(paused));
+	report(eachRecording([paused](Recorder &r) { return r.pause(paused); }));
 	pollRecording();
 }
 
@@ -1786,8 +1911,11 @@ void StudioController::convertToMp4(const QList<QUrl> &files)
 
 void StudioController::convertLastRecording()
 {
-	if (recorder_)
-		convert({recorder_->info().path});
+	std::vector<std::filesystem::path> files;
+	for (int v : {0, 1})
+		if (recorder_[v] && recUsed_[v])
+			files.push_back(recorder_[v]->info().path);
+	convert(files);
 }
 
 void StudioController::cancelConversion(int id)
@@ -1833,16 +1961,20 @@ void StudioController::startReplay()
 {
 	if (!replayBuffer_)
 		return;
+	const bool vertical = recSettings_["picture"] == "vertical"; // with both, the horizontal one
+	if (vertical && !studio_->vertical())
+		return report(Status{Error{"vertical_off", "The replays are vertical, like the recording, and the vertical format is off. Turn it on under the preview, or choose Horizontal in Settings, Output, Recording.", {}}});
 	ReplayConfig c;
 	const QString dir = recSettings_["directory"].toString();
 	c.directory = std::filesystem::path(dir.toStdWString());
-	c.filenameFormat = ("Replay " + recSettings_["filenameFormat"].toString()).toStdString();
+	c.filenameFormat = ("Replay " + recSettings_["filenameFormat"].toString() + (vertical ? " vertical" : "")).toStdString();
+	c.canvas = vertical ? studio_->verticalCanvas() : nullptr;
 	c.container = recSettings_["container"].toString().toStdString();
 	c.videoEncoderId = recSettings_["videoEncoder"].toString().toStdString();
 	c.audioEncoderId = recSettings_["audioEncoder"].toString().toStdString();
 	c.videoBitrateKbps = recSettings_["videoBitrate"].toInt();
 	c.audioBitrateKbps = recSettings_["audioBitrate"].toInt();
-	c.sameAsStream = recordingStream();
+	c.sameAsStream = recordingStream(vertical);
 	c.seconds = recSettings_["replaySeconds"].toInt();
 	if (dir == QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) + "/GetUp"))
 		QDir().mkpath(dir);
@@ -1870,7 +2002,7 @@ void StudioController::stopReplay()
 QVariantMap StudioController::recordingSettings() const
 {
 	QVariantMap m = recSettings_;
-	const Destination *d = m["quality"] == "stream" ? recordedStream() : nullptr;
+	const Destination *d = m["quality"] == "stream" ? recordedStream(m["picture"] == "vertical") : nullptr;
 	m["replayMemoryMb"] = replayMemoryMb(m["replaySeconds"].toInt(), d ? d->profile.videoKbps : m["videoBitrate"].toInt(), d ? d->profile.audioKbps : m["audioBitrate"].toInt());
 	return m;
 }
@@ -1958,6 +2090,8 @@ Status StudioController::applyRecordingSetting(const QString &key, const QVarian
 		return bad("encoder_unsupported", "That encoder is not available on this computer.");
 	if (key == "quality" && value != "own" && value != "stream")
 		return bad("config_invalid", "Choose the quality of the stream or its own.");
+	if (key == "picture" && value != "horizontal" && value != "vertical" && value != "both")
+		return bad("config_invalid", "Choose the horizontal picture, the vertical one or both.");
 	if (key == "tracks") {
 		bool ok = false;
 		v = value.toInt(&ok);
@@ -1976,7 +2110,7 @@ Status StudioController::applyRecordingSetting(const QString &key, const QVarian
 	} else if (key == "directory") { // the folder dialog gives a file: URL
 		const QUrl url(value.toString());
 		v = url.isLocalFile() ? QDir::toNativeSeparators(url.toLocalFile()) : value.toString();
-	} else if (key == "filenameFormat" || key == "container" || key == "videoEncoder" || key == "audioEncoder" || key == "quality") {
+	} else if (key == "filenameFormat" || key == "container" || key == "videoEncoder" || key == "audioEncoder" || key == "quality" || key == "picture") {
 		v = value.toString();
 	} else {
 		return bad("config_invalid", "Unknown recording setting.");
@@ -1989,11 +2123,14 @@ void StudioController::setRecordingSetting(const QString &key, const QVariant &v
 {
 	if (recording_.value("state").toString() != "idle" || replay_.value("state").toString() != "idle")
 		return report(Status{Error{"recording_active", "Stop the recording and the replay buffer before changing its settings.", {}}});
+	if (key == "picture" && (value == "vertical" || value == "both") && !studio_->vertical())
+		if (setVertical(true); !studio_->vertical())
+			return; // it said why
 	const Status s = applyRecordingSetting(key, value);
 	if (!s.ok())
 		return report(s);
 	report({});
-	if (key == "quality") {
+	if (key == "quality" || key == "picture") {
 		publishStreamPlan();
 		emit streamChanged();
 	}

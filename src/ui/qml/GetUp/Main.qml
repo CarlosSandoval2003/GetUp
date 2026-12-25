@@ -116,6 +116,7 @@ Window {
         objectName: "goLiveDialog"
         studio: win.studio
         onConfigure: (id) => id === "" ? settings.open("stream") : settings.openDestination(id)
+        onEncoderAsked: { settings.outputTab = "streaming"; settings.open("output") }
     }
     CloseDialog {
         id: closeDialog
@@ -552,7 +553,7 @@ Window {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: alike ? "Your horizontal format is " + win.studio.videoSettings.width + "x" + win.studio.videoSettings.height + ", so both are vertical. Choose a wide size in Settings, Video."
-                            : "For now, streams and recordings are only horizontal."
+                            : win.studio ? win.studio.streamPlan.formatsText : ""
                 color: alike ? Theme.warning : Theme.textSecondary
                 font.pixelSize: Theme.fontCaption
                 Accessible.role: Accessible.StaticText

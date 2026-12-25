@@ -1894,9 +1894,9 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			set("key", "stream-1?expire=9&sign=SELFTEST-KEY+/=%20");
 			check(!shown("streamProblem") && studio.revealStreamKey(settings) == "stream-1?expire=9&sign=SELFTEST-KEY+/=%20", "ready with both, and the key is kept as it is");
 			studio.concealStreamKey(settings);
-			check(advice().contains("does not publish figures") && advice().contains("now 1920x1080, which is horizontal"), "no invented figures, and the shape of the picture");
+			check(advice().contains("does not publish figures") && advice().contains("the horizontal picture, 1920x1080. To fill"), "no invented figures, and the shape of the picture");
 			studio.setVideoSetting("size", "1080x1920");
-			check(advice().endsWith("now 1080x1920."), "which follows the canvas");
+			check(advice().endsWith("the vertical picture, 1080x1920."), "which follows the canvas");
 			studio.setVideoSetting("size", "1920x1080");
 			set("service", "");
 			check(get("server").toString() == typed, "back to custom: its address is still there");
@@ -2952,6 +2952,184 @@ int destinationsPhase(StudioController &studio, QQuickWindow *win)
 // --together <url,url> --stream-key K --record-to <dir> --picture <video>: P05-05, two streams, a recording and the replay buffer at once,
 // all with the quality of the stream, and then the recording with its own. With --benchmark recording or --benchmark preview
 // --encoder <id>, what each costs instead. scripts/verify-stream.py receives and compares the files.
+// --selftest --formats <url>,<url> --stream-key K --record-to <folder> --picture <video> [--encoder <id>]: P08-05, the horizontal picture to one server and the vertical one to another, with recordings of
+// one, the other and both. scripts/verify-stream.py runs the servers, breaks the first one when a line "DO ..." asks for it, and checks what arrived.
+int formatsPhase(StudioController &studio, QQuickWindow *win)
+{
+	int failed = 0;
+	auto check = [&](bool ok, const char *what) {
+		std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
+		std::fflush(stdout);
+		failed += !ok;
+	};
+	if (!studio.engineReady()) {
+		std::printf("SKIP engine: %s\n", qPrintable(studio.engineError()));
+		return studio.engineError().contains("Direct3D 11") ? 77 : 1;
+	}
+	auto pause = [](int ms) { waitFor([] { return false; }, ms); };
+	auto dest = [&](int i) { return studio.destinations().value(i).toMap(); };
+	auto id = [&](int i) { return dest(i)["id"].toString(); };
+	auto sends = [&](int i) { return waitFor([&] { return dest(i)["state"] == "live" && dest(i)["bytes"].toULongLong() > 500000; }, 20000); };
+	auto rec = [&](const char *what) { return studio.recording()[what]; };
+	auto idle = [&] { return waitFor([&] { return studio.streaming()["state"] == "idle"; }, 20000); };
+	auto plan = [&](const char *what) { return studio.streamPlan()[what].toString(); };
+	auto ask = [](const char *what) { std::printf("DO %s\n", what); std::fflush(stdout); };
+	auto shot = [&](const char *name, QQuickWindow *w) {
+		pause(300);
+		if (const QString base = arg("--screenshot"); !base.isEmpty())
+			check(w->grabWindow().save(QString(base).replace(".png", QString("-%1.png").arg(name))), name);
+	};
+	auto pick = [&](QQuickWindow *in, const char *name, const char *value) {
+		QQuickItem *box = shownItem(in->contentItem(), name);
+		return box && QMetaObject::invokeMethod(box, "picked", Q_ARG(QString, value));
+	};
+	auto recordingEnds = [&](const char *tag) { // prints one line for each file
+		studio.stopRecording();
+		const bool ok = waitFor([&] { return rec("state") == "idle"; }, 25000) && rec("error").toString().isEmpty();
+		for (const QString &path : rec("paths").toStringList())
+			std::printf("%s %s\n", tag, qPrintable(path));
+		return ok;
+	};
+
+	studio.addFileSource("media", arg("--picture"));
+	studio.setSourceProperty(studio.items().value(0).toMap()["id"].toString(), "looping", "true");
+	studio.setRecordingSetting("directory", arg("--record-to"));
+	const QStringList urls = arg("--formats").split(',');
+	for (int i = 0; i < 2; ++i) {
+		if (i > 0)
+			studio.addDestination();
+		studio.setStreamSetting("name", i ? "TikTok" : "Twitch");
+		studio.setStreamSetting("server", urls[i]);
+		studio.setStreamSetting("key", arg("--stream-key"));
+	}
+	studio.setStreamSetting("videoBitrate", 4000);
+	if (const QString encoder = arg("--encoder"); !encoder.isEmpty()) {
+		studio.setStreamSetting("videoEncoder", encoder);
+		studio.setRecordingSetting("videoEncoder", encoder);
+		check(studio.streamSettings()["videoEncoder"] == encoder, "with the encoder that was asked for");
+	}
+	check(plan("encodingText").contains("once, for all of them"), "two destinations with the same picture need one encoding");
+	QQuickWindow *settings = openSettings(win, "stream");
+	check(!studio.vertical()["on"].toBool() && pick(settings, "destinationPicture", "vertical") && studio.vertical()["on"].toBool() && dest(1)["vertical"].toBool() && !dest(0)["vertical"].toBool(), "choosing the vertical picture for one of them turns the format on");
+	check(shownText(settings, "destinationStatus1") == "Vertical. Ready" && shownText(settings, "destinationStatus0") == "Ready", "the list tells which one gets it");
+	check(studio.streamPlan()["encodings"].toInt() == 2 && plan("encodingText").contains("4000 kbps for Twitch; 4000 kbps, vertical, for TikTok") && studio.streamPlan()["oneKbps"].toInt() == 0, "two pictures are two encodings, and no bitrate changes that");
+	check(plan("formatsText") == "Horizontal goes to Twitch and the recording. Vertical goes to TikTok." && shownText(win, "verticalNote") == plan("formatsText"), "and the main window who gets what");
+	shot("destination", settings);
+	openSettings(win, "output", "recording");
+	studio.setRecordingSetting("quality", "stream");
+	check(plan("encodingText").contains("use the one of Twitch.") && pick(settings, "recordingPicture", "vertical") && plan("encodingText").contains("use the one of TikTok."), "a recording takes the encoding of the stream with its picture");
+	check(pick(settings, "recordingPicture", "both") && plan("encodingText").contains("use them too.") && shownText(settings, "recordingQualityNote").startsWith("Takes the quality of Twitch, 4000 and 160 kbps, for the horizontal file, and of TikTok,"), "or both");
+	check(shownText(settings, "recordingPictureNote").startsWith("They stop together."), "with what that means");
+	shot("recording", settings);
+	const QSize usual = settings->size();
+	settings->resize(settings->minimumSize());
+	studio.setAppearance("theme", "light");
+	shot("recording-min-light", settings);
+	openSettings(win, "stream");
+	shot("destination-min-light", settings);
+	studio.setAppearance("theme", "dark");
+	settings->resize(usual);
+	settings->close();
+
+	if (studio.streamSettings()["videoEncoder"] == "obs_x264") {
+		auto *dialog = win->findChild<QQuickWindow *>("goLiveDialog");
+		check(clickItem(win, "goLive") && dialog && waitFor([&] { return dialog->isVisible(); }, 2000) && studio.streaming()["state"] == "idle", "two pictures on the processor: Go live asks");
+		shot("go-live", dialog);
+		check(clickItem(dialog, "goLiveEncoder") && settings->isVisible() && settings->property("page") == "output" && settings->property("outputTab") == "streaming", "and leads to the encoder");
+		settings->close();
+	}
+
+	// Both at once, and one of the servers goes away for a while
+	studio.startStreaming();
+	check(sends(0) && sends(1), "the horizontal picture goes to one and the vertical to the other");
+	const int skipped = studio.streamPlan()["skipped"].toInt();
+	std::printf("  %d frames skipped while both started\n", skipped);
+	check(skipped < 30, "and neither stops the other when they start"); // QuickSync: 89 when its second encoder opens while the first one works
+	studio.startRecording();
+	check(waitFor([&] { return rec("state") == "recording"; }, 8000) && rec("paths").toStringList().size() == 2, "both are recorded");
+	pause(1500);
+	shot("main", win);
+	studio.setVertical(false);
+	check(studio.vertical()["on"].toBool() && studio.message().contains("vertical"), "the vertical format cannot be turned off meanwhile");
+	ask("cut");
+	check(waitFor([&] { return dest(0)["state"] == "reconnecting"; }, 20000) && dest(1)["state"] == "live", "one loses its server");
+	const qulonglong bytes = dest(1)["bytes"].toULongLong();
+	pause(1500);
+	check(dest(1)["state"] == "live" && dest(1)["bytes"].toULongLong() > bytes + 300000 && rec("state") == "recording", "the other one and the recordings go on");
+	ask("restore");
+	check(waitFor([&] { return dest(0)["state"] == "live"; }, 30000), "and it comes back");
+	pause(3000);
+	std::printf("  %s\n", qPrintable(plan("loadText")));
+	check(recordingEnds("BOTH"), "the recordings end");
+	studio.stopStreaming();
+	check(idle() && dest(1)["reconnects"].toInt() == 0 && dest(1)["dropped"].toInt() == 0, "and the streams, the undisturbed one without a dropped frame");
+
+	// One picture goes out and only the other one is recorded, with a quality of its own
+	studio.enableDestination(id(0), false);
+	studio.setRecordingSetting("picture", "horizontal");
+	check(plan("encodingText").endsWith("add one, for the horizontal picture."), "the recording of the other picture needs its own encoding, also with the quality of the stream");
+	studio.setRecordingSetting("quality", "own");
+	studio.setRecordingSetting("videoBitrate", 5000);
+	studio.startStreaming();
+	studio.startRecording();
+	check(sends(1) && rec("state") == "recording" && dest(0)["state"] == "idle", "only vertical goes out and only horizontal is recorded");
+	pause(2500);
+	check(recordingEnds("HORIZONTAL") && rec("paths").toStringList().size() == 1, "one file");
+	studio.stopStreaming();
+	check(idle(), "it ends");
+
+	// The other way round, with the replays, which follow the recording
+	studio.enableDestination(id(0), true);
+	studio.enableDestination(id(1), false);
+	studio.setRecordingSetting("picture", "vertical");
+	studio.setRecordingSetting("quality", "stream");
+	studio.setRecordingSetting("replaySeconds", 5);
+	studio.startStreaming();
+	studio.startRecording();
+	studio.startReplay();
+	check(sends(0) && rec("state") == "recording" && waitFor([&] { return studio.replay()["buffered"].toDouble() > 3; }, 10000) && dest(1)["state"] == "idle", "only horizontal goes out and only vertical is recorded");
+	studio.saveReplay();
+	check(waitFor([&] { return studio.replay()["saved"].toInt() == 1; }, 10000), "a replay is saved");
+	std::printf("REPLAY %s\n", qPrintable(studio.replay()["lastSaved"].toString()));
+	studio.stopReplay();
+	check(recordingEnds("VERTICAL") && rec("path").toString().endsWith(" vertical.mkv"), "the file says that it is vertical");
+	studio.stopStreaming();
+	check(idle() && waitFor([&] { return studio.replay()["state"] == "idle"; }, 10000), "it ends");
+
+	// Both without a stream, in a quality of their own
+	studio.setRecordingSetting("picture", "both");
+	studio.setRecordingSetting("quality", "own");
+	studio.startRecording();
+	check(waitFor([&] { return rec("state") == "recording" && rec("canPause").toBool(); }, 8000), "both are recorded without a stream");
+	pause(1500);
+	studio.setRecordingPaused(true);
+	check(waitFor([&] { return rec("state") == "paused"; }, 2000), "and paused together");
+	pause(700);
+	studio.setRecordingPaused(false);
+	pause(1500);
+	check(recordingEnds("OWN"), "and end");
+	studio.setRecordingSetting("picture", "vertical");
+
+	// Without the format
+	studio.setVertical(false);
+	check(!studio.vertical()["on"].toBool() && dest(1)["problem"].toString().contains("vertical format is off") && dest(0)["problem"].toString().isEmpty(), "with the format off, the one that wants it is not ready");
+	studio.startDestination(id(1));
+	check(studio.streaming()["state"] == "idle" && studio.message().contains("vertical format is off"), "and does not start");
+	studio.startRecording();
+	check(rec("state") == "idle" && studio.message().contains("set to vertical"), "nor a vertical recording");
+	studio.startReplay();
+	check(studio.replay()["state"] == "idle" && studio.message().contains("replays are vertical"), "nor vertical replays");
+	studio.setVertical(true);
+	studio.setRecordingSetting("picture", "both");
+	studio.setVertical(false);
+	studio.startRecording();
+	check(waitFor([&] { return rec("state") == "recording"; }, 8000) && studio.message().contains("Only the horizontal picture"), "with both, the horizontal one is recorded and it says so");
+	pause(1000);
+	check(recordingEnds("ONLY") && rec("paths").toStringList().size() == 1, "in one file");
+	std::printf(failed ? "formats: %d FAILED\n" : "formats: all passed\n", failed);
+	return failed ? 1 : 0;
+}
+
 int togetherPhase(StudioController &studio, QQuickWindow *win)
 {
 	int failed = 0;
@@ -3196,6 +3374,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.setRecordingSetting("container", "mp4");
 		studio.setRecordingSetting("videoBitrate", 4321);
 		studio.setRecordingSetting("quality", "stream");
+		studio.setRecordingSetting("picture", "both");
 		studio.setAppearance("preview", false);
 		studio.setAppearance("textScale", "100");
 		studio.setAppearance("density", "compact");
@@ -3219,6 +3398,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.addDestination();
 		studio.setStreamSetting("service", "TikTok");
 		studio.setStreamSetting("server", "rtmp://127.0.0.1:1935/stage?token=PERSIST-SENTINEL-KEY-999");
+		studio.setStreamSetting("picture", "vertical");
 		studio.setStreamSetting("key", "PERSIST-SENTINEL-KEY-999");
 		studio.setAudioVolume("desktop", -12.5);
 		studio.addFilter("audio:mic", "gain_filter", "Boost");
@@ -3257,7 +3437,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.editVertical(true);
 		check(qAbs(studio.selection()["x"].toDouble() - 77) < 0.01 && studio.selection()["y"].toDouble() != 45, "with its own position");
 		studio.editVertical(false);
-		check(studio.recordingSettings()["container"].toString() == "mp4" && studio.recordingSettings()["videoBitrate"].toInt() == 4321 && studio.recordingSettings()["quality"].toString() == "stream", "recording settings restored");
+		check(studio.recordingSettings()["container"].toString() == "mp4" && studio.recordingSettings()["videoBitrate"].toInt() == 4321 && studio.recordingSettings()["quality"].toString() == "stream" && studio.recordingSettings()["picture"] == "both", "recording settings restored");
 		check(!studio.appearance()["preview"].toBool(), "the preview stays off");
 		check(!win->property("previewOn").toBool() && win->findChild<PreviewHost *>("previewHost")->bars() != QColor("#202020"), "and the interface shows it, with the saved style, from the start");
 		check(studio.appearance()["textScale"] == "100" && studio.appearance()["density"] == "compact" && studio.appearance()["glass"] == "tinted" && studio.appearance()["style"] == "glass", "the text size, the spacing, the glass and the style stay");
@@ -3277,6 +3457,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		const QVariantMap tk = studio.streamSettings();
 		check(tk["service"].toString() == "TikTok" && tk["server"].toString() == "rtmp://127.0.0.1:1935/stage" && tk["serverHidden"].toBool() && studio.revealStreamKey(win) == "PERSIST-SENTINEL-KEY-999" && !QJsonDocument::fromVariant(tk).toJson().contains("PERSIST-SENTINEL"),
 		      "TikTok keeps the address that was typed, and its hidden part");
+		check(tk["picture"] == "vertical" && ss["picture"] == "horizontal" && other["vertical"] == false, "and each destination its picture");
 		studio.concealStreamKey(win);
 		studio.selectDestination(studio.destinations().first().toMap()["id"].toString());
 		check(ss["serverHidden"].toBool() && whole == "rtmp://127.0.0.1:1935/live?token=PERSIST-SENTINEL-KEY-777", "the token of the address is back from the vault");
@@ -3746,7 +3927,8 @@ int main(int argc, char *argv[])
 	if (selftest) {
 		int rc = 1;
 		QTimer::singleShot(0, &app, [&] {
-			rc = app.arguments().contains("--destinations") ? destinationsPhase(studio, win) : app.arguments().contains("--together") ? togetherPhase(studio, win) : selfTest(studio, win);
+			rc = app.arguments().contains("--destinations") ? destinationsPhase(studio, win) : app.arguments().contains("--together") ? togetherPhase(studio, win)
+			   : app.arguments().contains("--formats") ? formatsPhase(studio, win) : selfTest(studio, win);
 			QCoreApplication::exit(rc);
 		});
 		app.exec();

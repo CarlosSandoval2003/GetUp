@@ -41,7 +41,7 @@ needs is upload: each destination gets a full stream. Settings, Stream adds them
 - It does not say how long a key lasts, nor which size, bitrate or frame rate it takes. GetUp says so and gives no figure.
 - GetUp shows these states: needs RTMP access (no address), needs a stream key, needs a new key (TikTok refused it), could not connect (try later), and sending. Only TikTok knows if an account has access.
 - No login, scraping or unofficial API.
-- The picture is the one of the canvas, for all destinations. Horizontal and vertical together is P08.
+- Each destination gets the horizontal picture (the size of Settings, Video) or the vertical one (1080x1920), whichever it is set to. What the platforms do with each shape is theirs, and was not tried on a real account.
 
 ## Keys with unusual characters
 

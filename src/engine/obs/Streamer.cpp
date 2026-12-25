@@ -188,7 +188,7 @@ StreamProfileCheck checkStreamProfile(const StreamConfig &cfg)
 	const EncoderSettings e = encoderSettings(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, service.get());
 	r.videoKbps = int(obs_data_get_int(e.video.get(), "bitrate"));
 	r.audioKbps = int(obs_data_get_int(e.audio.get(), "bitrate"));
-	r.encoding = cfg.videoEncoderId + obs_data_get_json(e.video.get());
+	r.encoding = (cfg.canvas ? "vertical " : "") + cfg.videoEncoderId + obs_data_get_json(e.video.get());
 	return r;
 }
 
@@ -196,7 +196,19 @@ Status makeStreamEncoders(const StreamConfig &cfg, EncoderRef &video, EncoderRef
 {
 	if (const StreamProfileCheck p = checkStreamProfile(cfg); !p.error.empty())
 		return Status{Error{"encoder_incompatible", p.error, {}}};
-	return makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup stream", serviceWithoutKey(cfg).get(), video, audio, audioMixer);
+	return makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup stream", serviceWithoutKey(cfg).get(), video, audio, audioMixer, cfg.canvas);
+}
+
+OpenEncoders openStreamEncoders(const StreamConfig &cfg)
+{
+	OpenEncoders e;
+	if (!makeStreamEncoders(cfg, e.video, e.audio).ok())
+		return e;
+	e.opener.reset(obs_output_create("null_output", "getup stream opener", nullptr, nullptr));
+	obs_output_set_video_encoder(e.opener.get(), e.video.get());
+	obs_output_set_audio_encoder(e.opener.get(), e.audio.get(), 0);
+	obs_output_initialize_encoders(e.opener.get(), 0);
+	return e;
 }
 
 int videoKbpsThatFits(int uploadMbps, int streams, int audioKbpsOfAll)

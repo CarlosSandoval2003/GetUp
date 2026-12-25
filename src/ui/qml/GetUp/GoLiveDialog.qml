@@ -8,6 +8,7 @@ GDialog {
     id: root
     property var studio: null
     signal configure(string id) // open the settings of that destination, "" for all of them
+    signal encoderAsked()
 
     readonly property var plan: studio ? studio.streamPlan : ({ count: 0, unready: [], fit: "unknown", fitKbps: 0, uploadText: "", crowded: false, oneKbps: 0, encodingText: "" })
     readonly property bool partial: plan.unready.length > 0 && plan.count > 0 // with none ready there is nothing to choose: Go live says why
@@ -39,6 +40,13 @@ GDialog {
         primary: !root.partial
         text: (root.tooMuch ? "Lower the video to " + root.kbps + " kbps" : "Use " + root.kbps + " kbps for all") + " and go live" + (root.partial ? " without " + (root.plan.unready.length > 1 ? "them" : "it") : "")
         onClicked: root.go(root.kbps)
+    }
+    GDialog.Choice { // a horizontal and a vertical picture are two encodings whatever their bitrate is
+        objectName: "goLiveEncoder"
+        visible: root.plan.crowded && root.kbps === 0 && !root.partial
+        primary: true
+        text: "Choose another encoder"
+        onClicked: { root.close(); root.encoderAsked() }
     }
     GDialog.Choice {
         objectName: "goLiveAnyway"

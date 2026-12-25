@@ -108,8 +108,8 @@ if(GETUP_FFMPEG_DIR AND Python3_FOUND)
       set_tests_properties(stream_${_sc} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180 RUN_SERIAL TRUE)
     endforeach()
   endif()
-  foreach(_sc app destinations together)
+  foreach(_sc app destinations together formats)
     add_test(NAME stream_${_sc} COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/scripts/verify-stream.py" "${GETUP_FFMPEG_DIR}" "${_probe}" --scenario ${_sc} --app "${GETUP_STAGE_DIR}/bin/64bit/GetUp.exe")
   endforeach()
-  set_tests_properties(stream_app stream_destinations stream_together PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${GETUP_QT_ROOT}/bin;QT_FORCE_STDERR_LOGGING=set:1") # the key must not be in the Qt log either
+  set_tests_properties(stream_app stream_destinations stream_together stream_formats PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL TRUE ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${GETUP_QT_ROOT}/bin;QT_FORCE_STDERR_LOGGING=set:1") # the key must not be in the Qt log either
 endif()

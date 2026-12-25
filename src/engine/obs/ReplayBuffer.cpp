@@ -195,7 +195,7 @@ Status ReplayBuffer::start(const ReplayConfig &asked)
 		return err("no_program", "There is no scene on air to buffer.");
 
 	if (Status st = cfg.sameAsStream ? makeStreamEncoders(*cfg.sameAsStream, venc_, aenc_)
-					 : makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup replay", nullptr, venc_, aenc_);
+					 : makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup replay", nullptr, venc_, aenc_, 0, cfg.canvas);
 	    !st.ok())
 		return st;
 

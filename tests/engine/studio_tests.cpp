@@ -845,13 +845,15 @@ int main()
 				same.sameAsStream = quality;
 				CHECK(rec.start(same).error.code == "encoder_incompatible" && replay.start(past).error.code == "encoder_incompatible", "what a stream cannot carry is refused");
 				CHECK(count(OBS_ENCODER_VIDEO) == 0 && count(OBS_ENCODER_AUDIO) == 0, "nothing is left behind");
+				const uint32_t before = rt.load().skipped;
 				static std::atomic<bool> busy{true};
 				const auto slow = [](void *, video_data *) { if (busy) Sleep(60); };
 				obs_add_raw_video_callback(nullptr, slow, nullptr);
-				CHECK(waitUntil([&] { return rt.load().skipped > 0; }, 8000), "frames that nobody takes in time are counted");
+				CHECK(waitUntil([&] { return rt.load().skipped > before; }, 8000), "frames that nobody takes in time are counted");
 				busy = false; // libobs calls it with a lock held, and removing a receiver that is always late can wait for that lock for ever
 				obs_remove_raw_video_callback(slow, nullptr);
-				CHECK(rt.load().skipped == 0 && video_output_get_skipped_frames(obs_get_video()) > 0, "libobs forgets them with the next encoder, so they are not the start of its count: %u", rt.load().skipped);
+				const uint32_t after = rt.load().skipped;
+				CHECK(after > before && rt.load().skipped == after, "and they stay counted, although libobs forgets them with the next encoder");
 			}
 			if (GetEnvironmentVariableA("GETUP_KEEP_TEST_MEDIA", nullptr, 0) == 0)
 				fs::remove_all(dir, ec);
@@ -1436,6 +1438,66 @@ int main()
 		CHECK(s.settle() && s.itemInfo(verticalOf(iLate)).sourceWidth == 0, "it has no size yet");
 		CHECK_OK(s.updateSource(*late.value, media(bmp)));
 		CHECK(waitUntil([&] { return !s.settle(); }) && is(box(verticalOf(iLate)), 0, 0, 1080, 1920, 4), "placed as soon as it has: %s", say(box(verticalOf(iLate))).c_str());
+
+		{ // P08-05: every output chooses its picture
+			namespace fs = std::filesystem;
+			const fs::path dir = fs::temp_directory_path() / "getup_formats_test";
+			fs::remove_all(dir);
+			fs::create_directories(dir);
+			StreamConfig wide;
+			wide.server = "rtmp://127.0.0.1:1/live";
+			wide.videoBitrateKbps = 4000;
+			StreamConfig tall = wide;
+			tall.canvas = s.verticalCanvas();
+			{
+				const OpenEncoders a = openStreamEncoders(wide), b = openStreamEncoders(tall), c = openStreamEncoders(tall);
+				CHECK(a.video && a.video != b.video && b.video == c.video && a.audio && a.audio == b.audio, "each picture is encoded once, and the sound once for both");
+				CHECK(obs_encoder_get_width(a.video.get()) == 1920 && obs_encoder_get_width(b.video.get()) == 1080 && obs_encoder_get_height(b.video.get()) == 1920, "in its size");
+				CHECK(checkStreamProfile(wide).encoding != checkStreamProfile(tall).encoding, "and the estimate tells them apart");
+				tall.audioEncoderId = "ffmpeg_opus";
+				CHECK(!openStreamEncoders(tall).video, "nothing to hold when a stream cannot start");
+				tall.audioEncoderId = wide.audioEncoderId;
+			}
+			Recorder a(rt), b(rt);
+			RecorderConfig forA;
+			forA.directory = dir;
+			forA.filenameFormat = "both";
+			forA.videoBitrateKbps = 4000;
+			RecorderConfig forB = forA;
+			forB.filenameFormat = "both vertical";
+			forB.canvas = s.verticalCanvas();
+			auto both = [&](RecorderState want) { return waitUntil([&] { return a.info().state == want && b.info().state == want; }, 25000); };
+			RecorderConfig wrong = forB;
+			wrong.tracks = 0;
+			CHECK(Recorder::startBoth(a, forA, b, wrong).error.code == "config_invalid" && both(RecorderState::Idle) && fs::is_empty(dir) && a.info().path.empty(), "both files or neither");
+			CHECK_OK(Recorder::startBoth(a, forA, b, forB));
+			CHECK(both(RecorderState::Recording), "two recordings");
+			CHECK(!s.setVertical(false).ok() && s.vertical(), "the vertical format cannot be turned off meanwhile");
+			pumpFor(1200);
+			CHECK_OK(a.pause(true));
+			CHECK_OK(b.pause(true));
+			CHECK(both(RecorderState::Paused), "paused");
+			pumpFor(500);
+			CHECK_OK(a.pause(false));
+			CHECK_OK(b.pause(false));
+			pumpFor(1000);
+			CHECK_OK(a.stop());
+			CHECK(waitUntil([&] { return a.info().state == RecorderState::Idle; }, 25000) && b.info().state == RecorderState::Recording, "one ends and the other goes on");
+			pumpFor(1000);
+			CHECK_OK(b.stop());
+			CHECK(both(RecorderState::Idle) && a.info().lastError.empty() && b.info().lastError.empty(), "both end: %s%s", a.info().lastError.c_str(), b.info().lastError.c_str());
+			const auto lengthA = playableSeconds(a.info().path), lengthB = playableSeconds(b.info().path);
+			CHECK(lengthA && lengthB && *lengthA > 1.8 && *lengthB > *lengthA + 0.7, "each with its length: %.1f and %.1f s", lengthA.value_or(0), lengthB.value_or(0));
+			const auto shapeA = pictureOf(a.info().path, 160, 160), shapeB = pictureOf(b.info().path, 160, 160);
+			CHECK(shapeA && shapeB && shapeA->width == 160 && shapeA->height == 90 && shapeB->width == 90 && shapeB->height == 160, "and its shape");
+			auto quality = std::make_shared<StreamConfig>(tall);
+			forB.sameAsStream = quality;
+			CHECK_OK(b.start(forB));
+			CHECK(waitUntil([&] { return b.info().state == RecorderState::Recording; }, 8000) && openStreamEncoders(tall).video && !b.info().canPause, "only vertical, with the quality of its stream");
+			CHECK_OK(b.stop());
+			CHECK(waitUntil([&] { return b.info().state == RecorderState::Idle; }, 25000) && b.info().path.filename() == "both vertical (1).mkv", "ends in a file of its own");
+			fs::remove_all(dir);
+		}
 
 		// libobs restores this canvas with the old frame rate.
 		CHECK(rt.resetVideo(1280, 720, 30, 1).code.empty(), "another size and frame rate");

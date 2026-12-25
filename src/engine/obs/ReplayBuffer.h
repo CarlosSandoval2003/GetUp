@@ -23,7 +23,8 @@ struct ReplayConfig {
 	std::string audioEncoderId = "ffmpeg_aac";
 	int videoBitrateKbps = 6000;
 	int audioBitrateKbps = 160;
-	std::shared_ptr<const StreamConfig> sameAsStream;         // use the encoders of this stream instead of those four
+	std::shared_ptr<const StreamConfig> sameAsStream;         // use the encoders of this stream instead of those four, and its canvas
+	obs_canvas_t *canvas = nullptr;                           // the picture to keep, borrowed from Studio::verticalCanvas(). Null: the horizontal one
 };
 
 // Memory limit of a buffer with these settings, in MB: its encoded size plus headroom. start() refuses a buffer that would

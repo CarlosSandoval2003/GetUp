@@ -38,6 +38,7 @@ struct StreamConfig {
 	int reconnectRetries = 20;   // 0 = give up at the first drop
 	int reconnectSec = 2;        // first wait; libobs grows it up to its own cap
 	bool bandwidthTest = false;  // Twitch only: it takes the stream and shows it to nobody
+	obs_canvas_t *canvas = nullptr; // the picture to send, borrowed from Studio::verticalCanvas(). Null: the horizontal one
 };
 
 // The address and the key as the server gets them.
@@ -61,6 +62,13 @@ int videoKbpsThatFits(int uploadMbps, int streams, int audioKbpsOfAll);
 // The encoders of a stream with this configuration: those of the streams, recordings and replays that already use the same settings, or
 // new ones that the next to ask will get. It does not matter who starts first, and they last as long as anybody uses them.
 Status makeStreamEncoders(const StreamConfig &cfg, EncoderRef &video, EncoderRef &audio, size_t audioMixer = 0);
+// Those encoders, open but idle. Whoever starts several streams at once holds these of all of them first: opening one can freeze the ones
+// that already run for a second (QuickSync). Empty when they cannot be opened: start() then says why.
+struct OpenEncoders {
+	EncoderRef video, audio;
+	OutputRef opener; // libobs opens encoders through an output. It never starts.
+};
+OpenEncoders openStreamEncoders(const StreamConfig &cfg);
 // What start() would refuse before it connects: address, key, service, codecs, numbers. Starts nothing.
 Status checkStreamConfig(const StreamConfig &cfg);
 

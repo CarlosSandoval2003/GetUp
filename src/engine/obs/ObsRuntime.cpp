@@ -272,9 +272,17 @@ ObsRuntime::~ObsRuntime()
 	base_set_log_handler(g_prevHandler, g_prevParam);
 }
 
-ObsRuntime::Load ObsRuntime::load() const
+ObsRuntime::Load ObsRuntime::load()
 {
-	return {obs_get_average_frame_time_ns() / 1e6, obs_get_frame_interval_ns() / 1e6, obs_get_total_frames(), obs_get_lagged_frames(), obs_video_active() ? video_output_get_skipped_frames(obs_get_video()) : 0, obs_get_active_fps()};
+	obs_enum_canvases([](void *p, obs_canvas_t *c) {
+		auto &self = *static_cast<ObsRuntime *>(p);
+		uint32_t &before = self.skippedOf_[obs_canvas_get_flags(c) & MAIN ? 0 : 1];
+		const uint32_t now = obs_canvas_video_active(c) ? video_output_get_skipped_frames(obs_canvas_get_video(c)) : 0;
+		self.skipped_ += now < before ? now : now - before;
+		before = now;
+		return true;
+	}, this);
+	return {obs_get_average_frame_time_ns() / 1e6, obs_get_frame_interval_ns() / 1e6, obs_get_total_frames(), obs_get_lagged_frames(), skipped_, obs_get_active_fps()};
 }
 
 std::string ObsRuntime::capabilitiesJson() const

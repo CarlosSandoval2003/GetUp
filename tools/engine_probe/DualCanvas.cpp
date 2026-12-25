@@ -190,7 +190,7 @@ int runDualCanvasProbe(ObsRuntime &engine, const DualOptions &o)
 			const auto now = engine.load();
 			PROCESS_MEMORY_COUNTERS_EX mem{};
 			GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&mem), sizeof mem);
-			std::printf("COST %s: %.2f cores, %.2f ms per frame, %u frames, %u late, %u skipped, %u skipped in vertical, %zu MB\n", name, (cpuSeconds() - cpu) / o.costSeconds,
+			std::printf("COST %s: %.2f cores, %.2f ms per frame, %u frames, %u late, %u skipped, %u of them in vertical, %zu MB\n", name, (cpuSeconds() - cpu) / o.costSeconds,
 				    now.frameMs, now.frames - load.frames, now.late - load.late, now.skipped - load.skipped,
 				    tall.canvas ? video_output_get_skipped_frames(tallVideo()) - tallSkipped : 0, mem.PrivateUsage >> 20);
 		};

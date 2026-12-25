@@ -75,15 +75,15 @@ public:
 	// Machine-readable, non-secret capability report (PLAN 1.4 / P01-02).
 	std::string capabilitiesJson() const;
 
-	// How the computer keeps up. Counters since the video was last reset.
+	// How the computer keeps up. The counters only tell something compared with those of a moment before.
 	struct Load {
 		double frameMs = 0, budgetMs = 0; // drawing one frame, and the time there is for it
 		uint32_t frames = 0;
 		uint32_t late = 0;    // not drawn in time: the graphics card
-		uint32_t skipped = 0; // the encoders were not ready for it. The picture before is sent again. Counts from the first encoder that starts: 0 without any
+		uint32_t skipped = 0; // the encoders were not ready for it, in the horizontal and the vertical picture. The one before is sent again
 		double fps = 0;       // drawn in the last second
 	};
-	Load load() const;
+	Load load();
 
 	// The log of libobs with its times, redacted: the first lines, the latest ones, and how many were left out between them.
 	// With seen, only what came after that many lines; seen is updated.
@@ -102,6 +102,7 @@ private:
 	std::vector<std::string> log_;   // how it started
 	std::deque<std::string> recent_; // once log_ is full
 	size_t logged_ = 0;
+	uint32_t skipped_ = 0, skippedOf_[2] = {}; // libobs starts from 0 again, for each picture, with the first encoder that uses it
 	bool started_ = false;
 
 	friend struct LogSink; // libobs log callback (ObsRuntime.cpp)

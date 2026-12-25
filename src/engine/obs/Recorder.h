@@ -40,17 +40,18 @@ struct RecorderConfig {
 	std::string audioEncoderId = "ffmpeg_aac";
 	int videoBitrateKbps = 6000;                        // CBR
 	int audioBitrateKbps = 160;
-	std::shared_ptr<const StreamConfig> sameAsStream;   // use the encoders of this stream instead of those four; no pause then
+	std::shared_ptr<const StreamConfig> sameAsStream;   // use the encoders of this stream instead of those four, and its canvas; no pause then
+	obs_canvas_t *canvas = nullptr;                     // the picture to record, borrowed from Studio::verticalCanvas(). Null: the horizontal one
 	uint64_t lowSpaceBytes = 2ull * 1024 * 1024 * 1024; // RecorderInfo::lowSpace below this much free space
 	int stallStopMs = 5000; // a stop still running after this long may be forced by calling stop() again
 };
 
 // Validates both encoder ids and creates a CBR video encoder (2 s keyframes) plus an audio encoder bound to the engine's
-// video/audio. `service` (streams only) adjusts the settings first, as OBS does. Streams whose settings end up equal get the same encoder,
-// so the picture is encoded once for all of them; each caller holds a reference and never changes the encoder. Without a service it is a
+// audio and to the picture of `canvas` (null: the horizontal one). `service` (streams only) adjusts the settings first, as OBS does. Streams whose settings end up equal get the same encoder,
+// so each picture is encoded once for all of them, and the sound once for both pictures; each caller holds a reference and never changes the encoder. Without a service it is a
 // new one, which its owner may pause.
 Status makeEncoders(const std::string &videoId, const std::string &audioId, int videoKbps, int audioKbps, const char *name,
-		    obs_service_t *service, EncoderRef &video, EncoderRef &audio, size_t audioMixer = 0);
+		    obs_service_t *service, EncoderRef &video, EncoderRef &audio, size_t audioMixer = 0, obs_canvas_t *canvas = nullptr);
 // The settings makeEncoders gives them. Equal ones, for the same encoder id, mean a shared encoder.
 struct EncoderSettings {
 	DataRef video, audio;
@@ -84,6 +85,8 @@ public:
 	Recorder &operator=(const Recorder &) = delete;
 
 	Status start(const RecorderConfig &cfg);
+	// Both files or neither. The encoders of the two are open before the first one writes: opening one can freeze the ones that run for a second.
+	static Status startBoth(Recorder &a, const RecorderConfig &forA, Recorder &b, const RecorderConfig &forB);
 	Status stop(); // asks the output to finish; Idle is reported by info() once the file is closed
 	Status pause(bool on); // while Recording (or Paused, to resume); refused if the output cannot pause
 	RecorderInfo info();
@@ -97,6 +100,9 @@ private:
 	};
 	static void onStart(void *shared, calldata_t *); // libobs signal threads: atomics only
 	static void onStop(void *shared, calldata_t *);
+	Status open(const RecorderConfig &cfg); // everything up to the encoders; begin() or reap() must follow
+	Status begin();
+	Status startFailed();
 	void reap(); // owner thread: release output + encoders after a finished session
 	Status err(const char *code, std::string msg) const;
 

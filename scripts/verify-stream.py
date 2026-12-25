@@ -1,7 +1,7 @@
 """E3 streaming evidence: run `getup_engine_probe --stream` against a loopback RTMP receiver and check what arrived.
 
 The receiver is ffmpeg itself in RTMP listen mode, or MediaMTX in the server and faults scenarios, bound to 127.0.0.1 only (nothing is downloaded, nothing leaves the machine but one DNS query for a reserved name in faults).
-usage: python -I scripts/verify-stream.py <ffmpeg-bin-dir> <getup_engine_probe.exe> --scenario basic|reconnect|delay|multi|app|destinations|server|faults [--app GetUp.exe] [--soak minutes] [--mediamtx mediamtx.exe] [--json out.json]   (needs numpy)
+usage: python -I scripts/verify-stream.py <ffmpeg-bin-dir> <getup_engine_probe.exe> --scenario basic|reconnect|delay|multi|app|destinations|together|formats|server|faults [--app GetUp.exe] [--soak minutes] [--mediamtx mediamtx.exe] [--json out.json]   (needs numpy)
 
 basic:     8 s stream; the received file must be H.264 + AAC, decode without errors, 60 fps, ~2 s keyframes, a 440 Hz tone,
            the key must not appear in the probe's output or report.
@@ -13,6 +13,8 @@ multi:     P05-02, several receivers at once. Streams with the same quality must
 destinations: P05-03, the real GetUp window with three destinations and a recording at once. The first one loses its server, gives up and starts
            again; they stop in both orders and right after starting. The third one must arrive whole, without a gap, through all of it.
            --soak N: instead of that, the three and the recording run for N minutes, with --encoder ID and --third-kbps N (a bitrate of its own).
+formats:   P08-05, the real GetUp window with the horizontal picture for one server and the vertical one for another, while one, the other or both are
+           recorded. The first server goes away and comes back; the second one must get all of its stream. --encoder ID as above.
 together:  P05-05, the real GetUp window with two streams, a recording and the replay buffer at once, starting and ending in several orders. With
            the quality of the stream all of them must carry the same packets; with its own, the recording can be paused without the streams.
            With --benchmark recording, or --benchmark preview --encoder ID: the processor time and skipped frames of each combination instead.
@@ -379,6 +381,55 @@ def run_together(app):
     keep_shots()
 
 
+def run_formats(app):
+    a, b = Station("A"), Station("B")
+    make_picture()
+    pr = subprocess.Popen([str(app), "--selftest", "--formats", f"{a.url},{b.url}", "--stream-key", KEY, "--record-to", str(work), "--picture", str(work / "picture.mp4"), "--screenshot", str(work / "app.png")] + (args[args.index("--encoder"):][:2] if "--encoder" in args else []),
+                          cwd=app.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace")
+    text = follow(pr, a)
+    check("the window passed", pr.returncode == 0, "; ".join(re.findall(r"^FAIL.*", text, re.M)) or f"exit {pr.returncode}")
+    check("the key is not in its output", KEY not in text)
+    for s in (a, b):
+        for p in s.procs:
+            finish(p, 15)
+    made = {tag: [Path(f.strip()) for f in re.findall(rf"^{tag} (.*)", text, re.M)] for tag in ("BOTH", "HORIZONTAL", "VERTICAL", "REPLAY", "OWN", "ONLY")}
+    wide, tall = made["BOTH"]
+    size = lambda f: tuple(json.loads(run(ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", str(f)))["streams"][0].values())
+    H, V = (1920, 1080), (1080, 1920)
+    for tag, f, want, least in (("Twitch after its cut", a.files[1], H, 2), ("TikTok", b.files[0], V, 6), ("the horizontal recording", wide, H, 5), ("the vertical recording", tall, V, 5), ("TikTok on its own", b.files[1], V, 2),
+                                ("horizontal recorded while vertical goes out", made["HORIZONTAL"][0], H, 2), ("Twitch on its own", a.files[-1], H, 2), ("vertical recorded while horizontal goes out", made["VERTICAL"][0], V, 2),
+                                ("the vertical replay", made["REPLAY"][0], V, 2)):
+        check(f"{tag} is {want[0]}x{want[1]}", size(f) == want, size(f))
+        intact(tag, f, least)
+    check("without the format, both is the horizontal one", size(made["ONLY"][0]) == H, size(made["ONLY"][0]))
+    check("Twitch before its cut is 1920x1080", size(a.files[0]) == H and gap(a.files[0], "v:0")[1] > 2, size(a.files[0]))
+    for tag, sent, kept in (("horizontal", a.files[1], wide), ("vertical", b.files[0], tall)):
+        p, q = packets(sent), packets(kept)
+        check(f"the {tag} picture is encoded once for the stream and the recording", len(p & q) > 60, f"{len(p & q)} of {len(p)} packets are the same")
+    p, q = packets(made["VERTICAL"][0]), packets(a.files[-1])
+    check("nothing is shared between the two pictures", len(p) > 100 and not p & q, f"{len(p & q)} of {len(p)}")
+    own = [float(json.loads(run(ffprobe, "-v", "error", "-show_format", "-of", "json", str(f)))["format"]["duration"]) for f in made["OWN"]]
+    check("without a stream the two recordings start, pause and stop together", len(own) == 2 and min(own) > 2.5 and abs(own[0] - own[1]) < 0.1, own)
+    for f, name in ((a.files[1], "app-received-horizontal.png"), (b.files[0], "app-received-vertical.png")):
+        run(ffmpeg, "-v", "error", "-ss", "1.5", "-i", str(f), "-frames:v", "1", str(work / name))
+    keep_shots()
+
+
+def follow(pr, broken):
+    """Prints what the window says, and breaks and restores the server when it asks."""
+    text = ""
+    for line in pr.stdout:
+        text += line
+        print(line, end="", flush=True)
+        if line.startswith("DO cut"):
+            broken.cut()
+        elif line.startswith("DO restore"):
+            broken.refuse = False
+    if pr.wait() == 77:
+        sys.exit(77)
+    return text
+
+
 def make_picture():
     run(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=60:d=10", "-f", "lavfi", "-i", "sine=f=440:d=10", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(work / "picture.mp4"))
 
@@ -395,16 +446,7 @@ def run_destinations(app, soak):
     for option in ("--encoder", "--third-kbps"):
         cmd += [option, args[args.index(option) + 1]] if option in args else []
     pr = subprocess.Popen(cmd + (["--soak", str(soak)] if soak else []), cwd=app.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace")
-    text = ""
-    for line in pr.stdout:
-        text += line
-        print(line, end="", flush=True)
-        if line.startswith("DO cut"):
-            a.cut()
-        elif line.startswith("DO restore"):
-            a.refuse = False
-    if pr.wait() == 77:
-        sys.exit(77)
+    text = follow(pr, a)
     check("the window passed", pr.returncode == 0, "; ".join(re.findall(r"^FAIL.*", text, re.M)) or f"exit {pr.returncode}")
     check("the key is not in its output", KEY not in text)
     for s in (a, b, c):
@@ -609,6 +651,8 @@ try:
         run_destinations(Path(args[args.index("--app") + 1]), int(args[args.index("--soak") + 1]) if "--soak" in args else 0)
     elif scenario == "together":
         run_together(Path(args[args.index("--app") + 1]))
+    elif scenario == "formats":
+        run_formats(Path(args[args.index("--app") + 1]))
     elif scenario == "server":
         run_server(str(Path(args[args.index("--mediamtx") + 1])))
     elif scenario == "faults":

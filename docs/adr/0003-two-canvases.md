@@ -1,7 +1,7 @@
 # ADR-0003: Horizontal and vertical at the same time
 
-Status: accepted for the engine, after the test of P08-01 and P08-02 (asked for by the owner)
-Date: 2026-12-24
+Status: accepted, after the test of P08-01 and P08-02 (asked for by the owner); in the app since P08-05
+Date: 2026-12-24, consequences updated 2026-12-25
 
 ## Context
 The owner wants to stream the same content, the same capture, camera and microphone, to Twitch in horizontal and to TikTok in vertical, to see both, and to choose whether to record one, the other or both, whichever is streamed. Not always: only when they turn it on. Until now there is one canvas and every destination gets its shape.
@@ -19,6 +19,7 @@ The owner wants to stream the same content, the same capture, camera and microph
 
 ## Consequences
 - In vertical there is a new transition for each cut, and a stinger becomes a fade. The sound of the fade is the one of the main canvas; how a source that is in both sounds during it is not verified.
-- libobs counts skipped frames for each canvas: the status line has to add them up.
-- With QuickSync, opening the second encoder froze the first picture for 1.2 s, so both have to be opened before anything is sent. NVENC and x264 did not do it.
+- libobs counts skipped frames for each canvas and forgets them with the next encoder: `ObsRuntime::load()` adds them up.
+- With QuickSync, opening the second encoder froze the first picture for 1.2 s, so everything that starts together opens its encoders before anything is sent (89 skipped frames without it, 0 with it). An output that starts later still stops the ones that run for that long. NVENC and x264 did not do it.
+- Two recordings that share the encoders of two streams on the air start at the keyframes of each, up to 2 s apart. The encoder groups of libobs would keep the keyframes together, but an encoder of a group waits for all the others to start, so one stream could hold the other back.
 - Without a graphics encoder it takes about twice the processor and 0.95 GB more memory (x264).

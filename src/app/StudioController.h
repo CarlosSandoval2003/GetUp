@@ -26,6 +26,7 @@
 #include <QStringList>
 #include <QVariantMap>
 #include <QJsonObject>
+#include <functional>
 #include <memory>
 
 class PreviewHost;
@@ -62,8 +63,8 @@ class StudioController : public QObject {
 	Q_PROPERTY(bool previewActive READ previewActive NOTIFY stateChanged)
 	// Recording of what is on air. Own notify signal: it ticks twice a second while recording and must not
 	// rebuild the scene and source lists. recording = {state: idle|starting|recording|paused|stopping, seconds, bytes,
-	// frames, dropped, freeBytes, lowSpace, stalled, path, error}; recordingSettings = {directory, filenameFormat, container, videoEncoder,
-	// audioEncoder, videoBitrate, audioBitrate}.
+	// frames, dropped, freeBytes, lowSpace, stalled, path, paths, error}: of the two files together when both formats are recorded, with the horizontal
+	// one first. recordingSettings = {picture: horizontal|vertical|both, directory, filenameFormat, container, videoEncoder, audioEncoder, videoBitrate, audioBitrate}.
 	Q_PROPERTY(QVariantMap recording READ recording NOTIFY recordingChanged)
 	Q_PROPERTY(QVariantMap recordingSettings READ recordingSettings NOTIFY recordingChanged)
 	// Replay buffer: keeps the last recordingSettings.replaySeconds of what is on air in memory; saveReplay() writes them to a
@@ -91,7 +92,7 @@ class StudioController : public QObject {
 	Q_PROPERTY(QVariantList destinations READ destinations NOTIFY streamChanged)
 	// What Go live would put on the air, or what is on it. streamPlan = {count, kbps, fit: unknown|yes|tight|no, share (of the upload the user gave),
 	// uploadText, encodings, crowded (more than the processor may do in time), encodingText, unready: [{id, name, problem}] (ticked, but cannot start), oneKbps (with it all share one encoding) and
-	// fitKbps (with it they fit in the upload): 0 when there is nothing to offer; while streaming: loadText, skipped (since the start), overloaded}.
+	// fitKbps (with it they fit in the upload): 0 when there is nothing to offer; formatsText (who gets the horizontal and who the vertical picture); while streaming: loadText, skipped (since the start), overloaded}.
 	Q_PROPERTY(QVariantMap streamPlan READ streamPlan NOTIFY streamChanged)
 	Q_PROPERTY(QVariantMap streaming READ streaming NOTIFY streamChanged)
 	Q_PROPERTY(QVariantMap streamSettings READ streamSettings NOTIFY streamSettingsChanged)
@@ -301,8 +302,8 @@ public:
 	Q_INVOKABLE void convertClip(const QString &path); // to MP4; only for a listed replay
 	Q_INVOKABLE void removeClip(const QString &path); // from the list; never touches the file
 	Q_INVOKABLE void openRecordingFolder();
-	// key: directory | filenameFormat | container | videoEncoder | audioEncoder | videoBitrate | audioBitrate | tracks | replaySeconds.
-	// Refused while recording or buffering (the running output keeps its own settings).
+	// key: picture | directory | filenameFormat | container | videoEncoder | audioEncoder | videoBitrate | audioBitrate | tracks | replaySeconds.
+	// Refused while recording or buffering (the running output keeps its own settings). A vertical picture turns the vertical format on.
 	Q_INVOKABLE void setRecordingSetting(const QString &key, const QVariant &value);
 	// Every enabled destination, or none if one cannot start; withoutUnready: those that can. Deliberate: only ever called from the Go live button and its question.
 	Q_INVOKABLE void startStreaming(bool withoutUnready = false);
@@ -315,7 +316,7 @@ public:
 	Q_INVOKABLE void selectDestination(const QString &id);
 	Q_INVOKABLE void enableDestination(const QString &id, bool on);
 	Q_INVOKABLE void setVideoSetting(const QString &key, const QVariant &value); // width | height | fps | size ("WxH")
-	// Of the selected destination: name | service | server | key | ownBitrate (0: the one of all), refused while it streams. Of all: videoEncoder |
+	// Of the selected destination: name | service | server | key | picture (horizontal | vertical, which turns that format on) | ownBitrate (0: the one of all), refused while it streams. Of all: videoEncoder |
 	// audioEncoder | videoBitrate | audioBitrate | delay | retries, refused while any does. uploadMbps (0: not known), at any time.
 	Q_INVOKABLE void setStreamSetting(const QString &key, const QVariant &value);
 	// The saved key, only when the user asks to see it. Until concealStreamKey, screen captures leave that window out.
@@ -419,7 +420,9 @@ private:
 	std::unique_ptr<getup::obs::ObsRuntime> runtime_;
 	std::unique_ptr<getup::obs::Studio> studio_;
 	std::unique_ptr<getup::obs::AudioMixer> mixer_;  // after the studio, before the runtime
-	std::unique_ptr<getup::obs::Recorder> recorder_; // finalizes an active file before the studio and runtime go
+	std::unique_ptr<getup::obs::Recorder> recorder_[2]; // [0] horizontal, [1] vertical. They finalize an active file before the studio and runtime go
+	bool recUsed_[2] = {true, false}, recActive_[2] = {}; // by the last recording; at the last poll
+	getup::obs::Status eachRecording(const std::function<getup::obs::Status(getup::obs::Recorder &)> &act);
 	std::unique_ptr<getup::obs::ReplayBuffer> replayBuffer_; // same rule as recorder_
 	std::unique_ptr<getup::obs::VirtualCam> virtualCam_; // same rule as recorder_
 	std::unique_ptr<getup::obs::RemuxQueue> remux_; // cancels a running copy before the runtime goes
@@ -429,19 +432,22 @@ private:
 		int ownKbps = 0; // video bitrate of its own; 0: the one of all
 		bool enabled = true;
 		bool test = false; // only with Twitch
+		bool vertical = false; // the picture it gets
 		QString problem;
 		getup::obs::StreamProfileCheck profile;
 		QVariantMap status;
 		std::unique_ptr<getup::obs::Streamer> streamer;
 	};
-	const Destination *recordedStream() const;
-	std::shared_ptr<const getup::obs::StreamConfig> recordingStream() const; // null: a quality of its own
+	const Destination *recordedStream(bool vertical) const;
+	std::shared_ptr<const getup::obs::StreamConfig> recordingStream(bool vertical) const; // null: a quality of its own
+	QString problemOf(const Destination &d) const; // why it cannot start, "" when it can
+	bool plannedVertical_ = false; // whether the format was on when that was last looked at
 	std::vector<Destination> destinations_; // never empty once started. Streams stop before the recorder, studio and runtime go
 	size_t selectedDestination_ = 0;
 	QStringList starting_; // asked to start and not yet told about
 	QVariantList destinationList_;
 	QVariantMap streamPlan_{{"count", 0}, {"kbps", 0}, {"share", 0.0}, {"fit", "unknown"}, {"uploadText", ""}, {"encodings", 0}, {"crowded", false}, {"encodingText", ""}, {"unready", QVariantList{}},
-				{"oneKbps", 0}, {"fitKbps", 0}, {"recordName", ""}, {"recordKbps", 0}, {"recordAudioKbps", 0}, {"loadText", ""}, {"skipped", 0}, {"overloaded", false},
+				{"oneKbps", 0}, {"fitKbps", 0}, {"recordText", ""}, {"recordAudioKbps", 0}, {"formatsText", ""}, {"loadText", ""}, {"skipped", 0}, {"overloaded", false},
 				{"adviceText", ""}, {"adviceLow", false}, {"moreKbps", 0}, {"twitchText", ""}, {"twitchWorse", false}};
 	getup::obs::ObsRuntime::Load loadBefore_; // when the first stream of now started
 	getup::obs::ObsRuntime::Load statsBefore_; // when the first output of now started

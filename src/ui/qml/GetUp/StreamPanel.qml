@@ -92,8 +92,8 @@ SettingsPage {
                             color: row.d.outcome === "failed" ? Theme.danger : row.on ? (row.d.state === "live" ? Theme.textPrimary : Theme.warning) : row.d.problem !== "" ? Theme.warning : Theme.textSecondary
                             font.pixelSize: Theme.fontCaption
                             font.features: { "tnum": 1 }
-                            text: row.d.state === "live" ? row.d.text + "  " + Math.round(row.d.kbps) + " kbps  dropped " + row.d.dropped
-                                : row.on || row.d.outcome === "failed" ? row.d.text : row.d.problem !== "" ? "Not ready. " + row.d.problem : row.d.text || "Ready"
+                            text: (row.d.vertical ? "Vertical. " : "") + (row.d.state === "live" ? row.d.text + "  " + Math.round(row.d.kbps) + " kbps  dropped " + row.d.dropped
+                                : row.on || row.d.outcome === "failed" ? row.d.text : row.d.problem !== "" ? "Not ready. " + row.d.problem : row.d.text || "Ready")
                             Accessible.ignored: true
                         }
                     }
@@ -156,6 +156,19 @@ SettingsPage {
                 model: first.concat((root.studio ? root.studio.streamServices : []).filter(n => !first.some(f => f.value === n)).map(n => ({ label: n, value: n })))
                 spokenName: "Service"
                 onPicked: (v) => root.set("service", v)
+            }
+        }
+        SettingsPage.Entry {
+            label: "Picture"
+            also: "format orientation aspect ratio TikTok phone"
+            GCombo {
+                objectName: "destinationPicture"
+                Layout.fillWidth: true
+                current: root.s.picture !== undefined ? root.s.picture : "horizontal"
+                readonly property var size: root.studio ? root.studio.videoSettings : ({ width: 1920, height: 1080 })
+                model: [{ label: "Horizontal, " + size.width + "x" + size.height, value: "horizontal" }, { label: "Vertical, 1080x1920", value: "vertical" }]
+                spokenName: "Picture that this destination gets"
+                onPicked: (v) => root.set("picture", v)
             }
         }
         SettingsPage.Field {

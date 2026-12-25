@@ -19,7 +19,7 @@ using namespace getup::obs;
 using getup::storage::LoadResult;
 
 namespace {
-const char *const kRecordingKeys[] = {"quality", "directory", "filenameFormat", "container", "videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "tracks", "replaySeconds"};
+const char *const kRecordingKeys[] = {"picture", "quality", "directory", "filenameFormat", "container", "videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "tracks", "replaySeconds"};
 const char *const kStreamNumberKeys[] = {"videoEncoder", "audioEncoder", "videoBitrate", "audioBitrate", "delay", "retries", "uploadMbps"};
 
 const char *const kFirstDestination = "main"; // of a new profile, and of one saved when there was only one: its secrets are under the profile alone
@@ -57,7 +57,8 @@ void StudioController::setSaving(const QString &state, const QString &error)
 
 void StudioController::resetProfileDefaults()
 {
-	recSettings_ = {{"quality", "own"},
+	recSettings_ = {{"picture", "horizontal"},
+			{"quality", "own"},
 			{"directory", QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) + "/GetUp")},
 			{"filenameFormat", "%CCYY-%MM-%DD %hh-%mm-%ss"},
 			{"container", "mkv"},
@@ -88,7 +89,7 @@ QJsonObject StudioController::profileDoc() const
 		stream[k] = QJsonValue::fromVariant(streamSettings_.value(k));
 	QJsonArray destinations;
 	for (const Destination &d : destinations_)
-		destinations.append(QJsonObject{{"id", d.id}, {"name", d.name}, {"enabled", d.enabled}, {"ownBitrate", d.ownKbps}, {"service", d.service}, {"test", d.test},
+		destinations.append(QJsonObject{{"id", d.id}, {"name", d.name}, {"enabled", d.enabled}, {"ownBitrate", d.ownKbps}, {"service", d.service}, {"test", d.test}, {"vertical", d.vertical},
 						{"server", getup::typedServer(d.service.toStdString()) ? d.server.section('?', 0, 0) : d.server},
 						{"customServer", (d.service.isEmpty() ? d.server : d.customServer).section('?', 0, 0)}});
 	stream["destinations"] = destinations;
@@ -142,6 +143,7 @@ void StudioController::applyProfile(const QString &id, QStringList &notes)
 			selectedDestination_ = destinations_.size() - 1; // applyStreamSetting works on the selected one
 			d.name = o.value("name").toString().simplified().left(40);
 			d.enabled = o.value("enabled").toBool(true);
+			d.vertical = o.value("vertical").toBool();
 			if (!applyStreamSetting("ownBitrate", o.value("ownBitrate").toVariant().toInt()).ok())
 				bad << "ownBitrate";
 			d.customServer = o.value("customServer").toString();
@@ -424,7 +426,11 @@ void StudioController::shutdown()
 	for (Destination &d : destinations_) // all at once: each one waits for its end when it is destroyed
 		if (d.streamer->active())
 			(void)d.streamer->stop();
-	recorder_.reset(); // finishes a running recording
+	for (auto &r : recorder_) // the same
+		if (r && r->active())
+			(void)r->stop();
+	for (auto &r : recorder_)
+		r.reset(); // finishes a running recording
 	if (replayBuffer_) { // a replay asked for just before closing still gets written and listed
 		replayBuffer_->close();
 		pollReplay();

@@ -11,8 +11,8 @@ ColumnLayout {
     readonly property var tabs: [{ key: "streaming", label: "Streaming" }, { key: "recording", label: "Recording" }, { key: "audio", label: "Audio" }, { key: "replay", label: "Replay buffer" }]
     readonly property var stream: studio ? studio.streamSettings : ({})
     readonly property var s: studio ? studio.recordingSettings : ({})
-    readonly property var rec: studio ? studio.recording : ({ state: "idle" })
-    readonly property var plan: studio ? studio.streamPlan : ({ recordName: "", recordKbps: 0, recordAudioKbps: 0 })
+    readonly property var rec: studio ? studio.recording : ({ state: "idle", paths: [] })
+    readonly property var plan: studio ? studio.streamPlan : ({ recordText: "", recordAudioKbps: 0 })
     readonly property bool asStream: s.quality === "stream"
     function set(key, v) { studio.setRecordingSetting(key, v) }
     function encoderChoices(list) { return (list || []).map(e => ({ label: e.label, value: e.id })) }
@@ -88,6 +88,27 @@ ColumnLayout {
                 }
             }
             SettingsPage.Entry {
+                label: "Picture"
+                also: "format orientation aspect ratio phone"
+                GCombo {
+                    objectName: "recordingPicture"
+                    Layout.fillWidth: true
+                    current: root.s.picture !== undefined ? root.s.picture : "horizontal"
+                    model: [{ label: "Horizontal", value: "horizontal" }, { label: "Vertical", value: "vertical" }, { label: "Both, in two files", value: "both" }]
+                    spokenName: "Picture of the recording"
+                    onPicked: (v) => root.set("picture", v)
+                }
+            }
+            SettingsPage.Note {
+                objectName: "recordingPictureNote"
+                readonly property bool missing: root.s.picture !== "horizontal" && root.studio !== null && !root.studio.vertical.on
+                visible: root.s.picture !== "horizontal"
+                color: missing ? Theme.warning : Theme.textTertiary
+                text: missing ? "The vertical format is off, so " + (root.s.picture === "both" ? "only the horizontal picture is recorded." : "nothing can be recorded.") + " Turn it on under the preview."
+                    : root.s.picture === "both" ? (root.asStream ? "They stop together. If you are streaming, each one starts at the next keyframe of its stream, so one can start up to 2 s after the other." : "They start and stop together.") + " The vertical file has \"vertical\" at the end of its name. Replays are horizontal."
+                                                : "What you stream can be another one. The file has \"vertical\" at the end of its name. Replays are vertical too."
+            }
+            SettingsPage.Entry {
                 label: "Recording format"
                 GCombo {
                     Layout.fillWidth: true
@@ -115,7 +136,7 @@ ColumnLayout {
             }
             SettingsPage.Note {
                 objectName: "recordingQualityNote"
-                text: root.asStream ? "Takes the picture and sound of " + root.plan.recordName + ", " + root.plan.recordKbps + " and " + root.plan.recordAudioKbps + " kbps. Your computer encodes them once for the stream, the recording and the replays, also when the stream starts later. A recording cannot be paused then, because the stream would freeze."
+                text: root.asStream ? root.plan.recordText + " Your computer encodes each picture once for the streams, the recording and the replays that use it, also when the stream starts later. A recording cannot be paused then, because the stream would freeze."
                                     : "Can be better than the stream and can be paused. Your computer encodes the picture once more for the recording, and again for the replay buffer."
             }
             SettingsPage.Entry {
@@ -175,7 +196,7 @@ ColumnLayout {
             visible: !!root.rec.path
             Layout.leftMargin: 0
             color: Theme.textSecondary
-            text: (root.rec.state !== "idle" ? "Writing: " : "Last file: ") + root.rec.path
+            text: (root.rec.state !== "idle" ? "Writing: " : root.rec.paths.length > 1 ? "Last files: " : "Last file: ") + root.rec.paths.join("\n")
         }
         SettingsPage.Note {
             visible: root.rec.state === "idle" && !!root.rec.error
@@ -226,7 +247,7 @@ ColumnLayout {
                 value: root.s.replaySeconds
                 onCommitted: (v) => root.set("replaySeconds", v)
             }
-            SettingsPage.Note { text: "While it runs, the replay buffer takes up to " + root.s.replayMemoryMb + " MB of memory and " + (root.asStream ? "uses the encoding of the stream. " : "encodes the video once more, apart from the recording and the stream. ") + "A replay starts at a keyframe, so it can be about 2 s shorter than this. Replays use the folder, format and encoders of the recording." }
+            SettingsPage.Note { text: "While it runs, the replay buffer takes up to " + root.s.replayMemoryMb + " MB of memory and " + (root.asStream ? "uses the encoding of the stream. " : "encodes the video once more, apart from the recording and the stream. ") + "A replay starts at a keyframe, so it can be about 2 s shorter than this. Replays use the folder, picture, format and encoders of the recording" + (root.s.picture === "both" ? ", and are horizontal when it has both." : ".") }
         }
     }
     FolderDialog {

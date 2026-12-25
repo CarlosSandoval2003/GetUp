@@ -36,19 +36,21 @@ std::string describeStop(int code)
 	}
 }
 
-// The encoder that another stream already uses with exactly this name, type and settings, or null. libobs is the pool: it lists the
+// The encoder that another stream already uses with exactly this name, type and settings, for this picture (null: sound), or null. libobs is the pool: it lists the
 // encoders, counts their references and destroys each one with its last user.
-EncoderRef findEncoder(const std::string &name, const std::string &id, obs_data_t *settings)
+EncoderRef findEncoder(const std::string &name, const std::string &id, obs_data_t *settings, const video_t *picture)
 {
 	struct Search {
 		const std::string &name, &id;
 		std::string settings;
+		const video_t *picture;
 		obs_encoder_t *found = nullptr;
-	} search{name, id, obs_data_get_json(settings)};
+	} search{name, id, obs_data_get_json(settings), picture};
 	obs_enum_encoders([](void *p, obs_encoder_t *e) {
 		auto &s = *static_cast<Search *>(p);
 		DataRef theirs(obs_encoder_get_settings(e));
-		if (s.name == obs_encoder_get_name(e) && s.id == obs_encoder_get_id(e) && s.settings == obs_data_get_json(theirs.get()))
+		if (s.name == obs_encoder_get_name(e) && s.id == obs_encoder_get_id(e) && s.settings == obs_data_get_json(theirs.get()) &&
+		    (!s.picture || s.picture == obs_encoder_video(e)))
 			s.found = obs_encoder_get_ref(e);
 		return !s.found;
 	}, &search);
@@ -114,7 +116,7 @@ EncoderSettings encoderSettings(const std::string &videoId, const std::string &a
 }
 
 Status makeEncoders(const std::string &videoId, const std::string &audioId, int videoKbps, int audioKbps, const char *name,
-		    obs_service_t *service, EncoderRef &video, EncoderRef &audio, size_t audioMixer)
+		    obs_service_t *service, EncoderRef &video, EncoderRef &audio, size_t audioMixer, obs_canvas_t *canvas)
 {
 	auto bad = [](const char *code, std::string msg) { return Status{Error{code, std::move(msg), {}}}; };
 	if (obs_get_encoder_type(videoId.c_str()) != OBS_ENCODER_VIDEO || !obs_get_encoder_codec(videoId.c_str()))
@@ -123,9 +125,10 @@ Status makeEncoders(const std::string &videoId, const std::string &audioId, int 
 		return bad("encoder_unsupported", "Audio encoder '" + audioId + "' is not available.");
 	const auto [vs, as] = encoderSettings(videoId, audioId, videoKbps, audioKbps, service);
 	const std::string vname = std::string(name) + " video", aname = std::string(name) + " audio " + std::to_string(audioMixer + 1);
+	video_t *const picture = canvas ? obs_canvas_get_video(canvas) : obs_get_video();
 	if (service) {
-		video = findEncoder(vname, videoId, vs.get());
-		audio = findEncoder(aname, audioId, as.get());
+		video = findEncoder(vname, videoId, vs.get(), picture);
+		audio = findEncoder(aname, audioId, as.get(), nullptr);
 	}
 	const bool newVideo = !video, newAudio = !audio;
 	if (newVideo)
@@ -138,7 +141,7 @@ Status makeEncoders(const std::string &videoId, const std::string &audioId, int 
 		return bad("encoder_failed", "Could not create the encoders.");
 	}
 	if (newVideo)
-		obs_encoder_set_video(video.get(), obs_get_video());
+		obs_encoder_set_video(video.get(), picture);
 	if (newAudio)
 		obs_encoder_set_audio(audio.get(), obs_get_audio());
 	return {};
@@ -200,6 +203,41 @@ void Recorder::reap()
 
 Status Recorder::start(const RecorderConfig &cfg)
 {
+	const Status s = open(cfg);
+	return s.ok() ? begin() : s;
+}
+
+Status Recorder::startBoth(Recorder &a, const RecorderConfig &forA, Recorder &b, const RecorderConfig &forB)
+{
+	Status s = a.open(forA);
+	if (!s.ok())
+		return s;
+	const auto drop = [](Recorder &r) { r.reap(), r.last_ = {}; }; // it has written nothing
+	if (s = b.open(forB); !s.ok()) {
+		drop(a);
+		return s;
+	}
+	if (s = a.begin(); !s.ok()) {
+		drop(b);
+		return s;
+	}
+	if (s = b.begin(); !s.ok())
+		(void)a.stop();
+	return s;
+}
+
+Status Recorder::startFailed()
+{
+	const char *le = obs_output_get_last_error(output_.get());
+	const std::string why = le && *le ? le : "The output failed to start.";
+	reap();
+	last_ = {};
+	last_.lastError = getup::redactSecrets(why);
+	return err("output_start_failed", why);
+}
+
+Status Recorder::open(const RecorderConfig &cfg)
+{
 	namespace fs = std::filesystem;
 	if (!rt_.onOwnerThread())
 		return err("wrong_thread", "Engine calls must run on the thread that created the runtime.");
@@ -245,7 +283,7 @@ Status Recorder::start(const RecorderConfig &cfg)
 			trackIdx.push_back(i);
 	sharesStream_ = cfg.sameAsStream != nullptr;
 	if (Status st = sharesStream_ ? makeStreamEncoders(*cfg.sameAsStream, venc_, aenc_, trackIdx[0])
-				      : makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup rec", nullptr, venc_, aenc_, trackIdx[0]);
+				      : makeEncoders(cfg.videoEncoderId, cfg.audioEncoderId, cfg.videoBitrateKbps, cfg.audioBitrateKbps, "getup rec", nullptr, venc_, aenc_, trackIdx[0], cfg.canvas);
 	    !st.ok())
 		return st;
 	const DataRef first(obs_encoder_get_settings(aenc_.get()));
@@ -281,25 +319,23 @@ Status Recorder::start(const RecorderConfig &cfg)
 	for (size_t k = 0; k < extraAudio_.size(); ++k)
 		obs_output_set_audio_encoder(output_.get(), extraAudio_[k].get(), k + 1);
 
+	pauseMs_ = pausedTotalMs_ = stopAskedMs_ = 0;
+	lowSpaceBytes_ = cfg.lowSpaceBytes;
+	stallStopMs_ = cfg.stallStopMs;
+	last_.path = path;
+	return obs_output_initialize_encoders(output_.get(), 0) ? Status{} : startFailed();
+}
+
+Status Recorder::begin()
+{
 	shared_->phase = kStarting;
 	shared_->stopCode = 0;
 	shared_->startMs = 0;
 	shared_->stopMs = 0;
-	pauseMs_ = pausedTotalMs_ = stopAskedMs_ = 0;
-	lowSpaceBytes_ = cfg.lowSpaceBytes;
-	stallStopMs_ = cfg.stallStopMs;
 	signal_handler_t *sh = obs_output_get_signal_handler(output_.get());
 	signal_handler_connect(sh, "start", onStart, shared_.get());
 	signal_handler_connect(sh, "stop", onStop, shared_.get());
-	if (!obs_output_start(output_.get())) {
-		const char *le = obs_output_get_last_error(output_.get());
-		std::string why = le && *le ? le : "The output failed to start.";
-		reap();
-		last_.lastError = getup::redactSecrets(why);
-		return err("output_start_failed", why);
-	}
-	last_.path = path;
-	return {};
+	return obs_output_start(output_.get()) ? Status{} : startFailed();
 }
 
 Status Recorder::stop()
