@@ -103,12 +103,13 @@ Window {
 
     title: "Settings - GetUp"
     flags: Qt.Dialog
-    color: Theme.canvas
+    color: Theme.solid.canvas
     width: 860
     height: 640
-    minimumWidth: 640
-    minimumHeight: 400
+    minimumWidth: 640 * Theme.textScale
+    minimumHeight: 400 * Theme.textScale
 
+    GSheet { anchors.fill: parent; radius: 0; cover: 0 }
     FocusScope {
         anchors.fill: parent
         focus: true
@@ -117,13 +118,9 @@ Window {
             anchors.fill: parent
             anchors.margins: Theme.space3
             spacing: Theme.space3
-            Rectangle {
-                Layout.preferredWidth: 168
+            GPanel {
+                Layout.preferredWidth: 168 * Theme.textScale
                 Layout.fillHeight: true
-                radius: Theme.radiusLg
-                color: Theme.surface
-                border.width: Theme.highContrast ? 1 : 0
-                border.color: Theme.borderSubtle
                 TextField {
                     id: query
                     objectName: "settingsSearch"
@@ -141,12 +138,7 @@ Window {
                     selectionColor: Theme.accent
                     font.pixelSize: Theme.fontControl
                     selectByMouse: true
-                    background: Rectangle {
-                        radius: Theme.radiusSm
-                        color: Theme.canvas
-                        border.width: query.activeFocus ? 2 : 1
-                        border.color: query.activeFocus ? Theme.accent : Theme.borderControl
-                    }
+                    background: GField.Well { focused: query.activeFocus; radius: height / 2 }
                     onTextChanged: {
                         if (text.trim() === "") root.found = []
                         else if (!root.searching) root.found = root.scan()
@@ -168,6 +160,7 @@ Window {
                         width: height
                         height: parent.height - 8
                         padding: 0
+                        flat: true
                         glyph: "close"
                         Accessible.name: "Clear the search"
                         onClicked: { query.text = ""; query.forceActiveFocus(Qt.TabFocusReason) }
@@ -218,13 +211,9 @@ Window {
             }
             ColumnLayout {
                 spacing: Theme.space3
-                Rectangle {
+                GPanel {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    radius: Theme.radiusLg
-                    color: Theme.surface
-                    border.width: Theme.highContrast ? 1 : 0
-                    border.color: Theme.borderSubtle
                     ColumnLayout {
                         id: content
                         anchors.fill: parent
@@ -316,7 +305,7 @@ Window {
                         Accessible.role: Accessible.StaticText
                         Accessible.name: text
                     }
-                    GButton { objectName: "settingsClose"; text: "Close"; onClicked: root.close() }
+                    GButton { objectName: "settingsClose"; pill: true; text: "Close"; onClicked: root.close() }
                 }
             }
         }

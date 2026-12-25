@@ -1,4 +1,5 @@
 #pragma once
+#include <QColor>
 #include <QPointer>
 #include <QQuickItem>
 #include <QWindow>
@@ -12,6 +13,7 @@ class PreviewHost : public QQuickItem {
 	Q_OBJECT
 	QML_ELEMENT
 	Q_PROPERTY(bool surfaceVisible READ surfaceVisible NOTIFY surfaceVisibleChanged)
+	Q_PROPERTY(QColor bars MEMBER bars_ NOTIFY barsChanged) // beside the picture, where its shape is not that of the surface
 public:
 	explicit PreviewHost(QQuickItem *parent = nullptr);
 	~PreviewHost() override;
@@ -23,6 +25,7 @@ public:
 	QSize physicalSize() const;    // child client size in device pixels
 	qreal pixelRatio() const;      // device pixel ratio of the child window (1 until it exists)
 	void setPointerCursor(Qt::CursorShape shape);
+	QColor bars() const { return bars_; }
 
 signals:
 	// Emitted (direct connection expected) when the HWND exists / its pixel size changed.
@@ -32,6 +35,7 @@ signals:
 	void surfaceAboutToBeDestroyed();
 	// Item and window are visible and not minimized; false = stop drawing the display.
 	void surfaceVisibleChanged(bool visible);
+	void barsChanged();
 	// Left-button pointer input on the native surface, in DEVICE pixels of the surface (the unit of Preview). `modifiers` is
 	// Qt::KeyboardModifiers as int. Moves arrive without a button too (hover).
 	void pointerPressed(qreal x, qreal y, int modifiers);
@@ -52,6 +56,7 @@ private:
 
 	QWindow *child_ = nullptr;
 	QPointer<QQuickWindow> host_;
+	QColor bars_{0x20, 0x20, 0x20};
 	QRect lastRect_;
 	bool surfaceVisible_ = false;
 	bool readyEmitted_ = false;

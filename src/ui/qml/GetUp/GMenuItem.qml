@@ -28,7 +28,7 @@ MenuItem {
         }
     }
     background: Rectangle {
-        radius: Theme.radiusSm
+        radius: Theme.radiusLg - 4
         color: root.highlighted ? Theme.surfaceSelected : "transparent"
         border.width: root.highlighted ? 1 : 0
         border.color: Theme.accent

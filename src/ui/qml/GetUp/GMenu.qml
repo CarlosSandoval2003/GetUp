@@ -8,9 +8,10 @@ Menu {
     padding: Theme.space1
     background: Rectangle {
         implicitWidth: 230
-        radius: Theme.radiusMd
-        color: Theme.surfaceRaised
+        radius: Theme.radiusLg
+        color: Theme.solid.surfaceRaised
         border.width: 1
         border.color: Theme.borderControl
+        GSheet { anchors.fill: parent; radius: parent.radius; raised: true }
     }
 }

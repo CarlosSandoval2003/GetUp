@@ -14,6 +14,7 @@ Window {
 
     component Choice: GButton {
         width: Math.min(implicitWidth, parent.width)
+        pill: true
         Keys.onReturnPressed: click()
         Keys.onEnterPressed: click()
     }
@@ -26,11 +27,12 @@ Window {
 
     flags: Qt.Dialog | Qt.MSWindowsFixedSizeDialogHint
     modality: Qt.ApplicationModal
-    color: Theme.surface
-    width: 460
+    color: Theme.solid.surface
+    width: 460 * Theme.textScale
     height: body.implicitHeight + Theme.space6 * 2
 
     Shortcut { sequence: "Escape"; onActivated: root.close() }
+    GSheet { anchors.fill: parent; radius: 0 }
     ColumnLayout {
         id: body
         x: Theme.space6

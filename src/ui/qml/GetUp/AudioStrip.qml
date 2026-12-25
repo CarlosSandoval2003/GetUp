@@ -59,14 +59,14 @@ Item {
             GButton {
                 visible: root.off
                 text: root.info.label === "App Audio" ? "Choose program" : "Choose device"
-                implicitHeight: 24
+                implicitHeight: Theme.stripHeight
                 Accessible.name: "Choose a device for " + root.info.label
                 onClicked: root.chooseDevice()
             }
             GButton {
                 visible: !root.off
                 text: root.info.muted ? "Unmute" : "Mute"
-                implicitHeight: 24
+                implicitHeight: Theme.stripHeight
                 selected: root.info.muted
                 Accessible.name: (root.info.muted ? "Unmute " : "Mute ") + root.info.label
                 onClicked: root.studio.setAudioMuted(root.key, !root.info.muted)
@@ -76,18 +76,23 @@ Item {
             Layout.fillWidth: true
             spacing: Theme.space1
             Text { text: "Tracks"; color: Theme.textSecondary; font.pixelSize: Theme.fontCaption; Layout.rightMargin: Theme.space1 }
-            Repeater {
-                model: 6
-                delegate: GButton {
-                    required property int index
-                    readonly property int mask: root.info.tracks !== undefined ? root.info.tracks : 1
-                    readonly property bool on: (mask & (1 << index)) !== 0
-                    compact: true
-                    implicitHeight: 24
-                    text: String(index + 1)
-                    selected: on
-                    Accessible.name: root.info.label + " in track " + (index + 1) + ", " + (on ? "on" : "off")
-                    onClicked: { const next = on ? mask & ~(1 << index) : mask | (1 << index); if (next !== 0) root.studio.setAudioTracks(root.key, next) }
+            GGroup {
+                implicitHeight: Theme.stripHeight
+                Repeater {
+                    model: 6
+                    delegate: GButton {
+                        required property int index
+                        readonly property int mask: root.info.tracks !== undefined ? root.info.tracks : 1
+                        readonly property bool on: (mask & (1 << index)) !== 0
+                        flat: true
+                        pill: true
+                        implicitHeight: Theme.stripHeight - 4
+                        implicitWidth: 32 * Theme.textScale
+                        text: String(index + 1)
+                        selected: on
+                        Accessible.name: root.info.label + " in track " + (index + 1) + ", " + (on ? "on" : "off")
+                        onClicked: { const next = on ? mask & ~(1 << index) : mask | (1 << index); if (next !== 0) root.studio.setAudioTracks(root.key, next) }
+                    }
                 }
             }
         }
@@ -118,34 +123,38 @@ Item {
                     x: fader.leftPadding
                     y: fader.topPadding + fader.availableHeight / 2 - height / 2
                     width: fader.availableWidth
-                    height: 4
-                    radius: 2
-                    color: Theme.borderSubtle
+                    height: 6
+                    radius: 3
+                    color: Theme.highContrast ? Theme.borderSubtle : Theme.track
                     Rectangle { // unity gain mark: 0 dB
                         x: parent.width * (0 - fader.from) / (fader.to - fader.from)
                         y: -3
                         width: 1
-                        height: 10
+                        height: 12
                         color: Theme.textTertiary
                     }
-                    Rectangle { width: fader.visualPosition * parent.width; height: parent.height; radius: 2; color: Theme.accent; opacity: fader.enabled ? 1 : 0.4 }
+                    Rectangle { width: fader.visualPosition * parent.width; height: parent.height; radius: 3; color: Theme.mainA; opacity: fader.enabled ? 1 : 0.4 }
                 }
-                handle: Rectangle {
+                handle: GFace {
                     x: fader.leftPadding + fader.visualPosition * (fader.availableWidth - width)
                     y: fader.topPadding + fader.availableHeight / 2 - height / 2
-                    width: 10
-                    height: 20
-                    radius: Theme.radiusSm
-                    color: fader.pressed ? Theme.accent : Theme.textPrimary
-                    border.width: fader.visualFocus ? 2 : 0
-                    border.color: Theme.accent
-                    opacity: fader.enabled ? 1 : 0.4
+                    implicitWidth: 26
+                    implicitHeight: 18
+                    radius: height / 2
+                    fillA: fader.enabled || !Theme.dark ? Theme.knob : Theme.switchOff
+                    sheen: 0
+                    rim: fader.visualFocus ? Theme.accent : "transparent"
+                    line: 2
+                    even: 1
+                    bleed: Theme.lift
+                    scale: fader.pressed && !Theme.still ? 1.12 : 1
+                    Behavior on scale { NumberAnimation { duration: Theme.motionPress; easing.type: Easing.OutCubic } }
                 }
             }
             TextField {
                 id: entry
-                Layout.preferredWidth: 64
-                implicitHeight: 28
+                Layout.preferredWidth: 64 * Theme.textScale
+                implicitHeight: Theme.stripHeight + 4
                 enabled: !root.off
                 horizontalAlignment: TextInput.AlignRight
                 text: root.dbText(root.info.volumeDb)
@@ -165,13 +174,7 @@ Item {
                     revert() // show what the engine accepted
                 }
                 Keys.onEscapePressed: { revert(); focus = false }
-                background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: Theme.canvas
-                    opacity: entry.enabled ? 1 : 0.6
-                    border.width: entry.activeFocus ? 2 : 1
-                    border.color: entry.activeFocus ? Theme.accent : Theme.borderControl
-                }
+                background: GField.Well { focused: entry.activeFocus; opacity: entry.enabled ? 1 : 0.5 }
                 Accessible.role: Accessible.EditableText
                 Accessible.name: root.info.label + " volume in dB"
             }

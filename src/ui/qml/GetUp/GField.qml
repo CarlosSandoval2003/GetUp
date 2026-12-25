@@ -59,6 +59,15 @@ Item {
         committed(Math.min(to, Math.max(from, decimals === 0 ? Math.round(n) : n)))
     }
 
+    component Well: GFace { // what holds typed text: the only control with an outline
+        property bool focused: false
+        property bool wrong: false
+        fillA: Theme.canvas
+        sheen: 0
+        rim: wrong ? Theme.danger : focused ? Theme.accent : Theme.borderControl
+        line: focused ? 2 : 1
+        even: 1
+    }
     Text {
         id: caption
         text: root.label + (root.unit !== "" ? " (" + root.unit + ")" : "")
@@ -87,12 +96,7 @@ Item {
         verticalAlignment: TextInput.AlignVCenter
         echoMode: root.secret ? TextInput.Password : TextInput.Normal
         inputMethodHints: root.numeric ? Qt.ImhFormattedNumbersOnly : root.secret ? (Qt.ImhSensitiveData | Qt.ImhNoPredictiveText) : Qt.ImhNone
-        background: Rectangle {
-            radius: Theme.radiusSm
-            color: Theme.canvas
-            border.width: field.activeFocus ? 2 : 1
-            border.color: root.error !== "" ? Theme.danger : field.activeFocus ? Theme.accent : Theme.borderControl
-        }
+        background: Well { focused: field.activeFocus; wrong: root.error !== "" }
         onEditingFinished: root.commit()
         onTextEdited: root.error = ""
         // A long entry (a folder path) shows its start when idle, not wherever the caret was left.

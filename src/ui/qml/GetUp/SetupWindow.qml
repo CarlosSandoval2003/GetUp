@@ -57,10 +57,12 @@ Window {
     title: "Set up GetUp"
     flags: Qt.Dialog | Qt.MSWindowsFixedSizeDialogHint
     modality: Qt.ApplicationModal
-    color: Theme.surface
-    width: 640
-    height: Math.min(460, Screen.height - 90) // a page that does not fit scrolls
+    color: Theme.solid.surface
+    width: 640 * Theme.textScale
+    height: Math.min(460 * Theme.textScale, Screen.height - 90) // a page that does not fit scrolls
     onClosing: if (step < last) studio.finishSetup([])
+
+    GSheet { anchors.fill: parent; radius: 0 }
 
     component Heading: Text {
         Layout.fillWidth: true

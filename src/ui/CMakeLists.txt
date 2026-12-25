@@ -18,6 +18,11 @@ set_source_files_properties(qml/GetUp/VideoPanel.qml PROPERTIES QT_RESOURCE_ALIA
 set_source_files_properties(qml/GetUp/GIcon.qml PROPERTIES QT_RESOURCE_ALIAS GIcon.qml)
 set_source_files_properties(qml/GetUp/GCheck.qml PROPERTIES QT_RESOURCE_ALIAS GCheck.qml)
 set_source_files_properties(qml/GetUp/GGlass.qml PROPERTIES QT_RESOURCE_ALIAS GGlass.qml)
+set_source_files_properties(qml/GetUp/GSheet.qml PROPERTIES QT_RESOURCE_ALIAS GSheet.qml)
+set_source_files_properties(qml/GetUp/GPanel.qml PROPERTIES QT_RESOURCE_ALIAS GPanel.qml)
+set_source_files_properties(qml/GetUp/GFace.qml PROPERTIES QT_RESOURCE_ALIAS GFace.qml)
+set_source_files_properties(qml/GetUp/GGroup.qml PROPERTIES QT_RESOURCE_ALIAS GGroup.qml)
+set_source_files_properties(qml/GetUp/GSegments.qml PROPERTIES QT_RESOURCE_ALIAS GSegments.qml)
 set_source_files_properties(qml/GetUp/AppearancePanel.qml PROPERTIES QT_RESOURCE_ALIAS AppearancePanel.qml)
 set_source_files_properties(qml/GetUp/ShortcutsPanel.qml PROPERTIES QT_RESOURCE_ALIAS ShortcutsPanel.qml)
 set_source_files_properties(qml/GetUp/FilterList.qml PROPERTIES QT_RESOURCE_ALIAS FilterList.qml)
@@ -45,11 +50,12 @@ qt_add_qml_module(
   QML_FILES qml/GetUp/Main.qml qml/GetUp/Theme.qml qml/GetUp/GButton.qml qml/GetUp/GField.qml qml/GetUp/GCombo.qml
             qml/GetUp/Inspector.qml qml/GetUp/PropertyEditor.qml qml/GetUp/OutputPanel.qml qml/GetUp/ClipsPanel.qml qml/GetUp/ConvertPanel.qml
             qml/GetUp/AudioMeter.qml qml/GetUp/AudioStrip.qml qml/GetUp/AudioMixer.qml qml/GetUp/AudioPanel.qml qml/GetUp/StreamPanel.qml qml/GetUp/LibraryPanel.qml qml/GetUp/VideoPanel.qml
-            qml/GetUp/GIcon.qml qml/GetUp/GCheck.qml qml/GetUp/GGlass.qml qml/GetUp/AppearancePanel.qml qml/GetUp/ShortcutsPanel.qml qml/GetUp/FilterList.qml
+            qml/GetUp/GIcon.qml qml/GetUp/GCheck.qml qml/GetUp/GGlass.qml qml/GetUp/GSheet.qml qml/GetUp/GPanel.qml qml/GetUp/GFace.qml qml/GetUp/GGroup.qml qml/GetUp/GSegments.qml qml/GetUp/AppearancePanel.qml qml/GetUp/ShortcutsPanel.qml qml/GetUp/FilterList.qml
             qml/GetUp/PaneHandle.qml qml/GetUp/GDialog.qml qml/GetUp/CloseDialog.qml qml/GetUp/GoLiveDialog.qml qml/GetUp/SettingsWindow.qml qml/GetUp/SettingsPage.qml qml/GetUp/DevicesPanel.qml
             qml/GetUp/AccessibilityPanel.qml qml/GetUp/AdvancedPanel.qml qml/GetUp/GMenu.qml qml/GetUp/GMenuItem.qml qml/GetUp/StatsStrip.qml
             qml/GetUp/BrandLogo.qml qml/GetUp/SetupWindow.qml
   RESOURCES images/logo-word.png images/logo-star.png images/logo-glint.png # made by scripts/brand-images.py
 )
+qt_add_shaders(getup_ui getup_shaders PREFIX /qt/qml/GetUp FILES shaders/glass.frag shaders/face.vert shaders/face.frag)
 target_link_libraries(getup_ui PUBLIC Qt6::Quick PRIVATE Qt6::QuickControls2)
 target_include_directories(getup_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

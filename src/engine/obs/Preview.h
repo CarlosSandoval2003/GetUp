@@ -53,6 +53,8 @@ public:
 	void resize(uint32_t width, uint32_t height);
 	// Hidden/minimized windows are disabled so the graphics thread stops drawing them.
 	void setEnabled(bool enabled);
+	// The colour beside the picture, 0xRRGGBB.
+	void setBars(uint32_t rgb);
 
 	uint32_t width() const { return width_; }
 	uint32_t height() const { return height_; }

@@ -223,6 +223,7 @@ void StudioController::attachDisplay(PreviewHost *host, std::unique_ptr<Preview>
 		if (p) {
 			slot = std::move(*p.value);
 			slot->setUiScale(float(host->pixelRatio()));
+			slot->setBars(host->bars().rgb() & 0xFFFFFF);
 			if (edit) {
 				syncDisplays();
 				updateOverlay();
@@ -244,6 +245,10 @@ void StudioController::attachDisplay(PreviewHost *host, std::unique_ptr<Preview>
 	connect(host, &PreviewHost::surfaceResized, this, [&slot](int w, int h) {
 		if (slot)
 			slot->resize(uint32_t(w), uint32_t(h));
+	});
+	connect(host, &PreviewHost::barsChanged, this, [&slot, host] {
+		if (slot)
+			slot->setBars(host->bars().rgb() & 0xFFFFFF);
 	});
 	connect(host, &PreviewHost::surfaceVisibleChanged, this, [&slot](bool visible) {
 		if (slot)
@@ -652,12 +657,12 @@ QString StudioController::appDocPath() const { return QDir(dataDir_).filePath("c
 
 bool StudioController::saveAppDoc()
 {
+	QVariantMap look = appearance_;
+	look.removeIf([](const auto &i) { return i.key().startsWith("system"); }); // read from Windows every time
 	QString why;
 	appDirty_ = !getup::storage::saveJson(appDocPath(), {{"activeCollection", activeCollection_}, {"activeProfile", activeProfile_}, {"gpuAdapter", gpu_["saved"].toInt()}, {"setupPending", setupPending_},
 		{"monitorDevice", monitorId_}, {"monitorDeviceName", monitorName_},
-		{"appearance", QJsonObject{{"theme", appearance_["theme"].toString()}, {"highContrast", appearance_["highContrast"].toBool()},
-			{"reducedMotion", appearance_["reducedMotion"].toBool()}, {"reducedTransparency", appearance_["reducedTransparency"].toBool()},
-			{"performance", appearance_["performance"].toBool()}, {"preview", appearance_["preview"].toBool()}}},
+		{"appearance", QJsonObject::fromVariantMap(look)},
 		{"hotkeys", hotkeysDoc()}, {"layout", QJsonObject::fromVariantMap(layout_)}}, &why);
 	if (appDirty_)
 		setSaving("failed", why);
@@ -666,8 +671,10 @@ bool StudioController::saveAppDoc()
 
 bool StudioController::applyAppearance(const QString &key, const QVariant &value)
 {
+	static const QMap<QString, QStringList> choices{{"theme", {"system", "dark", "light"}}, {"density", {"compact", "normal", "roomy"}}, {"style", {"solid", "glass"}}, {"glass", {"clear", "normal", "tinted"}},
+							{"textScale", {"0", "100", "110", "125", "150"}}}; // percent; 0 = the text size of Windows
 	const bool flag = key == "highContrast" || key == "reducedMotion" || key == "reducedTransparency" || key == "performance" || key == "preview";
-	if (key == "theme" ? !QStringList{"system", "dark", "light"}.contains(value.toString()) : !flag || value.typeId() != QMetaType::Bool)
+	if (choices.contains(key) ? value.typeId() != QMetaType::QString || !choices[key].contains(value.toString()) : !flag || value.typeId() != QMetaType::Bool)
 		return false;
 	appearance_[key] = value;
 	audioTimer_.setInterval(appearance_["performance"].toBool() ? 100 : 33);
@@ -695,6 +702,7 @@ void StudioController::readSystemAppearance()
 	appearance_["systemHighContrast"] = contrast;
 	appearance_["systemReducedMotion"] = !animations;
 	appearance_["systemReducedTransparency"] = personalize.value("EnableTransparency", 1).toInt() == 0;
+	appearance_["systemTextScale"] = qBound(100, QSettings("HKEY_CURRENT_USER\\Software\\Microsoft\\Accessibility", QSettings::NativeFormat).value("TextScaleFactor", 100).toInt(), 225);
 	if (appearance_ != before)
 		emit appearanceChanged();
 }
@@ -1198,7 +1206,7 @@ void StudioController::startStreaming(bool withoutUnready)
 		if (d.enabled && !d.streamer->active() && !(withoutUnready && !d.problem.isEmpty()))
 			go.push_back(&d);
 	if (go.empty())
-		return report(Status{Error{"no_destination", "Tick at least one destination in Settings, Stream.", {}}});
+		return report(Status{Error{"no_destination", "Turn on at least one destination in Settings, Stream.", {}}});
 	startDestinations(go);
 }
 

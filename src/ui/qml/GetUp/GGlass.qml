@@ -1,14 +1,15 @@
 import QtQuick
 import QtQuick.Effects
 
-// GetUp "regular" glass for transient surfaces (popups, menus): blurred backdrop, tint, edge highlight.
+// GetUp "regular" glass for transient surfaces (popups, menus): blurred backdrop, tint, edge highlight. In the Glass style, a sheet like
+// the panels.
 // Falls back to an opaque surface for reduced transparency, high contrast, performance, software rendering, and in any window but
 // the main one: a texture cannot cross windows.
 // shortcut: no refraction and no elevation shadow; add them as a shader once their GPU cost is measured.
 Item {
     id: root
     property real radius: Theme.radiusLg
-    readonly property bool glass: !Theme.opaqueMaterials && Theme.backdrop !== null && Theme.backdrop.Window.window === Window.window && GraphicsInfo.api !== GraphicsInfo.Software
+    readonly property bool glass: !Theme.glassy && !Theme.opaqueMaterials && Theme.backdrop !== null && Theme.backdrop.Window.window === Window.window && GraphicsInfo.api !== GraphicsInfo.Software
     property rect region
     function place() {
         if (glass)
@@ -44,9 +45,11 @@ Item {
             }
         }
     }
-    Rectangle { anchors.fill: parent; radius: root.radius; color: Theme.surfaceRaised; opacity: root.glass ? Theme.glassTint : 1 }
+    GSheet { anchors.fill: parent; radius: root.radius; raised: true }
+    Rectangle { anchors.fill: parent; visible: !Theme.glassy; radius: root.radius; color: Theme.surfaceRaised; opacity: root.glass ? Theme.glassTint : 1 }
     Rectangle {
         anchors.fill: parent
+        visible: !Theme.glassy
         radius: root.radius
         color: "transparent"
         border.width: 1

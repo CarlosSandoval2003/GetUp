@@ -510,7 +510,7 @@ private:
 	QTimer recTimer_, replayTimer_, vcamTimer_, remuxTimer_, streamTimer_, saveTimer_;
 	QString dataDir_, activeCollection_, activeProfile_, notice_;
 	QVariantList collectionList_, profileList_;
-	QVariantMap appearance_{{"theme", "system"}, {"highContrast", false}, {"reducedMotion", false}, {"reducedTransparency", false}, {"performance", false}, {"preview", true},
+	QVariantMap appearance_{{"theme", "system"}, {"highContrast", false}, {"reducedMotion", false}, {"reducedTransparency", false}, {"performance", false}, {"preview", true}, {"textScale", "0"}, {"density", "normal"}, {"style", "solid"}, {"glass", "normal"}, {"systemTextScale", 100},
 				{"systemHighContrast", false}, {"systemReducedMotion", false}, {"systemReducedTransparency", false}};
 	QVariantMap gpu_{{"active", 0}, {"saved", 0}, {"activeName", ""}, {"choices", QVariantList{}}, {"restartNeeded", false}};
 	QString startupNote_; // shown with the first notice (e.g. the saved GPU could not be used)

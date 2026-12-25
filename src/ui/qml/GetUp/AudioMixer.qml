@@ -4,14 +4,10 @@ import GetUp
 
 // Always-visible mixer of the global audio inputs (their other properties are in the Audio tab; the meters stay
 // in view because a silent or clipping input must be noticed while recording).
-Rectangle {
+GPanel {
     id: root
     property var studio: null
     signal chooseDevice()
-    radius: Theme.radiusLg
-    color: Theme.surface
-    border.width: Theme.highContrast ? 1 : 0
-    border.color: Theme.borderSubtle
     implicitHeight: col.implicitHeight + Theme.space3 * 2
 
     ColumnLayout {

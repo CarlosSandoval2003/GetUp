@@ -21,19 +21,7 @@ ColumnLayout {
     component Bitrate: SettingsPage.Field { numeric: true; from: 100; to: 100000; stepSize: 500; label: "Video bitrate"; unit: "kbps" }
     component AudioBitrate: SettingsPage.Field { numeric: true; from: 32; to: 1024; stepSize: 32; label: "Audio bitrate"; unit: "kbps" }
 
-    RowLayout {
-        spacing: Theme.space1
-        Repeater {
-            model: root.tabs
-            delegate: GButton {
-                required property var modelData
-                text: modelData.label
-                selected: root.tab === modelData.key
-                Accessible.description: selected ? "Selected" : ""
-                onClicked: root.tab = modelData.key
-            }
-        }
-    }
+    GSegments { model: root.tabs; current: root.tab; onPicked: (key) => root.tab = key }
     SettingsPage {
         id: streaming
         visible: root.tab === "streaming"

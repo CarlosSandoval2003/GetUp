@@ -77,16 +77,15 @@ ColumnLayout {
                             Accessible.description: frow.open ? "Hides its settings" : "Shows its settings"
                             MouseArea { anchors.fill: parent; onClicked: root.openFilter = frow.open ? "" : frow.modelData.id }
                         }
-                        GButton { glyph: "up"; enabled: frow.index > 0; Accessible.name: "Apply " + frow.modelData.name + " earlier"; onClicked: root.filterOp(() => root.studio.moveFilter(frow.modelData.id, -1)) }
-                        GButton { glyph: "down"; enabled: frow.index < root.filterList.length - 1; Accessible.name: "Apply " + frow.modelData.name + " later"; onClicked: root.filterOp(() => root.studio.moveFilter(frow.modelData.id, 1)) }
-                        GButton {
-                            compact: true
-                            text: frow.modelData.enabled ? "On" : "Off"
-                            selected: frow.modelData.enabled
-                            Accessible.name: (frow.modelData.enabled ? "Turn off " : "Turn on ") + frow.modelData.name
-                            onClicked: root.filterOp(() => root.studio.setFilterEnabled(frow.modelData.id, !frow.modelData.enabled))
+                        GButton { flat: true; glyph: "up"; enabled: frow.index > 0; Accessible.name: "Apply " + frow.modelData.name + " earlier"; onClicked: root.filterOp(() => root.studio.moveFilter(frow.modelData.id, -1)) }
+                        GButton { flat: true; glyph: "down"; enabled: frow.index < root.filterList.length - 1; Accessible.name: "Apply " + frow.modelData.name + " later"; onClicked: root.filterOp(() => root.studio.moveFilter(frow.modelData.id, 1)) }
+                        GCheck {
+                            objectName: "filterSwitch"
+                            checked: frow.modelData.enabled
+                            Accessible.name: "Use " + frow.modelData.name
+                            onClicked: root.filterOp(() => root.studio.setFilterEnabled(frow.modelData.id, checked))
                         }
-                        GButton { glyph: "close"; danger: true; Accessible.name: "Remove filter " + frow.modelData.name; onClicked: root.filterOp(() => root.studio.removeFilter(frow.modelData.id)) }
+                        GButton { flat: true; glyph: "close"; danger: true; Accessible.name: "Remove filter " + frow.modelData.name; onClicked: root.filterOp(() => root.studio.removeFilter(frow.modelData.id)) }
                     }
                 }
                 GField {

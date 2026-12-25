@@ -40,38 +40,44 @@ ComboBox {
     indicator: GIcon {
         x: root.width - width - Theme.space2
         anchors.verticalCenter: parent.verticalCenter
-        name: "chevron"
+        name: "choose"
         color: Theme.textSecondary
     }
-    background: Rectangle {
-        radius: Theme.radiusSm
-        color: root.hovered ? Theme.surfaceRaised : Theme.canvas
-        opacity: root.enabled ? 1.0 : 0.6
-        border.width: root.visualFocus ? 2 : 1
-        border.color: root.visualFocus ? Theme.accent : Theme.borderControl
+    background: GFace {
+        bleed: root.enabled ? Theme.lift : 0
+        fillA: root.hovered || root.down ? Theme.controlHover : Theme.control
+        opacity: root.enabled ? 1.0 : 0.55
+        rim: root.visualFocus ? Theme.accent : Theme.rim
+        line: root.visualFocus ? 2 : 1
+        even: root.visualFocus || Theme.highContrast ? 1 : 0
+        Behavior on fillA { ColorAnimation { duration: Theme.motionHover } }
     }
     delegate: ItemDelegate {
         required property var modelData
         required property int index
-        width: root.width
+        width: ListView.view ? ListView.view.width : 0
         height: Theme.controlHeight
         enabled: !modelData.disabled
         highlighted: root.highlightedIndex === index
         contentItem: Text {
-            leftPadding: Theme.space1
+            rightPadding: mark.visible ? Theme.space6 : 0
             text: modelData.label
             font.pixelSize: Theme.fontControl
+            font.weight: root.currentIndex === index ? Font.DemiBold : Font.Normal
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
             color: enabled ? Theme.textPrimary : Theme.textTertiary
+            GIcon { id: mark; visible: root.currentIndex === index; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; name: "check"; color: Theme.accent }
         }
-        background: Rectangle { color: highlighted ? Theme.surfaceSelected : "transparent" }
+        leftPadding: Theme.space2
+        rightPadding: Theme.space2
+        background: Rectangle { radius: Theme.radiusLg - 4; color: highlighted ? Theme.surfaceSelected : "transparent" }
     }
     popup: Popup {
-        y: root.height + 2
+        y: root.height + 4
         width: root.width
-        implicitHeight: Math.min(contentItem.implicitHeight + 2, 240)
-        padding: 1
+        implicitHeight: Math.min(contentItem.implicitHeight + 2 * padding, 250)
+        padding: 4
         contentItem: ListView {
             clip: true
             implicitHeight: contentHeight
@@ -79,7 +85,7 @@ ComboBox {
             currentIndex: root.highlightedIndex
             ScrollBar.vertical: ScrollBar {}
         }
-        background: GGlass { radius: Theme.radiusSm }
+        background: GGlass {}
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.motionPopup; easing.type: Easing.OutCubic } }
     }
 }

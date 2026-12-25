@@ -55,7 +55,7 @@ Flickable {
                         onCommitted: (v) => root.studio.setAudioBalance(block.modelData, v)
                     }
                     GField {
-                        Layout.preferredWidth: 90
+                        Layout.preferredWidth: 90 * Theme.textScale
                         label: "Delay"; unit: "ms"
                         numeric: true; from: -950; to: 20000; stepSize: 10
                         value: block.info.syncMs || 0

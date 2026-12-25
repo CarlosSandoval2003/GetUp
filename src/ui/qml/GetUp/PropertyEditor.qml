@@ -122,7 +122,7 @@ ColumnLayout {
                     }
                     GField {
                         visible: row.modelData.alpha
-                        Layout.preferredWidth: 110
+                        Layout.preferredWidth: 110 * Theme.textScale
                         enabled: row.modelData.enabled
                         numeric: true
                         from: 0; to: 100

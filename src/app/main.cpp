@@ -1,6 +1,7 @@
 #include "PreviewHost.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <dwmapi.h>
 #include <psapi.h>
 
 #include "StudioController.h"
@@ -31,6 +32,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QStandardPaths>
+#include <QStyleHints>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -140,6 +142,24 @@ QString arg(const char *name)
 	const QStringList args = QCoreApplication::arguments();
 	const qsizetype i = args.indexOf(name);
 	return i >= 0 ? args.value(i + 1) : QString();
+}
+
+// Windows paints the title bars: they take the colours of the theme, and its own in high contrast.
+void paintTitleBar(QWindow *w, const QObject *theme)
+{
+	if (!w || w->parent() || !w->handle())
+		return;
+	const bool own = !theme->property("highContrast").toBool();
+	const auto colour = [&](const char *name) {
+		const QColor c = theme->property(name).value<QColor>();
+		return own ? RGB(c.red(), c.green(), c.blue()) : COLORREF(DWMWA_COLOR_DEFAULT);
+	};
+	const BOOL dark = theme->property("dark").toBool(); // its buttons
+	const COLORREF bar = colour("titleBar"), text = colour("textPrimary");
+	const HWND h = HWND(w->winId());
+	DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
+	DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &bar, sizeof bar);
+	DwmSetWindowAttribute(h, DWMWA_TEXT_COLOR, &text, sizeof text);
 }
 
 // Opens the Settings window the way its button does, on a page (and on a tab of the Output page).
@@ -871,6 +891,12 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			studio.renameFilter(tint, "Tinted");
 			fl = studio.filters(item);
 			check(!fl[1].toMap()["enabled"].toBool() && fl[1].toMap()["name"].toString() == "Tinted", "filter can be switched off and renamed");
+			studio.selectItem(item);
+			win->setProperty("rightTab", "inspector");
+			waitFor([] { return false; }, 200);
+			for (const bool on : {false, true})
+				check(clickItem(win, "filterSwitch") && studio.filters(item)[0].toMap()["enabled"].toBool() == on && spokenName(shownItem(win->contentItem(), "filterSwitch")) == "Use Trim", "its switch does the same");
+			win->setProperty("rightTab", "sources");
 			studio.addFilter(item, "gain_filter", "Nope");
 			check(!studio.message().isEmpty() && studio.filters(item).size() == 2, "an audio filter on a video source is refused with a reason");
 			studio.removeFilter(tint);
@@ -2086,8 +2112,185 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			studio.setAppearance(key, false);
 		}
 		studio.setAppearance("highContrast", false);
+
+		// Text size, spacing and glass: junk is refused, what fitted before still fits in the smallest windows, and one button puts them back.
+		for (const auto &[key, junk] : std::initializer_list<std::pair<const char *, QVariant>>{{"textScale", "900"}, {"textScale", 125}, {"density", "huge"}, {"glass", true}, {"style", "liquid"}}) {
+			const QVariant was = studio.appearance()[key];
+			studio.setAppearance(key, junk);
+			check(!studio.message().isEmpty() && studio.appearance()[key] == was, "an unknown text size, spacing, glass or style is refused");
+		}
+		QStringList cutButtons; // no size may do this, the standard one included
+		auto cut = [&](QQuickWindow *w, const QString &where) { // texts with an ellipsis, and buttons partly outside what holds them
+			QStringList out;
+			const std::function<void(const QQuickItem *)> look = [&](const QQuickItem *at) {
+				if (!at->isVisible())
+					return;
+				if (at->property("truncated").toBool())
+					out << where + ": " + at->property("text").toString();
+				if (at->inherits("QQuickAbstractButton")) {
+					const std::function<bool(const QQuickItem *)> shortened = [&](const QQuickItem *i) { return i->property("truncated").toBool() || std::ranges::any_of(i->childItems(), shortened); };
+					if (shortened(at))
+						cutButtons << where + ": " + at->property("text").toString();
+					const QQuickItem *holder = at->parentItem();
+					while (holder->parentItem() && !holder->clip())
+						holder = holder->parentItem();
+					const QRectF r = at->mapRectToItem(holder, {0, 0, at->width(), at->height()});
+					if (r.left() < -1 || r.right() > holder->width() + 1 || (!holder->clip() && r.bottom() > holder->height() + 1)) // what clips also scrolls down
+						out << where + ", outside: " + at->property("text").toString() + spokenName(const_cast<QQuickItem *>(at));
+				}
+				for (const QQuickItem *c : at->childItems())
+					look(c);
+			};
+			look(w->contentItem());
+			return out;
+		};
+		auto cutAnywhere = [&](const QString &shots) { // every page of both windows, each as small as it gets
+			QStringList out;
+			win->resize(win->minimumSize());
+			settings->resize(settings->minimumSize());
+			for (const char *tab : {"inspector", "audio", "files", "sources"}) {
+				win->setProperty("rightTab", tab);
+				waitFor([] { return false; }, 120);
+				out << cut(win, tab);
+			}
+			for (const auto &[page, tab] : {std::pair{"stream", ""}, {"output", "recording"}, {"output", "audio"}, {"output", "replay"}, {"output", "streaming"}, {"audio", ""}, {"video", ""}, {"hotkeys", ""}, {"accessibility", ""}, {"advanced", ""}, {"appearance", ""}}) {
+				settings->setProperty("page", page);
+				if (*tab)
+					settings->setProperty("outputTab", tab);
+				waitFor([] { return false; }, 80);
+				out << cut(settings, QString(page) + tab);
+			}
+			QMetaObject::invokeMethod(setup, "open");
+			for (int step = 0; step < 5; ++step) {
+				setup->setProperty("step", step);
+				waitFor([] { return false; }, 80);
+				out << cut(setup, QString("setup %1").arg(step));
+				if (!base.isEmpty() && step == 3)
+					check(setup->grabWindow().save(QString(base).replace(".png", "-" + shots + "-setup.png")), "size screenshots saved");
+			}
+			setup->close();
+			if (!base.isEmpty())
+				check(win->grabWindow().save(QString(base).replace(".png", "-" + shots + ".png")) && settings->grabWindow().save(QString(base).replace(".png", "-" + shots + "-settings.png")), "size screenshots saved");
+			return out;
+		};
+		const QSize mainWas = win->size(), settingsWas = settings->size();
+		studio.setAppearance("textScale", "100");
+		const QStringList already = cutAnywhere("size-standard");
+		if (!cutButtons.isEmpty())
+			std::printf("INFO cut buttons at the standard size: %s\n", qPrintable(cutButtons.join(" | ")));
+		check(cutButtons.isEmpty(), "no button has its label cut at the standard size");
+		cutButtons.clear();
+		const QScreen *screen = win->screen();
+		const double room = qBound(1.0, qMin((screen->size().width() - 50) / 890.0, (screen->size().height() - 80) / 480.0), 1.5);
+		check(win->minimumSize() == QSize(940, 480) && settings->minimumSize() == QSize(640, 400), "the smallest windows at the standard size");
+		for (const auto &[text, density] : {std::pair{"150", "roomy"}, {"150", "compact"}, {"100", "compact"}}) {
+			studio.setAppearance("textScale", text);
+			studio.setAppearance("density", density);
+			waitFor([] { return false; }, 200);
+			const QString name = QString("size-%1-%2").arg(text, density);
+			QStringList now = cutAnywhere(name);
+			now.removeIf([&](const QString &t) { return already.contains(t); });
+			if (!now.isEmpty())
+				std::printf("INFO cut at %s: %s\n", qPrintable(name), qPrintable(now.join(" | ")));
+			check(now.isEmpty(), qPrintable("nothing is cut that fitted before: " + name));
+			if (!cutButtons.isEmpty())
+				std::printf("INFO cut buttons at %s: %s\n", qPrintable(name), qPrintable(cutButtons.join(" | ")));
+			check(cutButtons.isEmpty(), qPrintable("and no button has its label cut: " + name));
+			cutButtons.clear();
+			check(saved().value("textScale") == text && saved().value("density") == density && !saved().contains("systemTextScale"), "and it is saved");
+			const double scale = text == QString("150") ? room : 1;
+			check(qAbs(win->minimumWidth() - (50 + 890 * scale)) < 4 && settings->minimumWidth() == int(640 * scale) && win->minimumHeight() <= screen->availableGeometry().height(), "the smallest window grows with the text and fits the screen");
+		}
+		if (auto *popup = win->findChild<QObject *>("transitionPopup"); popup && !base.isEmpty()) {
+			for (const char *glass : {"clear", "normal", "tinted"}) {
+				studio.setAppearance("glass", glass);
+				QMetaObject::invokeMethod(popup, "open");
+				waitFor([] { return false; }, 500);
+				check(win->grabWindow().save(QString(base).replace(".png", QString("-glass-%1.png").arg(glass))), "glass screenshot saved");
+				QMetaObject::invokeMethod(popup, "close");
+				waitFor([] { return false; }, 100);
+			}
+		}
+		settings->setProperty("page", "appearance");
+		waitFor([] { return false; }, 100);
+		check(clickItem(settings, "resetAppearance") && studio.appearance()["textScale"] == "0" && studio.appearance()["density"] == "normal" && studio.appearance()["glass"] == "normal" && studio.appearance()["theme"] == "system" &&
+			      waitFor([&] { return studio.appearance()["systemTextScale"].toInt() != 100 || win->minimumSize() == QSize(940, 480); }, 1000), "Reset appearance puts it all back");
+		win->resize(mainWas);
+		settings->resize(settingsWas);
+		waitFor([] { return false; }, 400); // until Windows has answered
+
+		// The Glass style: every window has it, the parts that Windows and libobs paint follow, and what asks for solid surfaces turns it off.
+		auto flat = [](QQuickWindow *w) { // the light behind the glass is never the same in two corners
+			const QImage i = w->grabWindow();
+			return i.pixelColor(2, 2) == i.pixelColor(i.width() - 3, 2);
+		};
+		auto *ask = win->findChild<QQuickWindow *>("closeDialog");
+		auto *host = win->findChild<PreviewHost *>("previewHost");
+		studio.setAppearance("theme", "light");
+		waitFor([] { return false; }, 300);
+		check(flat(win) && flat(settings) && host->bars() == QColor("#202020"), "the standard style is solid");
+		studio.setAppearance("style", "glass");
+		check(saved().value("style") == "glass", "the style is saved");
+		QMetaObject::invokeMethod(setup, "open");
+		ask->show();
+		for (const char *theme : {"dark", "light"}) {
+			studio.setAppearance("theme", theme);
+			waitFor([] { return false; }, 400);
+			check(!flat(win) && !flat(settings) && !flat(setup) && !flat(ask), "the Glass style reaches every window");
+			if (!base.isEmpty())
+				for (const auto &[w, name] : {std::pair{win, "main"}, {settings, "settings"}, {setup, "setup"}, {ask, "ask"}})
+					check(w->grabWindow().save(QString(base).replace(".png", QString("-style-%1-%2.png").arg(theme, name))), "style screenshot saved");
+			const HWND h = HWND(win->winId()); // only this window, also when others cover it
+			RECT r;
+			GetWindowRect(h, &r);
+			HDC of = GetDC(nullptr), to = CreateCompatibleDC(of);
+			HBITMAP bits = CreateCompatibleBitmap(of, r.right - r.left, r.bottom - r.top);
+			HGDIOBJ was = SelectObject(to, bits);
+			PrintWindow(h, to, PW_RENDERFULLCONTENT);
+			SelectObject(to, was);
+			const QImage whole = QImage::fromHBITMAP(bits);
+			DeleteObject(bits);
+			DeleteDC(to);
+			ReleaseDC(nullptr, of);
+			auto alike = [](QColor a, QColor b) { return qAbs(a.red() - b.red()) + qAbs(a.green() - b.green()) + qAbs(a.blue() - b.blue()) < 12; };
+			const QColor title = whole.pixelColor(whole.width() / 2, 12);
+			if (title == QColor(Qt::black))
+				std::printf("  UNVERIFIED: Windows gives no picture of the window now\n");
+			else
+				check(alike(title, theme == QString("dark") ? "#232A78" : "#C9D2FD"), qPrintable("the title bar has the colour of the glass: " + title.name()));
+			if (!base.isEmpty())
+				check(whole.save(QString(base).replace(".png", QString("-style-%1-whole.png").arg(theme))), "style screenshot saved");
+			check(host->bars() == QColor(theme == QString("dark") ? "#111D4A" : "#D9E3FE"), "and so have the bars beside the picture");
+		}
+		ask->hide();
+		setup->close();
+		for (const char *key : {"reducedTransparency", "highContrast", "performance"}) {
+			studio.setAppearance(key, true);
+			waitFor([] { return false; }, 200);
+			check(flat(win) && flat(settings), qPrintable(QString("solid with ") + key));
+			studio.setAppearance(key, false);
+			waitFor([] { return false; }, 200);
+			check(!flat(win), "and glass again without it");
+		}
+		check(clickItem(settings, "resetAppearance") && studio.appearance()["style"] == "solid", "Reset appearance puts the style back");
 		studio.setAppearance("theme", "system");
 		settings->close();
+		studio.setAppearance("textScale", "150");
+		waitFor([] { return false; }, 200);
+		openSettings(win, "appearance");
+		check(settings->width() >= 640 * room - 1 && waitFor([&] { return settings->contentItem()->size() == QSizeF(settings->size()); }, 2000), "a window that grew while it was closed is full when it opens");
+		studio.setAppearance("textScale", "0");
+		settings->close();
+		settings->resize(settingsWas);
+
+		// The segmented control: a click chooses, and the thumb goes to that cell.
+		QQuickItem *thumb = shownItem(shownItem(win->contentItem(), "rightTabs"), "thumb");
+		for (const char *tab : {"audio", "sources"}) {
+			QQuickItem *cell = shownItem(thumb->parentItem(), tab);
+			check(clickItem(win, tab) && win->property("rightTab") == tab, "a click on a tab shows its page");
+			const auto middle = [](QQuickItem *i) { return i->mapToScene(QPointF(i->width() / 2, 0)).x(); };
+			check(waitFor([&] { return qAbs(middle(thumb) - middle(cell)) < 1.5; }, 1500) && QAccessible::queryAccessibleInterface(cell)->text(QAccessible::Description) == "Selected", "and its thumb and its spoken text follow");
+		}
 	}
 	// P03-08: panel dividers by keyboard and by mouse; the choice survives a small window, is saved and can be reset.
 	{
@@ -2511,6 +2714,9 @@ int destinationsPhase(StudioController &studio, QQuickWindow *win)
 		shot("failed-min", win);
 		shot("settings-failed-min", settings);
 		const auto *stop = shownItem(win->contentItem(), "recordButton"), *gear = shownItem(win->contentItem(), "openSettings");
+		for (QQuickItem *i : shownItem(win->contentItem(), "goLive")->findChildren<QQuickItem *>())
+			if (i->property("name") == "stream")
+				check(i->isVisible() && i->rotation() == 0, "the glyph of Go live is straight again after it was turning");
 		check(stop && gear && gear->mapToScene(QPointF(0, gear->height())).y() <= win->height() && stop->mapToScene(QPointF(0, stop->height())).y() <= win->height(), "in the smallest window every button is still there");
 		win->resize(size);
 		ask("restore");
@@ -2812,6 +3018,10 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		studio.setRecordingSetting("videoBitrate", 4321);
 		studio.setRecordingSetting("quality", "stream");
 		studio.setAppearance("preview", false);
+		studio.setAppearance("textScale", "100");
+		studio.setAppearance("density", "compact");
+		studio.setAppearance("glass", "tinted");
+		studio.setAppearance("style", "glass");
 		studio.startReplay();
 		waitFor([&] { return studio.replay()["buffered"].toDouble() > 2; }, 10000);
 		studio.saveReplay();
@@ -2866,6 +3076,7 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 		check(qAbs(studio.selection()["x"].toDouble() - 123) < 0.01 && qAbs(studio.selection()["y"].toDouble() - 45) < 0.01, "position restored");
 		check(studio.recordingSettings()["container"].toString() == "mp4" && studio.recordingSettings()["videoBitrate"].toInt() == 4321 && studio.recordingSettings()["quality"].toString() == "stream", "recording settings restored");
 		check(!studio.appearance()["preview"].toBool(), "the preview stays off");
+		check(studio.appearance()["textScale"] == "100" && studio.appearance()["density"] == "compact" && studio.appearance()["glass"] == "tinted" && studio.appearance()["style"] == "glass", "the text size, the spacing, the glass and the style stay");
 		studio.setAppearance("preview", true);
 		check(studio.clips().size() == 1 && !studio.clips()[0].toMap()["missing"].toBool() && studio.clips()[0].toMap()["seconds"].toDouble() > 1, "the list of saved replays is restored");
 		check(studio.videoSettings()["width"].toInt() == 1080 && studio.videoSettings()["height"].toInt() == 1920 && studio.videoSettings()["fps"].toString() == "30", "canvas size and frame rate restored");
@@ -3308,6 +3519,21 @@ int main(int argc, char *argv[])
 			studio.attachPreview(host);
 		for (auto *host : win->findChildren<PreviewHost *>("programHost"))
 			studio.attachProgram(host);
+		if (const QObject *theme = engine.singletonInstance<QObject *>("GetUp", "Theme")) {
+			const auto paint = [theme] {
+				for (QWindow *w : QGuiApplication::topLevelWindows())
+					paintTitleBar(w, theme);
+			};
+			paint();
+			// Queued: once the theme has followed.
+			QObject::connect(&studio, &StudioController::appearanceChanged, &app, paint, Qt::QueuedConnection);
+			QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, &app, paint, Qt::QueuedConnection);
+			QObject::connect(&app, &QGuiApplication::focusWindowChanged, &app, [theme](QWindow *w) { // one that has just opened
+				paintTitleBar(w, theme);
+				if (auto *q = qobject_cast<QQuickWindow *>(w)) // Qt does not tell its content when the size changed while it was closed
+					q->contentItem()->setSize(q->size());
+			});
+		}
 		if (app.arguments().contains("--demo-source")) { // visual checks: put something on air and take focus
 			studio.addSource("color", "Gray");
 			win->raise();

@@ -88,7 +88,7 @@ ColumnLayout {
                             width: 20
                             height: 20
                             radius: Theme.radiusSm
-                            color: Theme.surface // the picture under it can be of any colour
+                            color: Theme.solid.surface // the picture under it can be of any colour
                             GIcon {
                                 anchors.centerIn: parent
                                 scale: 0.75

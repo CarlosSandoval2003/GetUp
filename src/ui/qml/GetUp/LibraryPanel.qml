@@ -20,11 +20,11 @@ ColumnLayout {
     onKindChanged: confirmDelete = false
     onActiveIdChanged: confirmDelete = false
 
-    RowLayout {
+    GSegments {
         Layout.fillWidth: true
-        spacing: Theme.space1
-        GButton { Layout.fillWidth: true; text: "Scenes"; selected: root.kind === "collection"; Accessible.name: "Scene collections"; onClicked: root.kind = "collection" }
-        GButton { Layout.fillWidth: true; text: "Profiles"; selected: root.kind === "profile"; Accessible.name: "Profiles"; onClicked: root.kind = "profile" }
+        model: [{ key: "collection", label: "Scenes", name: "Scene collections" }, { key: "profile", label: "Profiles" }]
+        current: root.kind
+        onPicked: (key) => root.kind = key
     }
     Text {
         Layout.fillWidth: true

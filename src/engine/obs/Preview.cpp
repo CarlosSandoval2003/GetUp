@@ -201,6 +201,8 @@ void Preview::resize(uint32_t width, uint32_t height)
 
 void Preview::setEnabled(bool enabled) { obs_display_set_enabled(display_, enabled); }
 
+void Preview::setBars(uint32_t rgb) { obs_display_set_background_color(display_, 0xFF000000 | (rgb & 0xFF) << 16 | (rgb & 0xFF00) | rgb >> 16); } // libobs wants red in the lowest byte
+
 std::optional<CanvasPoint> Preview::toCanvas(int px, int py) const
 {
 	obs_video_info ovi{};

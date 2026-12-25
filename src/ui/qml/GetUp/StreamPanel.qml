@@ -109,7 +109,7 @@ SettingsPage {
                     GButton {
                         objectName: "destinationSwitch" + row.index
                         Layout.alignment: Qt.AlignVCenter
-                        Layout.preferredWidth: 88 // the same for Start, Stop and busy
+                        Layout.preferredWidth: 88 * Theme.textScale // the same for Start, Stop and busy
                         enabled: root.studio !== null && root.studio.engineReady && row.d.state !== "stopping"
                         text: row.on ? "Stop" : "Start"
                         danger: row.on
@@ -120,7 +120,7 @@ SettingsPage {
                 }
             }
         }
-        SettingsPage.Note { Layout.leftMargin: 0; text: "Go live starts the ticked ones together. Each has its own connection: if one drops, the others go on." }
+        SettingsPage.Note { Layout.leftMargin: 0; text: "Go live starts the ones that are on together. Each has its own connection: if one drops, the others go on." }
         SettingsPage.Note {
             objectName: "twitchText"
             visible: text !== ""
@@ -247,7 +247,7 @@ SettingsPage {
         SettingsPage.Note {
             visible: !!root.s.test
             color: Theme.warning
-            text: "Your channel does not go live while this is ticked. Twitch Inspector tells how the test arrives."
+            text: "Your channel does not go live while this is on. Twitch Inspector tells how the test arrives."
         }
         SettingsPage.Entry {
             visible: root.several || root.s.ownBitrate > 0
@@ -381,7 +381,7 @@ SettingsPage {
             objectName: "uploadText"
             visible: text !== ""
             color: root.planColor(Theme.textSecondary)
-            text: root.plan.count > 0 ? root.plan.uploadText : "Nothing to add up yet: no ticked destination is ready."
+            text: root.plan.count > 0 ? root.plan.uploadText : "Nothing to add up yet: no destination that is on is ready."
         }
         SettingsPage.Note {
             objectName: "encodingText"
