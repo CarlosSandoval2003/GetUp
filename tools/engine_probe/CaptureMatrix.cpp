@@ -304,13 +304,14 @@ int recordCapture(ObsRuntime &engine, const std::string &cls, const std::string 
 	else if (cls == "window") type = "window_capture", property = "window";
 	else if (cls == "video_device") type = "dshow_input", property = "video_device_id";
 	else if (cls == "game") type = "game_capture", property = "window"; // hooks the game's graphics API, so it needs time to attach
+	else if (cls == "address") type = "ffmpeg_source", property = "input"; // here 'exe' is the address
 	else return fail("unknown class");
 
-	std::string value, why;
+	std::string value = cls == "address" ? exe : "", why;
 	size_t count = 0;
-	if (!pickTarget(studio, type, property, cls == "display" || cls == "video_device" ? "" : exe, value, count, why))
+	if (value.empty() && !pickTarget(studio, type, property, cls == "display" || cls == "video_device" ? "" : exe, value, count, why))
 		return fail(why);
-	const std::string extra = cls == "game" ? ",\"capture_mode\":\"window\",\"priority\":1" : "";
+	const std::string extra = cls == "game" ? ",\"capture_mode\":\"window\",\"priority\":1" : cls == "address" ? ",\"is_local_file\":false" : "";
 
 	auto scene = studio.createScene("record capture");
 	auto src = studio.createSource(type, "record " + cls, "{\"" + property + "\":\"" + esc(value) + "\"" + extra + "}");

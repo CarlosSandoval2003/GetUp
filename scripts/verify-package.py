@@ -86,6 +86,8 @@ prebuilt = {c["name"]: hashlib.sha256("".join(hashlib.sha256((root / f).read_byt
             for c in manifest["components"] if "sha256" in c}  # of the hashes of its files, in the order of their names
 changed = [f"{c['name']}: {prebuilt[c['name']]}" for c in manifest["components"] if "sha256" in c and c["sha256"] != prebuilt[c["name"]]]
 check("what others compiled is what was recorded", prebuilt and not changed, "; ".join(changed))
+srt = next(c for c in manifest["components"] if c["name"] == "SRT")  # built here (cmake/deps), so its hash is another one each time
+check("SRT is the corrected version and not the one of the bundle of OBS", all(srt["version"].encode() in (root / f).read_bytes() for f in files if owners[f] == [srt]))
 unresolved = [c["name"] for c in manifest["components"] if not c["license"]]
 notices = (root / "licenses/THIRD-PARTY-NOTICES.txt").read_text("utf-8") if (root / "licenses/THIRD-PARTY-NOTICES.txt").is_file() else ""
 unnamed = [p["name"] for c in manifest["components"] if c["name"] not in ("GetUp", "Notices") for p in [c, *(c.get("inside", []) if c.get("inside") != "sbom" else [])] if f"\n{p['name']}" not in notices or f"License: {p['license']}\n" not in notices]

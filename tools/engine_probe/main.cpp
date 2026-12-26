@@ -7,6 +7,7 @@
 //   --fade                                  with --record-fixture: E6 transitions (6 s): red -> blue fade 1 s at 2 s, type changed
 //                                           to swipe while on air at 3.5 s, swipe back to red at 4 s (verify-fade.py)
 //   --capture-matrix <out.json> [--media f] [--include-camera] [--exe <game.exe>]   one real instance per source class, PASS/SKIP/FAIL
+//   --record-capture <file.mkv> --kind display|window|game|video_device|address [--exe <program.exe> | --media srt://...] [--duration-seconds N]   one source, recorded
 //   --record-audio <file.mkv> --audio-mode tone|devices|app [--seconds N] [--mic <device id|default|program.exe>] [--report f.json]   E2: Recorder + AudioMixer
 //   --stream <rtmp(s) url> --key K [--seconds N] [--delay S] [--expect-reconnect | --expect-error TEXT [--retries N] | --stop-in connecting|reconnecting] [--sessions N] [--trust-ca f.der] [--service TikTok] [--report f.json]   E3: Streamer + AudioMixer to a (local) server
 //   --streams <url>,<url>[,<url>,<url>] --key K [--second-kbps N] [--video-encoder ID]   P05-02: several servers at once, shared encoders
@@ -661,7 +662,7 @@ int main(int argc, char **argv)
 	if (doRecAudio) recAudio = fs::absolute(recAudio).string();
 	if (!reportFile.empty()) reportFile = fs::absolute(reportFile).string();
 	if (!trustCa.empty()) trustCa = fs::absolute(trustCa).string();
-	if (!media.empty()) media = fs::absolute(media).string();
+	if (!media.empty() && media.find("://") == std::string::npos) media = fs::absolute(media).string();
 	if (!record.empty()) record = fs::absolute(record).string();
 	if (doDual) {
 		dual.folder = fs::absolute(dual.folder);
@@ -711,7 +712,7 @@ int main(int argc, char **argv)
 			return runAudioProbe(engine, audioMode, recAudio, seconds, mic, reportFile);
 		if (doRecCap) {
 			std::string report;
-			const int rc = recordCapture(engine, kind, exe, recCap, duration, report);
+			const int rc = recordCapture(engine, kind, kind == "address" ? media : exe, recCap, duration, report);
 			std::puts(report.c_str());
 			return rc;
 		}

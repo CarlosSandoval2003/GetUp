@@ -1,7 +1,7 @@
 """E3 streaming evidence: run `getup_engine_probe --stream` against a loopback RTMP receiver and check what arrived.
 
 The receiver is ffmpeg itself in RTMP listen mode, or MediaMTX in the server and faults scenarios, bound to 127.0.0.1 only (nothing is downloaded, nothing leaves the machine but one DNS query for a reserved name in faults).
-usage: python -I scripts/verify-stream.py <ffmpeg-bin-dir> <getup_engine_probe.exe> --scenario basic|reconnect|delay|multi|app|destinations|together|formats|server|faults [--app GetUp.exe] [--soak minutes] [--mediamtx mediamtx.exe] [--json out.json]   (needs numpy)
+usage: python -I scripts/verify-stream.py <ffmpeg-bin-dir> <getup_engine_probe.exe> --scenario basic|reconnect|delay|multi|srt|app|destinations|together|formats|server|faults [--app GetUp.exe] [--soak minutes] [--mediamtx mediamtx.exe] [--json out.json]   (needs numpy)
 
 basic:     8 s stream; the received file must be H.264 + AAC, decode without errors, 60 fps, ~2 s keyframes, a 440 Hz tone,
            the key must not appear in the probe's output or report.
@@ -19,6 +19,8 @@ together:  P05-05, the real GetUp window with two streams, a recording and the r
            the quality of the stream all of them must carry the same packets; with its own, the recording can be paused without the streams.
            With --benchmark recording, or --benchmark preview or vertical --encoder ID: the processor time and skipped frames of each combination instead.
 app:       the real GetUp window (--selftest --stream-to) goes live through the controller, then the same file checks.
+srt:       the other way round: a media source of GetUp plays what ffmpeg sends over SRT with a passphrase, and it is recorded. It must be a moving
+           picture with its tone; with a wrong passphrase there must be nothing.
 delay:     the same stream with a 4 s delay reaches the receiver at least 3 s later than without delay.
 server:    P04-03, a real RTMP server (the pinned MediaMTX) over RTMP and over RTMPS: a viewer joins in the middle and gets the same
            checks as basic. The server refuses a wrong key; GetUp refuses a certificate that is untrusted, expired or for another host.
@@ -124,6 +126,36 @@ def finish(proc, timeout):
         proc.kill()
         proc.wait()
         return None
+
+
+def run_srt():
+    port, out = free_port(), work / "srt.mkv"
+    address = f"srt://127.0.0.1:{port}"
+    for tag, phrase in (("right", KEY), ("wrong", "not-the-passphrase")):
+        tx = subprocess.Popen([ffmpeg, "-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-f", "lavfi", "-i", "sine=440:sample_rate=48000",
+                               "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "mpegts",
+                               f"{address}?mode=listener&passphrase={KEY}&pbkeylen=16"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+        check(f"srt: the sender is waiting ({tag} passphrase)", tx.poll() is None)
+        p = subprocess.run([str(probe), "--record-capture", str(out if tag == "right" else work / "wrong.mkv"), "--kind", "address", "--media", f"{address}?passphrase={phrase}", "--duration-seconds", "5"],
+                           capture_output=True, text=True, timeout=90)
+        tx.kill()
+        tx.wait()
+        if p.returncode == 77:
+            sys.exit(77)
+        if tag == "wrong":
+            check("srt: nothing arrives with a wrong passphrase", p.returncode == 2 and "no frames" in p.stdout, p.stdout.strip()[:200])
+            continue
+        check("srt: the source has the size of the video", p.returncode == 0 and '"sourceWidth": 640, "sourceHeight": 360' in p.stdout, (p.stdout + p.stderr).strip()[:300])
+        if p.returncode:
+            continue
+        # The source is in the top left corner, in its own size. The first second is the connection.
+        hashes = run(ffmpeg, "-v", "error", "-ss", "1", "-t", "3", "-i", str(out), "-an", "-vf", "crop=640:360:0:0,fps=30,scale=64:36,format=gray", "-f", "framemd5", "-").decode().splitlines()
+        frames = [l.split(",")[-1].strip() for l in hashes if l and not l.startswith("#")]
+        check("srt: the picture moves", len(frames) >= 80 and len(set(frames)) >= len(frames) * 0.8, f"{len(set(frames))} different of {len(frames)}")
+        pcm = np.frombuffer(run(ffmpeg, "-v", "error", "-ss", "1", "-t", "3", "-i", str(out), "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"), np.int16).astype(float) / 32768
+        hz = np.argmax(np.abs(np.fft.rfft(pcm * np.hanning(len(pcm))))) * 48000 / len(pcm)
+        check("srt: the 440 Hz tone is intact", abs(hz - 440) < 5 and np.sqrt((pcm ** 2).mean()) > 0.02, f"{hz:.1f} Hz")
 
 
 def first_bytes_delay(out, t_launch, limit):
@@ -649,6 +681,8 @@ try:
               f"no delay {t0 and round(t0, 2)} s, delay {t4 and round(t4, 2)} s")
     elif scenario == "multi":
         run_multi(args[args.index("--video-encoder"):][:2] if "--video-encoder" in args else ())
+    elif scenario == "srt":
+        run_srt()
     elif scenario == "destinations":
         run_destinations(Path(args[args.index("--app") + 1]), int(args[args.index("--soak") + 1]) if "--soak" in args else 0)
     elif scenario == "together":

@@ -2435,7 +2435,7 @@ void StudioController::setSourceProperty(const QString &itemId, const QString &n
 	if (!findItem(itemId.toStdString(), item, src))
 		return report(Status{Error{"not_found", "That source is no longer in the scene.", {}}});
 	report(getup::obs::setProperty(*studio_, item.sourceId, name.toStdString(), value.toStdString()));
-	static const QRegularExpression withPassword("://[^/\\s@]*:[^/\\s]*@"); // the address of a network camera; it stays in the scene, where the source reads it
+	static const QRegularExpression withPassword("://[^/\\s@]*:[^/\\s]*@|[?&]passphrase="); // the address of a network camera, or of SRT; it stays in the scene, where the source reads it
 	if (value.contains(withPassword) && message_.isEmpty()) {
 		message_ = "This address has a password in it. It is saved with the scene in a file that can be read, so do not share that file.";
 		emit stateChanged();

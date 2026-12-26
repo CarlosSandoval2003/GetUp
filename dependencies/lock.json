@@ -41,6 +41,26 @@
       "usage": "runtime"
     },
     {
+      "name": "Mbed TLS (source, in place of the one of obs-deps; built by cmake/deps)",
+      "version": "3.6.8",
+      "url": "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2",
+      "sha256": "bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b",
+      "bytes": 5558127,
+      "platform": "windows-x64",
+      "license": "Apache-2.0 OR GPL-2.0-or-later",
+      "usage": "runtime"
+    },
+    {
+      "name": "SRT (source, in place of the one of obs-deps; built by cmake/deps)",
+      "version": "1.5.7",
+      "url": "https://github.com/Haivision/srt/archive/refs/tags/v1.5.7.tar.gz",
+      "sha256": "017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b",
+      "bytes": 1794204,
+      "platform": "windows-x64",
+      "license": "MPL-2.0",
+      "usage": "runtime"
+    },
+    {
       "name": "obs-deps prebuilt (windows-x86, upstream helpers)",
       "version": "2026-10-23",
       "url": "https://github.com/obsproject/obs-deps/releases/download/2026-10-23/windows-deps-2026-10-23-x86.zip",

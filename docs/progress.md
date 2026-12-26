@@ -68,7 +68,7 @@ Environment (2026-12-21): Windows 11 Home 10.0.26300 x64 · i7-11800H, 31.8 GB R
 | G08 | MET on this machine, with loopback servers | See "P08-06 and G08" below | The owner tries it with a game, a camera and both accounts |
 | P10-01 | PASS (dev machine) | See "P10-01" below: the folder and the portable ZIP, checked by ctest `package_complete`; the installer, checked by `scripts/verify-installer.py` | A PC without developer tools (G10). Not to be given to anyone without its source (ADR-0004) |
 | P10-02 | PASS (review by an engineer) | See "P10-02" below, ADR-0004, `LICENSE`, `licenses/THIRD-PARTY-NOTICES.txt` | The source next to the package on the day of a release (P11-01) |
-| P10-03 | PARTIAL | See "P10-03" below, ADR-0005; ctest `package_complete`, `redact_sentinels`, `app_preview_selftest` | Mbed TLS 3.6.8 and SRT 1.5.7: two downloads that need the owner's yes. Without them a stream key can be stolen by somebody in the middle of the network |
+| P10-03 | PASS (dev machine) | See "P10-03" below, ADR-0005; ctest `package_complete`, `redact_sentinels`, `app_preview_selftest`, `stream_server`, `stream_srt` | Look up the known flaws again before each release |
 | G02 | NOT PASSED (adapter-switch game test left) | Capture matrix `docs/test-reports/2026-12-21-P02-capture-matrix*.json`: PASS color/image/text/media/display/window; video_device PASS after the owner authorized it; real-content check PASS for full screen, Opera window and camera (`verify-capture.py`); game PASS on adapter 0 (PES 2013, real content) but FAIL on adapter 1 (mixed GPU). 2026-12-22: the GPU guidance and adapter setting now exist (see P02-06) | 2026-12-22 PES 2013 (adapter 0): alt-tab, borderless, minimize/restore and close/reopen PASS (see P02-06). Adapter switch + restart in the app: adapter 0 picture, adapter 1 none (see P02-06). Left: the matching case (game on the NVIDIA GPU via Windows graphics settings + GetUp on adapter 1), exclusive fullscreen if a game offers it. Then decide G02 |
 
 Statuses: TODO, IN_PROGRESS, PASS, FAIL, BLOCKED, UNVERIFIED, NOT_APPLICABLE.
@@ -446,15 +446,15 @@ What PLAN.md asks for, one by one. The decisions and the known flaws of the libr
 | Crash dumps | GetUp writes none. The report that Windows may send to Microsoft goes without the memory; checked with `WerGetFlags` |
 | No automatic broadcast | Only the Go live button. No shortcut can start a stream, and the test options refuse any address but `127.0.0.1` (tried with two others: exit 2) |
 | Vault | Read again: DPAPI for this Windows user, atomic writes, names of files checked, no plain fallback. Nothing to change |
-| Secrets in config | Keys never (sentinels of `persist_restart`). The address of a network camera with a password does stay in the scene file; GetUp now says so |
+| Secrets in config | Keys never (sentinels of `persist_restart`). The address of a network camera or of SRT with a password does stay in the scene file; GetUp now says so |
 | Settings validation | Read again: size limit, JSON checked, ids checked, `.bak` of before. Nothing to change |
-| Dependency integrity | The downloads had their SHA-256. What others compiled (FFmpeg, x264, curl, SRT, librist, zlib, Qt) now has a hash in the manifest that every package is compared with. ASLR and DEP in every file |
-| Network and TLS | Certificates and host names were tested in P04. **Open:** the known flaws of Mbed TLS 3.6.4 and SRT 1.5.2 |
+| Dependency integrity | The downloads had their SHA-256. What others compiled (FFmpeg, x264, curl, librist, zlib, Qt) now has a hash in the manifest that every package is compared with. ASLR and DEP in every file |
+| Network and TLS | **Was failing:** known flaws in Mbed TLS 3.6.4 and SRT 1.5.2. Now 3.6.8 and 1.5.7, built by `cmake/deps`. `stream_server` again: a certificate that is untrusted, expired or of another host is refused (38 of 38). New `stream_srt`: a source plays a SRT video with a passphrase, and nothing with a wrong one (6 of 6, also with the old library) |
 | Outputs in the background | Not looked at again: ending while live, and what is left after closing, are in the tests of P04 and P05 |
 
 - OBS was built again with two of its own options (README.md); its code is not changed.
-- Evidence (final code): build without compiler warnings; the whole suite, 56 of 56 in 934 s; the self-test, 643 checks, 0 failed; `verify-package.py` on the ZIP and `verify-installer.py` on the installer, all passed.
-- UNVERIFIED: a real crash with a report sent by Windows (only the flag was read back); a PC with other programs that put their DLLs into GetUp, such as overlays; a real network camera.
+- Evidence (final code): build without compiler warnings; the whole suite with the new Mbed TLS and SRT, 57 of 57 in 960 s; the self-test, 643 checks, 0 failed; `verify-package.py` on the ZIP and `verify-installer.py` on the installer, all passed.
+- UNVERIFIED: RTMPS with the new Mbed TLS against the real servers of a platform (tested with a server on this PC); the CI, which now also builds `cmake/deps`; a real crash with a report sent by Windows (only the flag was read back); a PC with other programs that put their DLLs into GetUp, such as overlays; a real network camera.
 
 ## P10-02 (2026-12-25; `ponytail`, `ui-ux-pro-max` and `frontend-design` active)
 - **What each file carries was asked to the files, not assumed:** the license and the build options that FFmpeg answers, the libraries that each DLL of the package asks for, the link lines of the 26 projects of OBS, and the inventory (`sbom`) of Qt 6.10.3. 10 components, 29 parts inside those of OBS and FFmpeg, and 44 inside Qt.

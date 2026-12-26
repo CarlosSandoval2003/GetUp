@@ -11,6 +11,8 @@ git clone --recursive <repo> GetUp; cd GetUp
 # 1. Stock OBS 33.0.3 (about 16 minutes on the validation machine; downloads obs-deps, Qt6, CEF)
 Push-Location third_party/obs-studio
 cmake --preset windows-x64 "-DENABLE_SERVICE_UPDATES=OFF" "-DCOMPAT_URL="   # without them it asks obsproject.com for new lists at every start
+cmake -S ../../cmake/deps -B ../../out/deps -G "Visual Studio 18 2026" -A x64 -T "v143,version=14.44"   # corrected Mbed TLS and SRT over the ones of obs-deps (ADR-0005)
+cmake --build ../../out/deps --config Release
 cmake --build --preset windows-x64
 Pop-Location
 # 2. Qt 6.10.3 with Quick/QML (obs-deps Qt has none); cmake/QtRuntime.cmake expects this default path
