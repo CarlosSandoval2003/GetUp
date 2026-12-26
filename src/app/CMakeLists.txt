@@ -9,6 +9,9 @@ add_custom_command(
   POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory "${GETUP_STAGE_DIR}/bin/64bit"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:GetUp> "${GETUP_STAGE_DIR}/bin/64bit/"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/camera-off.png" "${GETUP_STAGE_DIR}/core/win-dshow/data/placeholder.png" # OBS's has its logo
+  COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_SOURCE_DIR}/licenses" "${GETUP_STAGE_DIR}/licenses"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/LICENSE" "${GETUP_STAGE_DIR}/licenses/LICENSE.txt"
 )
 set(_app_env "PATH=path_list_prepend:${GETUP_QT_ROOT}/bin" "QT_FORCE_STDERR_LOGGING=set:1") # without a console Qt would log to the debugger only
 

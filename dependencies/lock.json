@@ -7,7 +7,7 @@
     "tag": "33.0.3",
     "commit": "f2aa9ce69caa7239ef26660b5889de4f53d9880e",
     "submodulePath": "third_party/obs-studio",
-    "license": "GPL-2.0-or-later (verify in P10-02)",
+    "license": "GPL-2.0-or-later",
     "usage": "runtime"
   },
   "toolchain": {
@@ -37,7 +37,7 @@
       "sha256": "7508972a867a0ef68c26cd8bdba61fd999edd0a92fa9eb9585774de9bf51bfbe",
       "bytes": 66897084,
       "platform": "windows-x64",
-      "license": null,
+      "license": "one for each part, see runtime-manifest.json",
       "usage": "runtime"
     },
     {
@@ -47,7 +47,7 @@
       "sha256": "bca7f4d6603028a7ac9cfa6a88aa3ff0e9402627593633e26cc0b3a5e5312a9b",
       "bytes": 1189170,
       "platform": "windows-x86",
-      "license": null,
+      "license": "MIT (Detours), Apache-2.0 OR MIT (Vulkan)",
       "usage": "runtime"
     },
     {
@@ -58,7 +58,7 @@
       "sha256": "78cd7a138464bb6edcdd3b85fcd63a5a7c69e369629963f3bc395bab74fb3f47",
       "bytes": 260799796,
       "platform": "windows-x64",
-      "license": null,
+      "license": "LGPL-3.0-only OR GPL",
       "usage": "runtime"
     },
     {
@@ -69,7 +69,7 @@
       "sha256": "3f120367db3f2314041fef20e67904e5c2c2adf550addbd0e1d2cbbac20a8b9a",
       "bytes": 351606558,
       "platform": "windows-x64",
-      "license": null,
+      "license": "BSD-3-Clause, and those of its CREDITS.html",
       "usage": "build-only until the browser source is approved (PLAN 0.3)"
     },
     {
@@ -93,7 +93,7 @@
       "installPath": "%LOCALAPPDATA%/Qt/6.10.3/msvc2022_64",
       "sha256": null,
       "hashNote": "aqtinstall verified archives against the repository checksums; per-archive SHA-256 not recorded yet",
-      "license": null,
+      "license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only; its tools GPL-3.0-only with an exception",
       "usage": "runtime",
       "platform": "windows-x64",
       "note": "6.11.x not installable with aqtinstall 3.3.0 (repository layout changed: Updates.xml fetch fails)"
@@ -117,12 +117,9 @@
       "bytes": 2363925,
       "path": "dependencies/downloads/nsis-3.13/nsis-3.13/makensis.exe",
       "platform": "windows-x64",
-      "license": "zlib/libpng; LZMA module CPL-1.0 with an exception (its code runs inside the installer; verify in P10-02)",
+      "license": "zlib/libpng; LZMA module CPL-1.0 with an exception for the programs that it installs",
       "usage": "build-only, except the installer stub"
     }
   ],
-  "pending": [
-    "font and icon licenses (P07-01)",
-    "per-artifact license audit (P10-02)"
-  ]
+  "pending": []
 }

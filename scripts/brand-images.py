@@ -1,4 +1,4 @@
-"""Makes the images of the welcome page (src/ui/images) and of the installer (cmake/installer) from the brand kit (assets/brand). Run it again only when the logo changes.
+"""Makes the images of the welcome page (src/ui/images) of the installer (cmake/installer) and of the virtual camera (src/app) from the brand kit (assets/brand). Run it again only when the logo changes.
 
 usage: python scripts/brand-images.py      (needs Pillow; GetUp itself does not)
 The star gets a layer of its own, so that BrandLogo.qml can move it. The numbers here and there are pixels of the kit's 1448x1086 wordmark.
@@ -41,6 +41,18 @@ side = Image.new("RGB", (328, 628), "#101116")  # the installer's last page, at 
 mark = Image.open(root / "assets/brand/02-Isotype/GetUp-G-Orbit-Transparent.png").convert("RGBA")
 mark.putalpha(mark.getchannel("A").point(lambda a: 0 if a <= 10 else a))
 mark = mark.crop(mark.getchannel("A").getbbox())
+full = mark.copy()
 mark.thumbnail((232, 232), Image.LANCZOS)
 side.paste(mark, ((side.width - mark.width) // 2, (side.height - mark.height) // 2), mark)
 side.save(root / "cmake/installer/side.bmp")
+
+off = Image.new("RGB", (3840, 2160), "#101116")  # what other programs see while the virtual camera is off, in place of OBS's logo
+full.thumbnail((960, 960), Image.LANCZOS)
+off.paste(full, ((off.width - full.width) // 2, 420), full)
+pen = ImageDraw.Draw(off)
+x, y, u, grey = 1760, 1440, 20, "#9AA1AF"  # the camera of GIcon.qml, a 16 x 16 grid, but solid: it is seen small in a call
+pen.rounded_rectangle((x + 1 * u, y + 3.5 * u, x + 10.5 * u, y + 12.5 * u), 1.5 * u, fill=grey)
+pen.polygon([(x + 11.2 * u, y + 7 * u), (x + 15 * u, y + 4.6 * u), (x + 15 * u, y + 11.4 * u), (x + 11.2 * u, y + 9 * u)], fill=grey)
+pen.line([(x + 2.4 * u, y + 0.6 * u), (x + 15.4 * u, y + 13.6 * u)], fill="#101116", width=round(1.6 * u))
+pen.line([(x + 1.2 * u, y + 1.2 * u), (x + 14.8 * u, y + 14.8 * u)], fill=grey, width=round(1.5 * u))
+off.resize((1920, 1080), Image.LANCZOS).save(root / "src/app/camera-off.png", optimize=True)

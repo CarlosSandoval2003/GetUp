@@ -1,10 +1,44 @@
 {
   "schemaVersion": 1,
-  "note": "What the package may hold, by origin (PLAN.md 13.1). scripts/verify-package.py fails on a file that no component names, on a component without files and on a library that is neither in the package nor in 'windows'. The SHA-256 of each file changes with every build, so --write puts them in a file next to the package. A null license is not resolved yet (P10-02); do not guess it.",
+  "note": "What the package may hold, by origin (PLAN.md 13.1). scripts/verify-package.py fails on a file that no component names, on a component without files and on a library that is neither in the package nor in 'windows'. The SHA-256 of each file changes with every build, so --write puts them in a file next to the package. 'inside' is what is linked into the files of a component, taken from the link lines of the projects of OBS and from the build options that FFmpeg answers; for Qt it comes from its own inventory (sbom). scripts/notices.py writes licenses/THIRD-PARTY-NOTICES.txt from here: run it after a change. 'texts' are files of this repository or of the pinned dependencies ({deps} is third_party/obs-studio/.deps/obs-deps-2026-10-23-x64/licenses); with #header, only the notice at the top of that source file.",
   "components": [
-    { "name": "GetUp", "version": "0.0.1", "license": null, "files": ["bin/64bit/GetUp.exe"] },
+    { "name": "GetUp", "version": "0.0.1", "license": "GPL-3.0-or-later", "files": ["bin/64bit/GetUp.exe", "licenses/LICENSE.txt"] },
     {
-      "name": "OBS Studio", "version": "33.0.3", "license": "GPL-2.0-or-later (verify in P10-02)",
+      "name": "OBS Studio", "version": "33.0.3", "license": "GPL-2.0-or-later",
+      "copyright": "Lain Bailey <lain@obsproject.com> and the contributors of OBS Studio",
+      "source": "https://github.com/obsproject/obs-studio, commit f2aa9ce69caa7239ef26660b5889de4f53d9880e, with its submodules. Not changed, except that the picture of the virtual camera is GetUp's.",
+      "texts": ["third_party/obs-studio/COPYING"],
+      "inside": [
+        { "name": "pthreads-win32", "license": "LGPL-2.1-or-later", "texts": ["third_party/obs-studio/deps/w32-pthreads/COPYING", "third_party/obs-studio/deps/w32-pthreads/COPYING.LIB"] },
+        { "name": "librtmp", "license": "LGPL-2.1-or-later", "texts": ["third_party/obs-studio/plugins/obs-outputs/librtmp/rtmp.c#header", "third_party/obs-studio/plugins/obs-outputs/librtmp/COPYING"] },
+        { "name": "libdshowcapture", "license": "LGPL-2.1-or-later", "texts": ["third_party/obs-studio/deps/libdshowcapture/src/dshowcapture.hpp#header", "third_party/obs-studio/deps/libdshowcapture/src/COPYING"] },
+        { "name": "capture-device-support", "license": "MIT", "texts": ["third_party/obs-studio/deps/libdshowcapture/src/external/capture-device-support/LICENSE"] },
+        { "name": "libcaption", "license": "MIT", "texts": ["third_party/obs-studio/deps/libcaption/LICENSE.txt"] },
+        { "name": "libnsgif", "license": "MIT", "texts": ["third_party/obs-studio/libobs/graphics/libnsgif/LICENSE.libnsgif"] },
+        { "name": "media-playback", "license": "ISC", "texts": ["third_party/obs-studio/shared/media-playback/LICENSE.media-playback"] },
+        { "name": "happy-eyeballs", "license": "MIT", "texts": ["third_party/obs-studio/shared/happy-eyeballs/happy-eyeballs.c#header"] },
+        { "name": "Intel QuickSync samples", "license": "BSD-3-Clause", "texts": ["third_party/obs-studio/plugins/obs-qsv11/obs-qsv11-LICENSE.txt"] },
+        {
+          "name": "Single files with a notice of their own", "license": "ISC",
+          "texts": [
+            "third_party/obs-studio/libobs/util/utf8.c#header", "third_party/obs-studio/libobs/util/util_uint64.h#header", "third_party/obs-studio/libobs/util/crc32.c#header",
+            "third_party/obs-studio/libobs/util/pipe.c#header", "third_party/obs-studio/libobs/util/buffered-file-serializer.c#header",
+            "third_party/obs-studio/plugins/obs-ffmpeg/obs-ffmpeg-source.c#header", "third_party/obs-studio/plugins/obs-ffmpeg/obs-ffmpeg-rist.h#header",
+            "third_party/obs-studio/plugins/obs-ffmpeg/obs-ffmpeg-srt.h#header"
+          ]
+        },
+        { "name": "RNNoise", "license": "BSD-3-Clause", "texts": ["{deps}/rnnoise/COPYING"] },
+        { "name": "SpeexDSP", "license": "BSD-3-Clause", "texts": ["{deps}/speexdsp/COPYING"] },
+        { "name": "Jansson", "license": "MIT", "texts": ["{deps}/jansson/LICENSE"] },
+        { "name": "uthash", "license": "BSD-1-Clause", "texts": ["{deps}/uthash/LICENSE"] },
+        { "name": "SIMDe", "license": "MIT AND CC0-1.0", "texts": ["{deps}/simde/COPYING", "{deps}/simde/CC0-1.0.txt"] },
+        { "name": "Mbed TLS", "license": "Apache-2.0 OR GPL-2.0-or-later", "texts": ["{deps}/mbedtls/LICENSE"] },
+        { "name": "Detours", "license": "MIT", "texts": ["{deps}/detours/LICENSE.md"] },
+        { "name": "Vulkan headers and loader library", "license": "Apache-2.0 OR MIT", "texts": ["{deps}/vulkansdk/LICENSE.txt"] },
+        { "name": "NVIDIA codec headers", "license": "MIT", "texts": ["{deps}/nv-codec-headers/LICENSE"] },
+        { "name": "AMD AMF headers", "license": "MIT", "texts": ["{deps}/amf/LICENSE.txt"] },
+        { "name": "Intel VPL", "license": "MIT", "texts": ["{deps}/vpl/LICENSE.txt"] }
+      ],
       "files": [
         "bin/64bit/obs.dll", "bin/64bit/libobs-*.dll", "bin/64bit/w32-pthreads.dll", "bin/64bit/obs-ffmpeg-mux.exe",
         "bin/64bit/obs-amf-test.exe", "bin/64bit/obs-nvenc-test.exe", "bin/64bit/obs-qsv-test.exe", "data/libobs/*",
@@ -13,25 +47,62 @@
       ]
     },
     {
-      "name": "FFmpeg (obs-deps 2026-10-23)", "version": "avcodec 62.28.102", "license": null,
+      "name": "FFmpeg (obs-deps 2026-10-23)", "version": "8.1.2", "license": "GPL-3.0-or-later",
+      "copyright": "The FFmpeg developers",
+      "source": "https://github.com/FFmpeg/FFmpeg, tag n8.1.2, with the patches and the options of https://github.com/obsproject/obs-deps, tag 2026-10-23. Built with --enable-gpl and --enable-version3: that is what makes it version 3.",
+      "texts": ["dependencies/licenses/GPL-3.0.txt"],
+      "inside": [
+        { "name": "LAME", "license": "LGPL-2.0-or-later", "texts": ["{deps}/lame/COPYING"] },
+        { "name": "Opus", "license": "BSD-3-Clause", "texts": ["{deps}/opus/COPYING"] },
+        { "name": "Ogg", "license": "BSD-3-Clause", "texts": ["{deps}/libogg/COPYING"] },
+        { "name": "Vorbis", "license": "BSD-3-Clause", "texts": ["{deps}/libvorbis/COPYING"] },
+        { "name": "Theora", "license": "BSD-3-Clause", "texts": ["{deps}/libtheora/COPYING", "{deps}/libtheora/LICENSE"] },
+        { "name": "libvpx", "license": "BSD-3-Clause", "texts": ["{deps}/libvpx/LICENSE", "{deps}/libvpx/PATENTS", "{deps}/libvpx/libyuv/LICENSE", "{deps}/libvpx/x86inc/LICENSE"] },
+        {
+          "name": "libaom", "license": "BSD-2-Clause",
+          "texts": ["{deps}/aom/LICENSE", "{deps}/aom/PATENTS", "{deps}/aom/fastfeat/LICENSE", "{deps}/aom/libyuv/LICENSE", "{deps}/aom/vector/LICENSE", "{deps}/aom/x86inc/LICENSE"]
+        },
+        {
+          "name": "SVT-AV1", "license": "BSD-3-Clause-Clear",
+          "texts": ["{deps}/svt-av1/LICENSE.md", "{deps}/svt-av1/PATENTS.md", "{deps}/svt-av1/cpuinfo/LICENSE", "{deps}/svt-av1/fastfeat/LICENSE", "{deps}/svt-av1/safestringlib/LICENSE"]
+        }
+      ],
       "files": [
         "bin/64bit/avcodec-62.dll", "bin/64bit/avdevice-62.dll", "bin/64bit/avfilter-11.dll", "bin/64bit/avformat-62.dll",
         "bin/64bit/avutil-60.dll", "bin/64bit/swresample-6.dll", "bin/64bit/swscale-9.dll"
       ]
     },
-    { "name": "x264 (obs-deps 2026-10-23)", "version": "164.3106", "license": null, "files": ["bin/64bit/libx264-164.dll"] },
-    { "name": "curl (obs-deps 2026-10-23)", "version": "8.12.1", "license": null, "files": ["bin/64bit/libcurl.dll"] },
-    { "name": "SRT (obs-deps 2026-10-23)", "version": "1.5.2", "license": null, "files": ["bin/64bit/srt.dll"] },
-    { "name": "librist (obs-deps 2026-10-23)", "version": null, "license": null, "files": ["bin/64bit/librist.dll"] },
-    { "name": "libdatachannel (obs-deps 2026-10-23)", "version": null, "license": null, "files": ["bin/64bit/datachannel.dll"] },
-    { "name": "zlib (obs-deps 2026-10-23)", "version": "1.3.1", "license": null, "files": ["bin/64bit/zlib.dll"] },
+    { "name": "x264 (obs-deps 2026-10-23)", "version": "164.3106", "license": "GPL-2.0-or-later",
+      "copyright": "The x264 project", "source": "https://code.videolan.org/videolan/x264, commit eaa68fa", "texts": ["{deps}/x264/COPYING"],
+      "files": ["bin/64bit/libx264-164.dll"] },
+    { "name": "curl (obs-deps 2026-10-23)", "version": "8.12.1", "license": "curl", "source": "https://github.com/curl/curl", "texts": ["{deps}/curl/COPYING"],
+      "files": ["bin/64bit/libcurl.dll"] },
+    { "name": "SRT (obs-deps 2026-10-23)", "version": "1.5.2", "license": "MPL-2.0", "copyright": "Haivision Systems Inc.",
+      "source": "https://github.com/Haivision/srt/tree/v1.5.2", "texts": ["{deps}/srt/LICENSE"],
+      "files": ["bin/64bit/srt.dll"] },
+    { "name": "librist (obs-deps 2026-10-23)", "version": "0.2.7", "license": "BSD-2-Clause", "source": "https://code.videolan.org/rist/librist, commit 809390b", "texts": ["{deps}/librist/COPYING"],
+      "files": ["bin/64bit/librist.dll"] },
+    { "name": "zlib (obs-deps 2026-10-23)", "version": "1.3.1", "license": "Zlib", "source": "https://github.com/madler/zlib/tree/v1.3.1", "texts": ["{deps}/zlib/README"],
+      "files": ["bin/64bit/zlib.dll"] },
     {
-      "name": "Qt", "version": "6.10.3", "license": null,
+      "name": "Qt", "version": "6.10.3", "license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "copyright": "The Qt Company Ltd. and other contributors",
+      "source": "https://code.qt.io/qt/qtbase.git, commit 7ddbc87d8e14ce51d2957ea72d0a6077593d5ff4, and https://code.qt.io/qt/qtdeclarative.git, commit 3a714efe0672ae1ba06f09864f64957560c69b91. Not changed; its libraries are separate files that can be replaced.",
+      "texts": ["dependencies/licenses/LGPL-3.0.txt", "dependencies/licenses/GPL-3.0.txt"],
+      "inside": "sbom",
       "files": ["bin/64bit/Qt6*.dll", "bin/64bit/platforms/qwindows.dll", "bin/64bit/imageformats/*.dll", "bin/64bit/qml/*"]
     },
     {
-      "name": "Microsoft Visual C++ runtime (VC143 CRT)", "version": "14.44.35211", "license": null,
+      "name": "Microsoft Visual C++ runtime (VC143 CRT)", "version": "14.44.35211", "license": "Microsoft Software License Terms (distributable code of Visual Studio)",
+      "copyright": "Microsoft Corporation", "source": "Not free software: files of the compiler, not changed, that Microsoft lets a program carry with it. https://visualstudio.microsoft.com/license-terms/",
       "files": ["bin/64bit/msvcp140*.dll", "bin/64bit/vcruntime140*.dll", "bin/64bit/concrt140.dll"]
+    },
+    { "name": "Notices", "version": "", "license": "The texts of the licenses above", "files": ["licenses/THIRD-PARTY-NOTICES.txt"] }
+  ],
+  "installer": [
+    {
+      "name": "NSIS (only in the installer)", "version": "3.13", "license": "Zlib; its LZMA module CPL-1.0, with an exception for the programs that it installs",
+      "source": "https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/", "texts": ["dependencies/downloads/nsis-3.13/nsis-3.13/COPYING"]
     }
   ],
   "windows": [

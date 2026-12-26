@@ -27,12 +27,12 @@ function Copy-Tree($src, $dst, [string[]]$excludeDirs = @(), [string[]]$excludeF
 # Engine DLLs + FFmpeg/x264/curl deps. No Qt, no OBS frontend executable (GetUp has its own UI).
 Copy-Tree (Join-Path $rd 'bin\64bit') (Join-Path $Out 'bin\64bit') `
   -excludeDirs 'iconengines','imageformats','platforms','styles' `
-  -excludeFiles 'obs64.exe','obs64.pdb','Qt6*.dll','obs-frontend-api.*','obs-scripting.*','lua51.dll'
+  -excludeFiles 'obs64.exe','obs64.pdb','Qt6*.dll','obs-frontend-api.*','obs-scripting.*','lua51.dll','datachannel.dll' # the last one is of obs-webrtc
 Copy-Tree (Join-Path $rd 'data') (Join-Path $Out 'data') -excludeDirs 'obs-scripting','obs-studio'
 foreach ($m in $modules) {
   $s = Join-Path $rd "core\$m"
   if (-not (Test-Path $s)) { throw "Allowlisted module missing in OBS build: $m" }
-  Copy-Tree $s (Join-Path $Out "core\$m")
+  Copy-Tree $s (Join-Path $Out "core\$m") -excludeFiles 'placeholder.png' # OBS's logo; src/app/CMakeLists.txt puts GetUp's picture
 }
 $LASTEXITCODE = 0
 "Staged $($modules.Count) modules + engine to $Out"

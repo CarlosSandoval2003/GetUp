@@ -117,6 +117,7 @@ class StudioController : public QObject {
 	// stays until one works.
 	Q_PROPERTY(QVariantMap saving READ saving NOTIFY savingChanged)
 	Q_PROPERTY(QString dataFolder READ dataFolder CONSTANT)
+	Q_PROPERTY(QUrl notices READ notices CONSTANT) // who made what GetUp carries, and the licenses (scripts/notices.py)
 	Q_PROPERTY(QVariantList videoEncoders READ videoEncoders NOTIFY recordingChanged)
 	Q_PROPERTY(QVariantList containers READ containers CONSTANT) // recording formats: [{key, label, multiTrack}]
 	Q_PROPERTY(QVariantList audioEncoders READ audioEncoders NOTIFY recordingChanged)
@@ -182,6 +183,7 @@ public:
 	QString notice() const { return notice_; }
 	QVariantMap saving() const { return saving_; }
 	QString dataFolder() const { return QDir::toNativeSeparators(dataDir_); }
+	QUrl notices() const;
 	QVariantList destinations() const { return destinationList_; }
 	QVariantMap streamPlan() const { return streamPlan_; }
 	QVariantMap streaming() const { return streaming_; }

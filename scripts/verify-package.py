@@ -4,8 +4,9 @@ usage: python -I scripts/verify-package.py <folder, or .zip> [--write files.json
        python -I scripts/verify-package.py <build folder> --cmake <cmake.exe> --config RelWithDebInfo      installs it first
 A .zip and a build go to a temporary folder with a space and an accent in its name, as the one of a user can have.
  1. every file belongs to one component of dependencies/runtime-manifest.json, and every component is there
- 2. every library that a program or a library asks for is in the folder, or is one that Windows brings
- 3. started with only Windows on the PATH and no Qt settings, the engine loads all its modules, and none of what GetUp brings comes from another place
+ 2. every component has a license that somebody looked at, and is in the notices; no logo of OBS
+ 3. every library that a program or a library asks for is in the folder, or is one that Windows brings
+ 4. started with only Windows on the PATH and no Qt settings, the engine loads all its modules, and none of what GetUp brings comes from another place
 """
 import argparse
 import ctypes
@@ -71,6 +72,12 @@ wrong = [f for f, o in owners.items() if len(o) != 1]
 check("every file belongs to one component", files and not wrong, ", ".join(wrong[:8]) or f"{len(files)} files")
 unused = [g for c in manifest["components"] for g in c["files"] if not any(fnmatchcase(f, g) for f in files)]
 check("every component is complete", not unused, ", ".join(unused))
+unresolved = [c["name"] for c in manifest["components"] if not c["license"]]
+notices = (root / "licenses/THIRD-PARTY-NOTICES.txt").read_text("utf-8") if (root / "licenses/THIRD-PARTY-NOTICES.txt").is_file() else ""
+unnamed = [p["name"] for c in manifest["components"] if c["name"] not in ("GetUp", "Notices") for p in [c, *(c.get("inside", []) if c.get("inside") != "sbom" else [])] if f"\n{p['name']}" not in notices or f"License: {p['license']}\n" not in notices]
+check("every component has a license and is in the notices", not unresolved and not unnamed, ", ".join(unresolved + unnamed))
+camera = root / "core/win-dshow/data/placeholder.png"
+check("the virtual camera shows GetUp's picture, not OBS's logo", camera.is_file() and camera.read_bytes() == (Path(__file__).resolve().parent.parent / "src/app/camera-off.png").read_bytes())
 strays = [f for f in files if f.lower().endswith((".pdb", ".lib", ".exp", ".ilk")) or "test" in f.lower() and not f.endswith(("obs-amf-test.exe", "obs-nvenc-test.exe", "obs-qsv-test.exe"))]
 check("no symbols and no tests", not strays, ", ".join(strays[:8]))
 

@@ -40,4 +40,8 @@ The installer is only made when NSIS 3.13 is unzipped in `dependencies/downloads
 
 What goes in is in `cmake/Package.cmake`, what may be there in `dependencies/runtime-manifest.json`, and what the installer does in `cmake/installer/NSIS.template.in`.
 
-Licensing is not audited yet (PLAN.md 13.2), so do not give the package to anyone.
+The licenses of what goes in were looked at one by one (`docs/adr/0004-licenses.md`), and `licenses/THIRD-PARTY-NOTICES.txt`, which `scripts/notices.py` writes, goes in the package.
+
+## License
+
+GetUp is free software: you can redistribute it and change it under the terms of the GNU General Public License, version 3 or (at your option) any later version. It comes without any warranty. The text is in `LICENSE`. Whoever gives a copy to someone has to give the source with it too, of GetUp and of what it carries (ADR-0004).

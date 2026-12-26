@@ -98,6 +98,16 @@ SettingsPage {
                 : (root.report.toString() !== "" ? "Saved. " : "") + "A text file with your settings, the last errors and what the engine wrote, for whoever helps you. GetUp does not send it to anyone. Stream keys, server paths and your Windows user name are taken out. The names of your sources, devices, programs and files are in it, so read it before you share it."
         }
     }
+    SettingsPage.Group {
+        title: "About GetUp"
+        SettingsPage.Entry {
+            label: "Licenses"
+            also: "version credits notices open source OBS FFmpeg Qt"
+            GButton { objectName: "openNotices"; text: "Open the licenses"; enabled: root.studio !== null; onClicked: Qt.openUrlExternally(root.studio.notices) }
+            Item { Layout.fillWidth: true }
+        }
+        SettingsPage.Note { text: "GetUp " + Qt.application.version + " is free software under the GNU GPL, version 3 or later, and comes without warranty. Its engine is the one of OBS Studio, and it uses FFmpeg, x264, Qt and the work of others. The file says who they are and under which license. GetUp is not part of those projects." }
+    }
     FileDialog {
         id: where
         title: "Save the report"

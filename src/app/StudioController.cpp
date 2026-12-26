@@ -756,6 +756,7 @@ void StudioController::pollVirtualCam()
 	emit virtualCamChanged();
 }
 
+QUrl StudioController::notices() const { return QUrl::fromLocalFile(QDir::cleanPath(QCoreApplication::applicationDirPath() + "/../../licenses/THIRD-PARTY-NOTICES.txt")); }
 QString StudioController::appDocPath() const { return QDir(dataDir_).filePath("config/app.json"); }
 
 bool StudioController::saveAppDoc()

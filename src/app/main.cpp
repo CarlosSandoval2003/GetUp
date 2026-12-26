@@ -21,6 +21,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QMouseEvent>
+#include <QIcon>
 #include <QPixmap>
 #include <QScreen>
 #include <QQmlApplicationEngine>
@@ -651,6 +652,8 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		studio.setStreamSetting("key", "SENTINEL_REPORT_KEY");
 		QQuickWindow *settings = openSettings(win, "advanced");
 		check(shownItem(settings->contentItem(), "saveReport") && !shownItem(settings->contentItem(), "openReport"), "Advanced has the report");
+		check(shownItem(settings->contentItem(), "openNotices") && QFile::exists(studio.notices().toLocalFile()), "and opens the licenses, which are there");
+		check(!QGuiApplication::windowIcon().availableSizes().isEmpty(), "the dialogs have the icon of GetUp");
 		QQuickItem *panel = shownItem(settings->contentItem(), "saveReport");
 		while (panel && !panel->property("report").isValid())
 			panel = panel->parentItem();
@@ -3876,6 +3879,13 @@ int main(int argc, char *argv[])
 	QGuiApplication app(argc, argv);
 	QGuiApplication::setApplicationName("GetUp");
 	QGuiApplication::setApplicationVersion(GETUP_VERSION);
+	QIcon icon; // Windows gives the one of the program to the main window, but not to the dialogs
+	for (int size : {16, 20, 24, 32, 48, 256})
+		if (HICON h = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), L"IDI_ICON1", IMAGE_ICON, size, size, 0))) {
+			icon.addPixmap(QPixmap::fromImage(QImage::fromHICON(h)));
+			DestroyIcon(h);
+		}
+	QGuiApplication::setWindowIcon(icon);
 	QFont font = QGuiApplication::font(); // DESIGN 3.2; Segoe UI where the variable font is missing
 	font.setFamilies({"Segoe UI Variable Text", "Segoe UI"});
 	QGuiApplication::setFont(font);

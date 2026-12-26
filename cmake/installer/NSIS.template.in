@@ -27,7 +27,7 @@ VIAddVersionKey "ProductName" "GetUp"
 VIAddVersionKey "FileDescription" "GetUp Setup"
 VIAddVersionKey "FileVersion" "@CPACK_PACKAGE_VERSION@"
 VIAddVersionKey "ProductVersion" "@CPACK_PACKAGE_VERSION@"
-VIAddVersionKey "LegalCopyright" ""
+VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
 
 !define MUI_ICON "@CPACK_NSIS_MUI_ICON@"
 !define MUI_UNICON "@CPACK_NSIS_MUI_ICON@"
