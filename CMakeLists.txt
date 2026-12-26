@@ -27,5 +27,6 @@ add_subdirectory(tests/unit)
 add_subdirectory(tests/engine)
 add_subdirectory(tests/storage)
 add_subdirectory(tools/engine_probe)
+include(cmake/Package.cmake) # last: it packs what the others build
 # Other targets (getup_domain, getup_obs, GetUp, tests) are added by the first
 # vertical slice that uses them (PLAN.md section 1.1), not up front.

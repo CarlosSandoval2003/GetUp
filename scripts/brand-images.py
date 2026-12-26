@@ -1,4 +1,4 @@
-"""Makes the images of the welcome page (src/ui/images) from the brand kit (assets/brand). Run it again only when the logo changes.
+"""Makes the images of the welcome page (src/ui/images) and of the installer (cmake/installer) from the brand kit (assets/brand). Run it again only when the logo changes.
 
 usage: python scripts/brand-images.py      (needs Pillow; GetUp itself does not)
 The star gets a layer of its own, so that BrandLogo.qml can move it. The numbers here and there are pixels of the kit's 1448x1086 wordmark.
@@ -36,3 +36,11 @@ glint = glint.filter(ImageFilter.GaussianBlur(11)).point(lambda a: min(255, a * 
 white = Image.new("RGBA", glint.size, (255, 255, 255, 0))
 white.putalpha(glint)
 white.save(out / "logo-glint.png", optimize=True)
+
+side = Image.new("RGB", (328, 628), "#101116")  # the installer's last page, at twice its size: sharp at 200 %. The colour is canvas in Theme.qml
+mark = Image.open(root / "assets/brand/02-Isotype/GetUp-G-Orbit-Transparent.png").convert("RGBA")
+mark.putalpha(mark.getchannel("A").point(lambda a: 0 if a <= 10 else a))
+mark = mark.crop(mark.getchannel("A").getbbox())
+mark.thumbnail((232, 232), Image.LANCZOS)
+side.paste(mark, ((side.width - mark.width) // 2, (side.height - mark.height) // 2), mark)
+side.save(root / "cmake/installer/side.bmp")

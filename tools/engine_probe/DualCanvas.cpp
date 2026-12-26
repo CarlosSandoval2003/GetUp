@@ -209,6 +209,7 @@ int runDualCanvasProbe(ObsRuntime &engine, const DualOptions &o)
 	for (int i = 0; i < 100 && obs_source_get_width(game.get()) == 0; ++i)
 		pump(50);
 	check(obs_source_get_width(game.get()) > 0, "the shared source has a picture");
+	pump(3000); // the engine is still starting its helpers: 8 of 44 recordings repeated frames in their first 0.6 s without this, 0 of 26 with it
 	if (!check(horizontal.start(o.folder / "horizontal.mkv", obs_get_video(), o.videoEncoder, audio.get()) &&
 			   vertical.start(o.folder / "vertical.mkv", tallVideo(), o.videoEncoder, audio.get()), "both recordings start"))
 		return 2;

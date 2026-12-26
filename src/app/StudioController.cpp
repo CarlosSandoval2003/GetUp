@@ -129,6 +129,7 @@ bool StudioController::start()
 	// <stage>/bin/64bit/GetUp.exe -> <stage>
 	cfg.stageRoot = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../..").toStdWString();
 	cfg.stageRoot = std::filesystem::weakly_canonical(cfg.stageRoot);
+	cfg.cacheDir = QDir(dataDir_).filePath("cache").toStdWString(); // never next to the program: it can be read-only there
 	// Before the engine, so an engine failure is still shown in the chosen theme. Unknown or mistyped values keep the default.
 	const QJsonObject look = getup::storage::loadJson(appDocPath()).doc.value("appearance").toObject();
 	for (auto it = look.begin(); it != look.end(); ++it)

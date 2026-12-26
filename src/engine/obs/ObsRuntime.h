@@ -26,6 +26,7 @@ template<class T> struct Result {
 
 struct RuntimeConfig {
 	std::filesystem::path stageRoot; // contains bin/64bit, data, core (scripts/stage-runtime.ps1)
+	std::filesystem::path cacheDir;  // where the modules keep what they download and measure. Empty: stageRoot/cache, for the tests
 	uint32_t width = 1920;
 	uint32_t height = 1080;
 	uint32_t fpsNum = 60;

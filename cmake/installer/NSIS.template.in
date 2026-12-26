@@ -1,0 +1,166 @@
+; GetUp's installer, filled in by CPack (cmake/Package.cmake, PLAN.md 13.1). CPack's own template always asks for an administrator; this one is
+; for the current user only: it writes in the chosen folder, in the Start menu and on the desktop of that user, and in HKCU.
+Unicode true
+ManifestDPIAware true
+ManifestSupportedOS all
+RequestExecutionLevel user
+SetCompressor /SOLID lzma
+
+!include MUI2.nsh
+!include FileFunc.nsh
+!include LogicLib.nsh
+!include WinVer.nsh
+!include x64.nsh
+
+!define INST_DIR "@CPACK_TEMPORARY_DIRECTORY@" ; CPack's File command reads it
+!define PROGRAM "$INSTDIR\bin\64bit\GetUp.exe"
+!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\@CPACK_PACKAGE_INSTALL_REGISTRY_KEY@"
+!define CAMERA "Software\Classes\CLSID\{A3FCE0F5-3493-419F-958A-ABA1250EC20B}\InprocServer32" ; the one that virtualcam-install.bat registers
+
+Name "GetUp"
+OutFile "@CPACK_TOPLEVEL_DIRECTORY@/@CPACK_OUTPUT_FILE_NAME@"
+InstallDir "$LOCALAPPDATA\Programs\GetUp"
+InstallDirRegKey HKCU "${KEY}" "InstallLocation"
+BrandingText " "
+VIProductVersion "@CPACK_PACKAGE_VERSION@.0"
+VIAddVersionKey "ProductName" "GetUp"
+VIAddVersionKey "FileDescription" "GetUp Setup"
+VIAddVersionKey "FileVersion" "@CPACK_PACKAGE_VERSION@"
+VIAddVersionKey "ProductVersion" "@CPACK_PACKAGE_VERSION@"
+VIAddVersionKey "LegalCopyright" ""
+
+!define MUI_ICON "@CPACK_NSIS_MUI_ICON@"
+!define MUI_UNICON "@CPACK_NSIS_MUI_ICON@"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "@CPACK_NSIS_MUI_WELCOMEFINISHPAGE_BITMAP@"
+!define MUI_ABORTWARNING
+
+!define MUI_DIRECTORYPAGE_TEXT_TOP "GetUp is installed only for you, so Windows does not ask for an administrator. Your scenes and settings are kept apart from the program, and a new version does not touch them."
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE canWrite
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_TITLE "GetUp is ready"
+!define MUI_FINISHPAGE_TEXT "Open it now or later from the Start menu."
+!define MUI_FINISHPAGE_RUN "${PROGRAM}"
+!define MUI_FINISHPAGE_RUN_TEXT "Open GetUp"
+!define MUI_FINISHPAGE_SHOWREADME ""
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "Put a shortcut on the desktop"
+!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION desktopShortcut
+!insertmacro MUI_PAGE_FINISH
+
+!define MUI_PAGE_HEADER_TEXT "Uninstall GetUp"
+!define MUI_PAGE_HEADER_SUBTEXT "Choose if your scenes, settings and stream keys go too."
+!define MUI_COMPONENTSPAGE_NODESC
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Your recordings are never deleted. Your scenes, settings and stream keys stay too, for the next time you install GetUp, unless you mark them here."
+!define MUI_COMPONENTSPAGE_TEXT_COMPLIST "What to delete:"
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.hideSpace
+!insertmacro MUI_UNPAGE_COMPONENTS
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+
+; Windows does not let a program that is running be written. Without this, half of the old version would stay.
+!macro waitUntilClosed
+  ${DoWhile} ${FileExists} "${PROGRAM}"
+    ClearErrors
+    FileOpen $0 "${PROGRAM}" a
+    ${IfNot} ${Errors}
+      FileClose $0
+      ${ExitDo}
+    ${EndIf}
+    ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "GetUp is open. Close it and try again." /SD IDCANCEL IDCANCEL`
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+  ${Loop}
+!macroend
+
+Function .onInit
+  ${IfNot} ${RunningX64}
+  ${OrIfNot} ${AtLeastWin10}
+    MessageBox MB_OK|MB_ICONSTOP "GetUp needs Windows 10 or 11 of 64 bits." /SD IDOK
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+FunctionEnd
+
+Function canWrite
+  ClearErrors
+  CreateDirectory "$INSTDIR"
+  GetTempFileName $0 "$INSTDIR"
+  ${If} ${Errors}
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Windows does not let you write in that folder without an administrator. Choose another one."
+    Abort
+  ${EndIf}
+  Delete $0
+FunctionEnd
+
+Function un.hideSpace ; "Space required: 0.0 KB" says nothing here
+  FindWindow $0 "#32770" "" $HWNDPARENT
+  GetDlgItem $0 $0 1023
+  ShowWindow $0 ${SW_HIDE}
+FunctionEnd
+
+Function desktopShortcut
+  SetOutPath "$INSTDIR\bin\64bit"
+  CreateShortcut "$DESKTOP\GetUp.lnk" "${PROGRAM}"
+FunctionEnd
+
+Section
+  !insertmacro waitUntilClosed
+  ; The uninstaller of the version that is there takes away its own files, so none that the new one no longer has is left behind.
+  ${If} ${FileExists} "$INSTDIR\Uninstall.exe"
+    ExecWait '"$INSTDIR\Uninstall.exe" /S /UPDATE _?=$INSTDIR'
+  ${EndIf}
+  SetOutPath "$INSTDIR"
+  @CPACK_NSIS_FULL_INSTALL@
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+
+  SetOutPath "$INSTDIR\bin\64bit" ; where the shortcut starts the program
+  CreateShortcut "$SMPROGRAMS\GetUp.lnk" "${PROGRAM}"
+
+  WriteRegStr HKCU "${KEY}" "DisplayName" "GetUp"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "@CPACK_PACKAGE_VERSION@"
+  WriteRegStr HKCU "${KEY}" "DisplayIcon" "${PROGRAM}"
+  WriteRegStr HKCU "${KEY}" "Publisher" "@CPACK_PACKAGE_VENDOR@"
+  WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegStr HKCU "${KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+  WriteRegDWORD HKCU "${KEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  WriteRegDWORD HKCU "${KEY}" "EstimatedSize" $0
+SectionEnd
+
+Section "un.GetUp"
+  SectionIn RO
+  !insertmacro waitUntilClosed
+  ${GetParameters} $0
+  ${GetOptions} $0 "/UPDATE" $1
+  ${If} ${Errors} ; not an update, which puts the same file back
+    SetRegView 64
+    ReadRegStr $0 HKLM "${CAMERA}" ""
+    StrLen $1 "$INSTDIR\"
+    StrCpy $0 $0 $1
+    ${If} $0 == "$INSTDIR\"
+    ${AndIf} ${Cmd} `MessageBox MB_YESNO|MB_ICONQUESTION "The virtual camera of GetUp is registered in Windows for every user, and it cannot work without the program. To take it away, Windows will ask for an administrator.$\n$\nTake it away now?" /SD IDNO IDYES`
+      ExecShellWait "runas" "$INSTDIR\core\win-dshow\data\virtualcam-uninstall.bat"
+    ${EndIf}
+    Delete "$DESKTOP\GetUp.lnk"
+  ${EndIf}
+  ; Only what was installed: the folder can be one that has other things in it.
+@CPACK_NSIS_DELETE_FILES@
+@CPACK_NSIS_DELETE_DIRECTORIES@
+  Delete "$INSTDIR\Uninstall.exe"
+  RMDir "$INSTDIR"
+  Delete "$SMPROGRAMS\GetUp.lnk"
+  DeleteRegKey HKCU "${KEY}"
+SectionEnd
+
+Section /o "un.My scenes, settings and stream keys"
+  RMDir /r "$LOCALAPPDATA\GetUp\config"
+  RMDir /r "$LOCALAPPDATA\GetUp\state"
+  RMDir /r "$LOCALAPPDATA\GetUp\vault"
+  RMDir /r "$LOCALAPPDATA\GetUp\logs"
+  RMDir /r "$LOCALAPPDATA\GetUp\cache"
+  RMDir "$LOCALAPPDATA\GetUp"
+SectionEnd

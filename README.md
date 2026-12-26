@@ -1,6 +1,6 @@
 # GetUp
 
-Native Windows streaming studio on an embedded, pinned libobs. Early development: only the engine probe, a log-redaction library and a placeholder Qt Quick window (not connected to the engine) exist. See `PLAN.md`, `DESIGN.md` and `docs/progress.md`.
+Native Windows studio to stream and record, on an embedded, pinned libobs. In development, not released: what works, and what was tested, is in `docs/progress.md`. See also `PLAN.md` and `DESIGN.md`.
 
 ## Build (Windows 11 x64, validated 2026-12-21)
 
@@ -26,4 +26,18 @@ ctest --test-dir out/windows-x64-release -C RelWithDebInfo --output-on-failure
 
 The real-media tests (`fixture_record`, `fixture_verify`) are only registered when configuring with `-DGETUP_FFMPEG_DIR=<dir with ffmpeg.exe and ffprobe.exe>` and Python with `numpy` is available. G01 evidence: `docs/test-reports/`.
 
-Licensing is not audited yet (PLAN.md 13.2).
+## Package
+
+```powershell
+# artifacts/GetUp-<version>-windows-x64.zip: unzip it and open bin\64bit\GetUp.exe. It needs neither Qt nor OBS on the PC.
+# artifacts/GetUp-<version>-windows-x64.exe: the installer, for the current user and without an administrator.
+cpack --config out/windows-x64-release/CPackConfig.cmake -C RelWithDebInfo
+python -I scripts/verify-package.py artifacts/GetUp-0.0.1-windows-x64.zip
+python -I scripts/verify-installer.py artifacts/GetUp-0.0.1-windows-x64.exe
+```
+
+The installer is only made when NSIS 3.13 is unzipped in `dependencies/downloads/nsis-3.13/` before configuring (address and SHA-256 in `dependencies/lock.json`).
+
+What goes in is in `cmake/Package.cmake`, what may be there in `dependencies/runtime-manifest.json`, and what the installer does in `cmake/installer/NSIS.template.in`.
+
+Licensing is not audited yet (PLAN.md 13.2), so do not give the package to anyone.

@@ -154,7 +154,11 @@ Result<std::unique_ptr<ObsRuntime>> ObsRuntime::create(const RuntimeConfig &conf
 	base_get_log_handler(&g_prevHandler, &g_prevParam);
 	base_set_log_handler(&LogSink::callback, rt.get());
 
-	if (!obs_startup("en-US", nullptr, nullptr)) {
+	// With / in every path given to libobs: it takes the name of a module from what comes after the last one, and that names its folder here.
+	const fs::path cache = config.cacheDir.empty() ? config.stageRoot / "cache" : config.cacheDir;
+	std::error_code cacheEc;
+	fs::create_directories(cache, cacheEc); // a module makes only its own folder in it. Without one it uses the lists that came with it
+	if (!obs_startup("en-US", toUtf8(cache.generic_wstring()).c_str(), nullptr)) {
 		base_set_log_handler(g_prevHandler, g_prevParam);
 		return fail("engine_start_failed", "obs_startup failed.");
 	}
@@ -203,7 +207,7 @@ Result<std::unique_ptr<ObsRuntime>> ObsRuntime::create(const RuntimeConfig &conf
 			st.detail = "not staged";
 		} else {
 			obs_module_t *mod = nullptr;
-			const int rc = obs_open_module(&mod, toUtf8(dll).c_str(), toUtf8(dir / "data").c_str());
+			const int rc = obs_open_module(&mod, toUtf8(dll.generic_wstring()).c_str(), toUtf8((dir / "data").generic_wstring()).c_str());
 			if (rc != MODULE_SUCCESS) {
 				st.detail = moduleError(rc);
 			} else if (!obs_init_module(mod)) {
