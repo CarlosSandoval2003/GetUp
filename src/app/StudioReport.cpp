@@ -22,7 +22,7 @@ namespace {
 QString forSharing(const QString &text)
 {
 	QStringList lines = text.split('\n');
-	for (QString &l : lines) // one at a time: std::regex runs out of stack on long texts
+	for (QString &l : lines) // one at a time: a "key:" at the end of one has nothing to do with the next
 		l = QString::fromStdString(getup::redactSecrets(l.toStdString()));
 	QString out = lines.join('\n');
 	const QString home = QDir::homePath(), native = QDir::toNativeSeparators(home);

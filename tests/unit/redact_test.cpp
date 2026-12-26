@@ -40,6 +40,22 @@ int main()
 	expectEq("play live_SENTINEL7_long, live_SENTINEL7.", "play <redacted>, <redacted>.");
 	expectEq("rtmps://live.example.com:443/app/k", "rtmps://live.example.com:443/<redacted>");
 	expectEq("no secrets here, 6000 kbps", "no secrets here, 6000 kbps");
+	expectEq("rtmp://me:p@ss@host:1935/live and rtmp://me:pass@", "rtmp://host:1935/<redacted> and rtmp:///<redacted>");
+	expectEq("open file:///C:/a.png, key : one two", "open file:///C:/a.png, key : <redacted> two");
+	expectEq("Authorization: Bearer abc.def next", "Authorization: <redacted> next");
+	expectEq("Authorization: Bearer", "Authorization: <redacted>");
+	expectEq("key=", "key=");
+	expectEq("://", "://");
+	expectEq("", "");
+	const std::string word(300000, 'a'); // as long as a line can be in the report; std::regex threw with 4000
+	expectEq(word.c_str(), word.c_str());
+	expectEq(("key=" + word).c_str(), "key=<redacted>");
+	expectEq(("rtmp://h/" + word).c_str(), "rtmp://h/<redacted>");
+	std::string slashes, equals;
+	while (slashes.size() < word.size())
+		slashes += "a:///", equals += "key= ";
+	expectEq(slashes.c_str(), slashes.c_str());
+	expectGone(equals.c_str(), "key= key= ");
 	if (failures) {
 		std::fprintf(stderr, "%d failure(s)\n", failures);
 		return 1;

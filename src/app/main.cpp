@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <psapi.h>
+#include <werapi.h>
 
 #include "StudioController.h"
 
@@ -646,6 +647,23 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 		check(settings->isVisible() && field->property("text").toString().isEmpty() && shownText(settings, "settingsTitle") == "Video", "Escape clears the search, and the page is back");
 		sendKey(settings, Qt::Key_Escape);
 		check(!settings->isVisible(), "and the next one closes Settings");
+	}
+
+	{ // P10-03: where libraries come from, and what a crash report carries
+		QTemporaryDir dir;
+		const QString planted = dir.filePath("getup-planted.dll"), here = QDir::currentPath();
+		const QByteArray path = qgetenv("PATH");
+		QFile::copy(qEnvironmentVariable("SystemRoot") + "/System32/version.dll", planted);
+		QDir::setCurrent(dir.path());
+		qputenv("PATH", QDir::toNativeSeparators(dir.path()).toLocal8Bit() + ";" + path);
+		const HMODULE byName = LoadLibraryW(L"getup-planted.dll"), byPath = LoadLibraryW(reinterpret_cast<const wchar_t *>(QDir::toNativeSeparators(planted).utf16()));
+		check(!byName && byPath, "a library left in the current folder or in PATH is not loaded");
+		if (byPath)
+			FreeLibrary(byPath);
+		qputenv("PATH", path);
+		QDir::setCurrent(here);
+		DWORD flags = 0;
+		check(SUCCEEDED(WerGetFlags(GetCurrentProcess(), &flags)) && flags & WER_FAULT_REPORTING_FLAG_NOHEAP, "a crash report of Windows goes without the memory");
 	}
 
 	{ // P07-04: the report for whoever helps
@@ -1482,6 +1500,11 @@ int selfTest(StudioController &studio, QQuickWindow *win)
 			const QString mediaId = last()["id"].toString();
 			check(studio.items().size() == before + 2, "media source added from the real replay file");
 			check(waitFor([&] { return sizeOf(mediaId) == QSize(1920, 1080); }, 8000), "media source decodes the file (1920x1080)");
+			studio.setSourceProperty(mediaId, "input", "rtsp://127.0.0.1:1/door"); // not used while it plays a file
+			check(studio.message().isEmpty(), "a network address is taken as it is");
+			studio.setSourceProperty(mediaId, "input", "rtsp://me:CAMERA-PASS@127.0.0.1:1/door");
+			check(studio.message().contains("password") && !studio.message().contains("CAMERA-PASS"), "one with a password says that the scene keeps it readable");
+			studio.setSourceProperty(mediaId, "input", "");
 
 			studio.addSource("text", "Words");
 			const QString textId = last()["id"].toString();
@@ -3876,6 +3899,15 @@ int persistPhase(StudioController &studio, QQuickWindow *win, const QString &pha
 
 int main(int argc, char *argv[])
 {
+	// Libraries come only from the folder of GetUp, from Windows and from Qt (another folder while developing), as in OBS: never from PATH or the current folder.
+	SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
+	SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+	SetDllDirectoryW(L"");
+	wchar_t qt[1024];
+	if (const DWORD n = GetModuleFileNameW(GetModuleHandleW(L"Qt6Core.dll"), qt, 1024); n > 0 && n < 1024)
+		AddDllDirectory(std::wstring(qt, std::wstring_view(qt).rfind(L'\\')).c_str());
+	WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP); // if GetUp crashes and Windows sends a report to Microsoft, the memory, where the stream keys are, stays here
+
 	QGuiApplication app(argc, argv);
 	QGuiApplication::setApplicationName("GetUp");
 	QGuiApplication::setApplicationVersion(GETUP_VERSION);
@@ -3893,6 +3925,13 @@ int main(int argc, char *argv[])
 
 	const bool smoke = app.arguments().contains("--smoke");
 	const bool selftest = app.arguments().contains("--selftest");
+	for (const char *option : {"--stream-to", "--destinations", "--formats", "--together"}) // for the tests: nothing but the Go live button streams outside this computer
+		if (const int i = app.arguments().indexOf(option); i >= 0)
+			for (const QString &url : app.arguments().value(i + 1).split(','))
+				if (QUrl(url).host() != "127.0.0.1") {
+					std::fprintf(stderr, "%s only takes addresses of 127.0.0.1\n", option);
+					return 2;
+				}
 
 	// The self-test never touches the user's saved setup: it gets a private data folder (or the one given with --data-dir).
 	// Declared before the controller, which saves into it while being destroyed.

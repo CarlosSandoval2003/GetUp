@@ -6,7 +6,7 @@
     {
       "name": "OBS Studio", "version": "33.0.3", "license": "GPL-2.0-or-later",
       "copyright": "Lain Bailey <lain@obsproject.com> and the contributors of OBS Studio",
-      "source": "https://github.com/obsproject/obs-studio, commit f2aa9ce69caa7239ef26660b5889de4f53d9880e, with its submodules. Not changed, except that the picture of the virtual camera is GetUp's.",
+      "source": "https://github.com/obsproject/obs-studio, commit f2aa9ce69caa7239ef26660b5889de4f53d9880e, with its submodules. Not changed, except that the picture of the virtual camera is GetUp's, and built with ENABLE_SERVICE_UPDATES=OFF and an empty COMPAT_URL.",
       "texts": ["third_party/obs-studio/COPYING"],
       "inside": [
         { "name": "pthreads-win32", "license": "LGPL-2.1-or-later", "texts": ["third_party/obs-studio/deps/w32-pthreads/COPYING", "third_party/obs-studio/deps/w32-pthreads/COPYING.LIB"] },
@@ -47,7 +47,7 @@
       ]
     },
     {
-      "name": "FFmpeg (obs-deps 2026-10-23)", "version": "8.1.2", "license": "GPL-3.0-or-later",
+      "name": "FFmpeg (obs-deps 2026-10-23)", "version": "8.1.2", "sha256": "0f9a42bdf0488795c460ba137375bc398d9cfb7a1566d951b05042941c9d1736", "license": "GPL-3.0-or-later",
       "copyright": "The FFmpeg developers",
       "source": "https://github.com/FFmpeg/FFmpeg, tag n8.1.2, with the patches and the options of https://github.com/obsproject/obs-deps, tag 2026-10-23. Built with --enable-gpl and --enable-version3: that is what makes it version 3.",
       "texts": ["dependencies/licenses/GPL-3.0.txt"],
@@ -72,20 +72,20 @@
         "bin/64bit/avutil-60.dll", "bin/64bit/swresample-6.dll", "bin/64bit/swscale-9.dll"
       ]
     },
-    { "name": "x264 (obs-deps 2026-10-23)", "version": "164.3106", "license": "GPL-2.0-or-later",
+    { "name": "x264 (obs-deps 2026-10-23)", "version": "164.3106", "sha256": "41c8402947eae8e60ab0e3611e6079eb2c15e33ae1df4507bcc75fa41be3a41d", "license": "GPL-2.0-or-later",
       "copyright": "The x264 project", "source": "https://code.videolan.org/videolan/x264, commit eaa68fa", "texts": ["{deps}/x264/COPYING"],
       "files": ["bin/64bit/libx264-164.dll"] },
-    { "name": "curl (obs-deps 2026-10-23)", "version": "8.12.1", "license": "curl", "source": "https://github.com/curl/curl", "texts": ["{deps}/curl/COPYING"],
+    { "name": "curl (obs-deps 2026-10-23)", "version": "8.12.1", "sha256": "51449dfb88a7a4ae18bb8e0545d56f28c12ddd19235fab6a92f9cd77c2b250ec", "license": "curl", "source": "https://github.com/curl/curl", "texts": ["{deps}/curl/COPYING"],
       "files": ["bin/64bit/libcurl.dll"] },
-    { "name": "SRT (obs-deps 2026-10-23)", "version": "1.5.2", "license": "MPL-2.0", "copyright": "Haivision Systems Inc.",
+    { "name": "SRT (obs-deps 2026-10-23)", "version": "1.5.2", "sha256": "b5a5b9fb7cca135a617591bd6650140e36062eb3386a589e1297311aa722d95a", "license": "MPL-2.0", "copyright": "Haivision Systems Inc.",
       "source": "https://github.com/Haivision/srt/tree/v1.5.2", "texts": ["{deps}/srt/LICENSE"],
       "files": ["bin/64bit/srt.dll"] },
-    { "name": "librist (obs-deps 2026-10-23)", "version": "0.2.7", "license": "BSD-2-Clause", "source": "https://code.videolan.org/rist/librist, commit 809390b", "texts": ["{deps}/librist/COPYING"],
+    { "name": "librist (obs-deps 2026-10-23)", "version": "0.2.7", "sha256": "022a4fb6a5623c6a3d3b23c84cdd030ef0bcb752550d4c2fc84eb18a6f0ca63d", "license": "BSD-2-Clause", "source": "https://code.videolan.org/rist/librist, commit 809390b", "texts": ["{deps}/librist/COPYING"],
       "files": ["bin/64bit/librist.dll"] },
-    { "name": "zlib (obs-deps 2026-10-23)", "version": "1.3.1", "license": "Zlib", "source": "https://github.com/madler/zlib/tree/v1.3.1", "texts": ["{deps}/zlib/README"],
+    { "name": "zlib (obs-deps 2026-10-23)", "version": "1.3.1", "sha256": "e5843b4fce6fa947ed1303132576b693d3291d2e04b49591b92565779a03470f", "license": "Zlib", "source": "https://github.com/madler/zlib/tree/v1.3.1", "texts": ["{deps}/zlib/README"],
       "files": ["bin/64bit/zlib.dll"] },
     {
-      "name": "Qt", "version": "6.10.3", "license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "name": "Qt", "version": "6.10.3", "sha256": "5c2c319f60f161a59051cbc2f0c1f1957dd13e22b0d6ded8fb5f4548a437f4ad", "license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
       "copyright": "The Qt Company Ltd. and other contributors",
       "source": "https://code.qt.io/qt/qtbase.git, commit 7ddbc87d8e14ce51d2957ea72d0a6077593d5ff4, and https://code.qt.io/qt/qtdeclarative.git, commit 3a714efe0672ae1ba06f09864f64957560c69b91. Not changed; its libraries are separate files that can be replaced.",
       "texts": ["dependencies/licenses/LGPL-3.0.txt", "dependencies/licenses/GPL-3.0.txt"],

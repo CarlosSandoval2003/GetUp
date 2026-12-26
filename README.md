@@ -10,7 +10,7 @@ Requires Visual Studio 2026 Build Tools (MSVC v143 14.44, ATL, Windows SDK 10.0.
 git clone --recursive <repo> GetUp; cd GetUp
 # 1. Stock OBS 33.0.3 (about 16 minutes on the validation machine; downloads obs-deps, Qt6, CEF)
 Push-Location third_party/obs-studio
-cmake --preset windows-x64
+cmake --preset windows-x64 "-DENABLE_SERVICE_UPDATES=OFF" "-DCOMPAT_URL="   # without them it asks obsproject.com for new lists at every start
 cmake --build --preset windows-x64
 Pop-Location
 # 2. Qt 6.10.3 with Quick/QML (obs-deps Qt has none); cmake/QtRuntime.cmake expects this default path

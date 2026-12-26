@@ -68,6 +68,7 @@ Environment (2026-12-21): Windows 11 Home 10.0.26300 x64 · i7-11800H, 31.8 GB R
 | G08 | MET on this machine, with loopback servers | See "P08-06 and G08" below | The owner tries it with a game, a camera and both accounts |
 | P10-01 | PASS (dev machine) | See "P10-01" below: the folder and the portable ZIP, checked by ctest `package_complete`; the installer, checked by `scripts/verify-installer.py` | A PC without developer tools (G10). Not to be given to anyone without its source (ADR-0004) |
 | P10-02 | PASS (review by an engineer) | See "P10-02" below, ADR-0004, `LICENSE`, `licenses/THIRD-PARTY-NOTICES.txt` | The source next to the package on the day of a release (P11-01) |
+| P10-03 | PARTIAL | See "P10-03" below, ADR-0005; ctest `package_complete`, `redact_sentinels`, `app_preview_selftest` | Mbed TLS 3.6.8 and SRT 1.5.7: two downloads that need the owner's yes. Without them a stream key can be stolen by somebody in the middle of the network |
 | G02 | NOT PASSED (adapter-switch game test left) | Capture matrix `docs/test-reports/2026-12-21-P02-capture-matrix*.json`: PASS color/image/text/media/display/window; video_device PASS after the owner authorized it; real-content check PASS for full screen, Opera window and camera (`verify-capture.py`); game PASS on adapter 0 (PES 2013, real content) but FAIL on adapter 1 (mixed GPU). 2026-12-22: the GPU guidance and adapter setting now exist (see P02-06) | 2026-12-22 PES 2013 (adapter 0): alt-tab, borderless, minimize/restore and close/reopen PASS (see P02-06). Adapter switch + restart in the app: adapter 0 picture, adapter 1 none (see P02-06). Left: the matching case (game on the NVIDIA GPU via Windows graphics settings + GetUp on adapter 1), exclusive fullscreen if a game offers it. Then decide G02 |
 
 Statuses: TODO, IN_PROGRESS, PASS, FAIL, BLOCKED, UNVERIFIED, NOT_APPLICABLE.
@@ -434,6 +435,27 @@ Twitch, YouTube and TikTok by hand: address, key, what each one asks for and whe
 - Evidence (2026-12-24, final code): the full run 50 of 50 in 774 s, three at a time where allowed; build without compiler warnings; no crash of GetUp in the Windows log during it. New checks in the self-test (words that must find their setting, every result of a wide search opened and in view with the focus on it, the keyboard, nothing found; the report without a made-up key and without the names of the user and the computer, and a folder that cannot be written), in `studio_tests` (a long log keeps its start and its end) and in the restart test (the log of the crash is in the report and is kept). Logs `out/logs/p0704-*.log`; screenshots `docs/test-reports/screenshots/2026-12-24-P07-04-*.png`; dark, light and both high-contrast themes looked at.
 - UNVERIFIED: the search with a screen reader, the Windows dialog to save the file (the test passes what it returns), a report after an engine that did not start.
 
+## P10-03 (2026-12-25; `ponytail` active)
+What PLAN.md asks for, one by one. The decisions and the known flaws of the libraries are in ADR-0005.
+
+| Asked for | State |
+|---|---|
+| No unexpected requests | **Was failing:** GetUp connected to obsproject.com at every start. Now to nobody: `verify-package.py` watches the TCP table for the whole start. The package of before fails that check |
+| DLL search paths | **Was failing:** the current folder and `PATH` were searched. The self-test plants a DLL in both, and it is not loaded |
+| No secrets in logs | Sentinels of before, and **a crash found:** a word of 4000 letters in a line of the log threw an exception in a thread of the engine. The filter is written again, and tested with words of 300,000 letters |
+| Crash dumps | GetUp writes none. The report that Windows may send to Microsoft goes without the memory; checked with `WerGetFlags` |
+| No automatic broadcast | Only the Go live button. No shortcut can start a stream, and the test options refuse any address but `127.0.0.1` (tried with two others: exit 2) |
+| Vault | Read again: DPAPI for this Windows user, atomic writes, names of files checked, no plain fallback. Nothing to change |
+| Secrets in config | Keys never (sentinels of `persist_restart`). The address of a network camera with a password does stay in the scene file; GetUp now says so |
+| Settings validation | Read again: size limit, JSON checked, ids checked, `.bak` of before. Nothing to change |
+| Dependency integrity | The downloads had their SHA-256. What others compiled (FFmpeg, x264, curl, SRT, librist, zlib, Qt) now has a hash in the manifest that every package is compared with. ASLR and DEP in every file |
+| Network and TLS | Certificates and host names were tested in P04. **Open:** the known flaws of Mbed TLS 3.6.4 and SRT 1.5.2 |
+| Outputs in the background | Not looked at again: ending while live, and what is left after closing, are in the tests of P04 and P05 |
+
+- OBS was built again with two of its own options (README.md); its code is not changed.
+- Evidence (final code): build without compiler warnings; the whole suite, 56 of 56 in 934 s; the self-test, 643 checks, 0 failed; `verify-package.py` on the ZIP and `verify-installer.py` on the installer, all passed.
+- UNVERIFIED: a real crash with a report sent by Windows (only the flag was read back); a PC with other programs that put their DLLs into GetUp, such as overlays; a real network camera.
+
 ## P10-02 (2026-12-25; `ponytail`, `ui-ux-pro-max` and `frontend-design` active)
 - **What each file carries was asked to the files, not assumed:** the license and the build options that FFmpeg answers, the libraries that each DLL of the package asks for, the link lines of the 26 projects of OBS, and the inventory (`sbom`) of Qt 6.10.3. 10 components, 29 parts inside those of OBS and FFmpeg, and 44 inside Qt.
 - **Result:** everything can go together under version 3 of the GPL and not under version 2, because FFmpeg is built as GPL-3.0-or-later. The reasons and what it means for GetUp are in ADR-0004. The owner chose GPL-3.0-or-later for GetUp.
@@ -456,7 +478,7 @@ Twitch, YouTube and TikTok by hand: address, key, what each one asks for and whe
 - NSIS leaves a copy of the uninstaller (250 KB) in the temporary folder of the user after uninstalling.
 - **The suite, 56 tests in 916 s: 55 passed and `dual_verify` failed** with 6 repeated frames in the horizontal recording. Not from today's change: by turns, the program of the last commit repeated frames in 5 of 22 recordings and the new one in 3 of 22, always in the first 0.6 s. That test recorded in the same second in which the engine starts its helpers; after a wait of 3 s, 0 of 26. The wait stays in the probe.
 - **A block of memory left by OBS:** the first run with an empty `cache` ends with 1 block not freed (3 of 3, and 0 of 3 with the lists already there), in the last commit too. It is in the download of those lists, once per download. A test on a clean build folder can fail for it the first time.
-- For P10-03: at every start these two modules ask obsproject.com for newer lists. Nobody is told in the interface.
+- At every start these two modules asked obsproject.com for newer lists, and nobody was told in the interface. Solved in P10-03.
 - UNVERIFIED: a PC without developer tools (this one has them, so what was tested is the PATH and where each library came from); SmartScreen with the unsigned files; the real virtual camera taken away with the administrator's prompt; the pages with a screen reader; an update from a really older version, since there is only one.
 
 ## P08-06 and G08 (2026-12-25; `ponytail`, `ui-ux-pro-max` and `frontend-design` active)

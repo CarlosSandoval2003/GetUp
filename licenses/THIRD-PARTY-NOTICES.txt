@@ -20,7 +20,7 @@ In this file:
 OBS Studio 33.0.3
 License: GPL-2.0-or-later
 Copyright: Lain Bailey <lain@obsproject.com> and the contributors of OBS Studio
-Source: https://github.com/obsproject/obs-studio, commit f2aa9ce69caa7239ef26660b5889de4f53d9880e, with its submodules. Not changed, except that the picture of the virtual camera is GetUp's.
+Source: https://github.com/obsproject/obs-studio, commit f2aa9ce69caa7239ef26660b5889de4f53d9880e, with its submodules. Not changed, except that the picture of the virtual camera is GetUp's, and built with ENABLE_SERVICE_UPDATES=OFF and an empty COMPAT_URL.
 
                     GNU GENERAL PUBLIC LICENSE
                        Version 2, June 1991

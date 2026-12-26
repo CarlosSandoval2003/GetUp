@@ -7,12 +7,14 @@ A .zip and a build go to a temporary folder with a space and an accent in its na
  2. every component has a license that somebody looked at, and is in the notices; no logo of OBS
  3. every library that a program or a library asks for is in the folder, or is one that Windows brings
  4. started with only Windows on the PATH and no Qt settings, the engine loads all its modules, and none of what GetUp brings comes from another place
+ 5. and it connects to nobody: only Go live, and the pages that the user opens, use the network
 """
 import argparse
 import ctypes
 import hashlib
 import json
 import os
+import socket
 import struct
 import subprocess
 import sys
@@ -66,18 +68,34 @@ def imports(path):
             entry += step
 
 
+def protected(path):
+    """Its address changes in every start (with 64 bits in the 64-bit ones), and data is not run as code."""
+    d = path.read_bytes()
+    pe = struct.unpack_from("<I", d, 0x3C)[0]
+    want = 0x140 | (0x20 if struct.unpack_from("<H", d, pe + 24)[0] == 0x20B else 0)
+    return struct.unpack_from("<H", d, pe + 24 + 70)[0] & want == want
+
+
 files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
 owners = {f: [c for c in manifest["components"] if any(fnmatchcase(f, g) for g in c["files"])] for f in files}
 wrong = [f for f, o in owners.items() if len(o) != 1]
 check("every file belongs to one component", files and not wrong, ", ".join(wrong[:8]) or f"{len(files)} files")
 unused = [g for c in manifest["components"] for g in c["files"] if not any(fnmatchcase(f, g) for f in files)]
 check("every component is complete", not unused, ", ".join(unused))
+prebuilt = {c["name"]: hashlib.sha256("".join(hashlib.sha256((root / f).read_bytes()).hexdigest() for f in files if owners[f] == [c]).encode()).hexdigest()
+            for c in manifest["components"] if "sha256" in c}  # of the hashes of its files, in the order of their names
+changed = [f"{c['name']}: {prebuilt[c['name']]}" for c in manifest["components"] if "sha256" in c and c["sha256"] != prebuilt[c["name"]]]
+check("what others compiled is what was recorded", prebuilt and not changed, "; ".join(changed))
 unresolved = [c["name"] for c in manifest["components"] if not c["license"]]
 notices = (root / "licenses/THIRD-PARTY-NOTICES.txt").read_text("utf-8") if (root / "licenses/THIRD-PARTY-NOTICES.txt").is_file() else ""
 unnamed = [p["name"] for c in manifest["components"] if c["name"] not in ("GetUp", "Notices") for p in [c, *(c.get("inside", []) if c.get("inside") != "sbom" else [])] if f"\n{p['name']}" not in notices or f"License: {p['license']}\n" not in notices]
 check("every component has a license and is in the notices", not unresolved and not unnamed, ", ".join(unresolved + unnamed))
 camera = root / "core/win-dshow/data/placeholder.png"
 check("the virtual camera shows GetUp's picture, not OBS's logo", camera.is_file() and camera.read_bytes() == (Path(__file__).resolve().parent.parent / "src/app/camera-off.png").read_bytes())
+weak = [f for f in files if f.lower().endswith((".exe", ".dll")) and not protected(root / f)]
+check("every program and library has ASLR and DEP", not weak, ", ".join(weak[:8]))
+nosy = [f for f in files if f.endswith(".dll") and b"obs2_update" in (root / f).read_bytes()]
+check("no module asks obsproject.com for new lists", not nosy, ", ".join(nosy) + ": build OBS with the options in README.md" if nosy else "")
 strays = [f for f in files if f.lower().endswith((".pdb", ".lib", ".exp", ".ilk")) or "test" in f.lower() and not f.endswith(("obs-amf-test.exe", "obs-nvenc-test.exe", "obs-qsv-test.exe"))]
 check("no symbols and no tests", not strays, ", ".join(strays[:8]))
 
@@ -97,6 +115,20 @@ def loaded(process):
     return [name.value for h in handles[: need.value // ctypes.sizeof(wintypes.HMODULE)] if psapi.GetModuleFileNameExW(handle, wintypes.HMODULE(h), name, 1024)]
 
 
+def connections(pid):
+    """Addresses that the process is or was just connected to, from the TCP tables of Windows. What it listens on (state 2) does not count."""
+    found = set()
+    for family, row, state, address, port, owner in ((socket.AF_INET, 24, 0, slice(12, 16), 16, 20), (socket.AF_INET6, 56, 48, slice(24, 40), 44, 52)):
+        buffer = ctypes.create_string_buffer(1 << 20)
+        if ctypes.windll.iphlpapi.GetExtendedTcpTable(buffer, ctypes.byref(wintypes.ULONG(len(buffer))), False, int(family), 5, 0):
+            sys.exit("Windows did not give its TCP table")
+        for i in range(struct.unpack_from("<I", buffer)[0]):
+            r = buffer[4 + i * row : 4 + (i + 1) * row]
+            if struct.unpack_from("<I", r, owner)[0] == pid and struct.unpack_from("<I", r, state)[0] != 2:
+                found.add(f"{socket.inet_ntop(family, r[address])} port {struct.unpack_from('>H', r, port)[0]}")
+    return found
+
+
 if not all(results):  # Windows would only show a message about the missing file
     print(f"verify-package: {results.count(False)} FAILED, not started")
     sys.exit(1)
@@ -111,15 +143,21 @@ want = modules | {"qt6quick.dll", "qwindows.dll", "libobs-d3d11.dll", "qtquickdi
 with tempfile.TemporaryDirectory(prefix="getup_package_", ignore_cleanup_errors=True) as data:
     app = subprocess.Popen([str(root / "bin/64bit/GetUp.exe"), "--data-dir", data], cwd=windows, env=env | {"TEMP": data, "TMP": data, "QML_DISABLE_DISK_CACHE": "1", "QSG_RHI_DISABLE_DISK_CACHE": "1"})  # killed below, it cannot tidy up; and Qt keeps those two in the folder of the user, whatever --data-dir says
     try:
-        end, paths = time.time() + 40, []
+        end, paths, talks = time.time() + 40, [], set()
+        def wait(seconds):
+            until = time.time() + seconds
+            while time.time() < until:
+                talks.update(connections(app.pid))
+                time.sleep(0.02)
         while time.time() < end and app.poll() is None and not want <= {Path(p).name.lower() for p in paths}:
-            time.sleep(0.5)
+            wait(0.5)
             paths = loaded(app)
-        time.sleep(3)  # it goes on after the last module
+        wait(5)  # it goes on after the last module
         alive = app.poll() is None
         check("the program starts and goes on", alive, "" if alive else f"exit {app.returncode:#x}")
         check("the engine loads all its modules", want <= {Path(p).name.lower() for p in paths}, ", ".join(sorted(want - {Path(p).name.lower() for p in paths})))
         check("the engine started", (Path(data) / "cache/win-capture").is_dir())  # made by a module, in the user's folder and not next to the program
+        check("it connects to nobody by itself", not talks, ", ".join(sorted(talks)))
         names = {Path(f).name.lower() for f in files}
         other = [p for p in paths if Path(p).name.lower() in names and not Path(p).resolve().is_relative_to(root)]
         check("nothing that GetUp brings comes from another place", not other, "; ".join(other[:6]))

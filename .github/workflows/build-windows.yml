@@ -34,13 +34,13 @@ jobs:
           path: |
             third_party/obs-studio/build_x64
             third_party/obs-studio/.deps
-          key: obs-${{ steps.pin.outputs.sha }}-vs18-msvc14.44
+          key: obs-${{ steps.pin.outputs.sha }}-vs18-msvc14.44-no-updates
 
       - name: Build stock OBS (upstream windows-x64 preset)
         shell: pwsh
         working-directory: third_party/obs-studio
         run: |
-          cmake --preset windows-x64
+          cmake --preset windows-x64 "-DENABLE_SERVICE_UPDATES=OFF" "-DCOMPAT_URL="
           cmake --build --preset windows-x64
 
       - name: Install Qt 6.10.3 (aqtinstall)
